@@ -88,8 +88,13 @@ impl Flick {
         let Some(handle) = self.pip.take() else {
             return;
         };
-        // Frames shared with the window leave its sprite atlas with it.
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        // Its own Back to Flick button and Escape call this while GPUI is
+        // updating that window, when it cannot be updated again, so remove
+        // it once the event is handled. Frames shared with the window leave
+        // its sprite atlas with it.
+        App::defer(cx, move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        });
         if restore && self.source().is_some() {
             self.view = View::Player;
             if let Some(main) = self.main_window {

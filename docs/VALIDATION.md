@@ -6,7 +6,22 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
-### Search menu, delete dialog, and Downloads rows on 2026-11-28
+### Picture in picture stayed open after Back to Flick on 2026-11-29
+
+Reported on the MacBook Pro: after Back to Flick in the picture-in-picture window, the main window played the video, but the small window stayed open and kept drawing frames. That window's Back to Flick button and Escape run inside GPUI's update of that same window, so `close_pip`'s `handle.update(...remove_window())` failed silently. GPUI takes a window out of its map while updating it. Flick had already cleared `pip`. The window is now removed in an `App::defer` callback, after the event is handled.
+
+Tested on branch `t3/fix-pip-stays-open` from `ebd325f`, on the Mac mini, whose screen was locked.
+
+- Reproduction:
+  - Setup: a temporary, uncommitted hook in the `runtime-shaders` debug build opened the picture-in-picture window without a video, since there is no libmpv here.
+  - Action: the hook ran Back to Flick's handler inside that window's update, as a click does. On-screen windows for the process were counted with `CGWindowListCopyWindowInfo`.
+  - Old code: two windows before, and still two after; the 480×270 window at layer 101 stayed open while `pip` was `None`.
+  - Fix: two windows before, and one after.
+- After the hook was removed:
+  - `cargo fmt --all -- --check` passed.
+  - `cargo clippy --locked --no-default-features --all-targets -- -D warnings` and `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` passed.
+  - The `--no-default-features` and `runtime-shaders` test runs passed: 141 library unit tests (1 ignored), 329 desktop unit tests (17 ignored), 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests. No test covers this window; GPUI's test support is not enabled in this crate.
+- Not done: nobody clicked the real window, and nothing played. The MacBook Pro was in use, so the fix was not installed there.
 
 Tested branch `t3/fix-delete-search-download-ux`, rebased onto `2e266b2` after the IINA parity work merged. It fixes four reported problems:
 
