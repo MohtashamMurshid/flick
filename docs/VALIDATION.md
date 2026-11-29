@@ -81,6 +81,84 @@ Tested on branch `t3/player-motion-state-polish`, on top of `t3/motion-foundatio
 - No capture of the shown-without-picture state (a file with no video track), a long title or long failure reason, the GNOME, Cloudflare, Linear, or PostHog controls, the light scheme, or the light/dark contrast of the new spinner icon.
 - No interactive playback with audio. No release build, and no build with full Xcode.
 
+#### Council round 1 fixes
+
+Everything above is evidence for `0ede2bd`. The council (GPT Sol 5/10, Gemini 6/10, Claude Opus 7/10, all Block) found state and input bugs, fixed in the commit after it:
+- **Only fatal errors fail an open.** A new `PlayerEvent::Failed` carries libmpv ending the file with an error, a load libmpv refused, and the playback actor stopping. Refused commands, the event queue overflowing, and a frame that failed to draw go to the banner, and the open keeps waiting.
+- **Shown needs a picture.** Each rendered frame says whether libmpv had decoded a picture for that load (`MPV_RENDER_UPDATE_FRAME`, sticky per load). Fills before it, such as a resize's, are skipped, so "Opening…" stays. A file with no video track settles a wait, or a failure, as audio-only.
+- **Try Again** moves to Opening at once with a fresh delay, says "Retrying *title*…", and ignores further presses. If the retry is refused before libmpv takes it, the card shows why, not only the banner.
+- **The opening card** waits `OPEN_DELAY` (300 ms) and keys its entrance on the wait, not on `open_generation`. Opens from the keyboard (episode shortcuts, media keys, menu items, palette Enter, Enter on a card) appear without an entrance. Focus on its buttons goes back to the player in the frame it disappears.
+- **Back with picture in picture** keeps the open, its delay, and buffering. The main window no longer ticks the pill picture in picture draws.
+- **Fading controls are inert.** A cover blocks their clicks, hover, and tooltips, lets scrolling through, and turns a move or press into "show them". Picture in picture's fading controls drop their handlers.
+- **Controls fade only** (no slide). `HUD_OUT` is 100 ms, under `HUD_IN`'s 120 ms, and a key press shows hidden controls at once.
+- **Timeline hover** (`player_ui::TimelineHover`) is dropped when the controls hide, while they aren't drawn, and when the timeline moves under it.
+- **Deleting the playing file** resets the open, buffering, and hover state.
+
+Tested on `fix-33` (branched from `0ede2bd`, with `main` at `46548cf`, unchanged), on the Mac mini.
+
+**Backend and unit checks**
+- `cargo fmt --all -- --check` passed. `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+- `cargo test --locked --features runtime-shaders --all-targets` passed:
+  - 141 library unit tests
+  - 359 desktop unit tests (17 ignored), 8 more than `0ede2bd`
+  - 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests
+- New or rewritten unit tests:
+  - `OpenState`:
+    - non-fatal errors leave the open waiting, and only a fatal one fails it
+    - audio-only settles a wait and a failed open
+    - a retry moves to Opening at once, ignores more presses, carries its wait onto the load it was waiting for, and shows a refusal
+    - Back with picture in picture keeps Shown
+  - `TimelineHover`:
+    - a stale hover is cleared on hide
+    - a timeline that moves drops its hover
+  - `OPEN_DELAY` is 300 ms: a 280 ms open shows nothing, and a slow one shows the card at 300 ms
+  - `HUD_OUT < HUD_IN ≤ 120 ms`
+- The ignored real-libmpv tests (`playback::tests::real_*`, 12) passed with IINA's libmpv, including the missing-file and unknown-stream tests, which now expect `Failed`. The shadow and rotation tests needed `clip.en.srt` beside the clip and a rotated copy in `FLICK_ROTATED_VIDEO`.
+
+**Desktop build:** `cargo build --locked --features runtime-shaders --bin flick` (debug, runtime shaders, not a shipping build).
+
+**Captures:** a throwaway profile, IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, `FLICK_AUDIO=null`, 1100×740 window, macOS style, dark, full motion, screen locked, with the temporary screenshot driver (removed before committing).
+- **Driver stand-ins:**
+  - `stream` called `open_stream`, `open` called `Flick::open`, `retry` called `retry_open` (Try Again's handler), `back` called `handle(Control::Library)`, and `pip` called `handle(Control::Pip)`.
+  - Pointer moves and presses were real `mouseMoved:`, `mouseDown:`, and `mouseUp:` NSEvents sent to GPUI's view, so the cover's and the buttons' own handlers ran.
+- **Fixtures:**
+  - a faststart copy of `Flick Test 1080p.mp4`
+  - 200 KB of random bytes named `broken2.mp4`
+  - a loopback Ruby server switched between answering 500, never answering, and sending the first 3 MB then 4 KB/s
+- **Retry card:**
+  - The stream answering 500 failed through the fatal path, showing "Unable to open 127.0.0.1 video", "Playback failed: loading failed", Try Again, and Back.
+  - With the server then not answering, `retry` ran twice in one batch.
+  - At 150 ms the failed card was gone and nothing else showed.
+  - At 1.05 s the card read "Retrying 127.0.0.1 video…" with the spinner and Back.
+  - The driver's state log showed one wait (attempt 2), so the second press was ignored, and the load libmpv accepted carried that wait on.
+- **Refused retry:**
+  - `broken2.mp4` failed with "Playback failed: unrecognized file format".
+  - The file was then deleted and `retry` sent.
+  - At 350 ms the card read "This file could not be opened: …" with Try Again and Back, and the banner said the same.
+  - About a second later the library's file watcher saw the file replaced and released playback, so the state went to Idle on Home, which is the delete path.
+- **Fading controls take no clicks:** the HUD durations were multiplied by 20 for this capture only.
+  - Playing the local clip, a pointer move onto the pause button showed its hover disc.
+  - Mid-fade, at about 0.3 opacity, the button under the still pointer had no hover disc, and the state log showed `leaving=true`.
+  - A press on the pause button at 0.18 opacity brought the controls back (`controls_shown=true`, target 1), and `paused` stayed false.
+  - The next capture showed the pause icon, the time still running (0:12, then 0:13), and the hover disc back.
+- **Picture-in-picture buffering after Back:**
+  - On the throttled stream, `pip` then `back` left the state at `open=Shown pip=true`.
+  - The 480×270 picture-in-picture window showed "Buffering…" with the spinner, and the main window showed Home.
+
+**Reasoned from code only**
+- Focus moving back to the player when the open card goes (no key events were synthesized).
+- The keyboard-started card appearing without an entrance.
+- The main window not ticking the pill while picture in picture draws it: the driver notifies the root every 100 ms, so render counts can't show it.
+- A resize before the first picture keeping "Opening…" up: no capture combined a slow first picture with a resize.
+- Picture in picture's fading controls without handlers, and the timeline hover being dropped (unit tests only).
+- Treating a load libmpv refuses (`Work::Load` failing in the actor, such as a torrent stream when the stream protocol is unavailable) as fatal, alongside the two sources the council named. Without it that open would wait forever.
+
+**Not done**
+- No real clicks or key presses. Motion was seen only as stills, at 20× for the fade.
+- No reduce-motion, light-scheme, or non-macOS-style captures this round.
+- `apps/desktop/tests/playback_actor_backend` (a manual harness crate outside the workspace) got its `PlayerEvent` matches updated but wasn't run. It already fails to build at `0ede2bd`, with 7 errors (`crate::logs`, `AudioDevice`, `media_rows`, and others) unrelated to this change.
+- No interactive playback with audio. No release build, and no build with full Xcode.
+
 ### Shorter README with a dark macOS screenshot on 2026-11-29
 
 Requested by the user: show the new macOS look in dark mode and cut the README's text.
