@@ -1157,7 +1157,12 @@ impl Player {
         for (name, value) in [
             ("config", "no"),
             ("terminal", "no"),
-            ("input-default-bindings", "no"),
+            // mpv's own keys (q quits, space pauses, and the rest) are never
+            // loaded, while bindings scripts make with mp.add_key_binding,
+            // which mpv counts as default bindings, still work; see
+            // `scripts`. Keys reach libmpv only when scripts are on.
+            ("input-builtin-bindings", "no"),
+            ("input-default-bindings", "yes"),
             ("input-vo-keyboard", "no"),
             ("vo", "libmpv"),
             // Copy-back decoding keeps the software renderer's frame access.

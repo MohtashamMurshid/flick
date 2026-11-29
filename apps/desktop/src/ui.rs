@@ -538,6 +538,8 @@ pub struct Flick {
     visualization_sent: String,
     /// The file the stream is being recorded into.
     recording: Option<PathBuf>,
+    /// mpv scripts loaded into the player so far; libmpv can't unload them.
+    scripts_loaded: std::collections::HashSet<PathBuf>,
     /// A Convert / Save running in the background, and the format chosen.
     convert: Option<convert_ui::ConvertJob>,
     convert_profile: convert_ui::Profile,
@@ -913,6 +915,7 @@ impl Flick {
             sub_sync: (None, None),
             visualization_sent: String::new(),
             recording: None,
+            scripts_loaded: Default::default(),
             convert: None,
             convert_profile: Default::default(),
             sleep: None,
@@ -2628,6 +2631,38 @@ impl Flick {
             for (name, value) in preferences.properties() {
                 if let Err(error) = player.set_optional_property(name, &value) {
                     tracing::debug!(%error, name, "Player preference not supported by this libmpv");
+                }
+            }
+            // Scripts show their messages through libmpv's on-screen text.
+            let _ = player
+                .set_optional_property("osd-level", if preferences.scripts { "1" } else { "0" });
+            let ipc = if preferences.ipc {
+                crate::scripts::ipc_path()
+            } else {
+                String::new()
+            };
+            let _ = player.set_optional_property("input-ipc-server", &ipc);
+            if preferences.scripts {
+                let folder = preferences
+                    .scripts_folder
+                    .clone()
+                    .unwrap_or_else(crate::scripts::default_folder);
+                for script in crate::scripts::find(&folder) {
+                    if self.scripts_loaded.contains(&script) {
+                        continue;
+                    }
+                    if let Some(path) = script.to_str() {
+                        match player.command(&["load-script", path]) {
+                            Ok(()) => {
+                                tracing::info!(script = %script.display(), "Loaded an mpv script");
+                                self.scripts_loaded.insert(script);
+                            }
+                            Err(error) => {
+                                self.error =
+                                    Some(format!("Could not load {}. {error:#}", script.display()))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -4564,6 +4599,19 @@ impl Flick {
         if let Some(control) = control {
             cx.stop_propagation();
             self.handle(control, window, cx);
+        } else if self.store.data.player.scripts
+            && self.file_loaded
+            && let Some(name) = crate::scripts::mpv_key(
+                key,
+                modifiers.control,
+                modifiers.alt,
+                modifiers.shift,
+                modifiers.platform,
+            )
+        {
+            // A key Flick doesn't use goes to mpv, for scripts' bindings.
+            cx.stop_propagation();
+            self.command(&["keypress", &name], cx);
         }
     }
 

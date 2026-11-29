@@ -281,6 +281,13 @@ pub struct PlayerPreferences {
     /// Keep the pitch when the speed changes.
     pub pitch_correction: bool,
     pub visualization: Visualization,
+    /// Run mpv's Lua and JavaScript scripts from the scripts folder.
+    pub scripts: bool,
+    /// Where scripts are; None is `scripts` in Flick's data folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scripts_folder: Option<PathBuf>,
+    /// Open mpv's JSON IPC socket for other programs.
+    pub ipc: bool,
     /// Added to mpv's `vf` after Flick's own picture adjustments.
     pub video_filters: String,
     /// Added to mpv's `af` after the equalizer.
@@ -320,6 +327,9 @@ impl Default for PlayerPreferences {
             pitch: 0,
             pitch_correction: true,
             visualization: Visualization::None,
+            scripts: false,
+            scripts_folder: None,
+            ipc: false,
             video_filters: String::new(),
             audio_filters: String::new(),
             mpv_options: String::new(),

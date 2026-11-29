@@ -981,8 +981,67 @@ impl Flick {
                         }),
                     )
                     .into_any_element(),
+                    self.scripts_row(cx),
+                    self.ipc_row(cx),
                 ],
             ))
+    }
+
+    /// mpv's Lua and JavaScript scripts, as VLC's extensions.
+    fn scripts_row(&self, cx: &Context<Self>) -> AnyElement {
+        let t = cx.theme().clone();
+        let player = &self.store.data.player;
+        let folder = player
+            .scripts_folder
+            .clone()
+            .unwrap_or_else(crate::scripts::default_folder);
+        let count = crate::scripts::find(&folder).len();
+        let detail = match (player.scripts, count) {
+            (_, 0) => format!("Put .lua or .js scripts in {}", folder.display()),
+            (true, 1) => "1 script runs in the player".to_owned(),
+            (true, n) => format!("{n} scripts run in the player"),
+            (false, 1) => "1 script found; turn on to run it".to_owned(),
+            (false, n) => format!("{n} scripts found; turn on to run them"),
+        };
+        let shown = folder.clone();
+        row(
+            &t,
+            Some("keyboard"),
+            "mpv scripts",
+            Some(detail.into()),
+            h_flex()
+                .gap_2()
+                .child(self.button(
+                    "scripts-folder",
+                    Some("folder-open"),
+                    "Show Folder",
+                    false,
+                    cx,
+                    move |_, _, cx| {
+                        let _ = std::fs::create_dir_all(&shown);
+                        cx.reveal_path(&shown);
+                    },
+                ))
+                .child(self.switch("scripts", player.scripts, cx, |this, _, cx| {
+                    this.set_player(|p| p.scripts = !p.scripts, cx)
+                })),
+        )
+        .into_any_element()
+    }
+
+    /// mpv's JSON IPC, as VLC's RC interface.
+    fn ipc_row(&self, cx: &Context<Self>) -> AnyElement {
+        let t = cx.theme().clone();
+        row(
+            &t,
+            Some("share-2"),
+            "Control by other programs",
+            Some(format!("mpv's JSON IPC at {}", crate::scripts::ipc_path()).into()),
+            self.switch("ipc", self.store.data.player.ipc, cx, |this, _, cx| {
+                this.set_player(|p| p.ipc = !p.ipc, cx)
+            }),
+        )
+        .into_any_element()
     }
 
     fn choose_screenshot_folder(&mut self, window: &Window, cx: &mut Context<Self>) {

@@ -26,6 +26,7 @@ mod remote_keep;
 mod remote_quality;
 mod remote_serve;
 mod screenshot;
+mod scripts;
 mod services;
 mod shortcuts;
 mod shutdown;
