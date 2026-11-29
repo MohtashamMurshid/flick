@@ -2210,6 +2210,7 @@ dependencies = [
  "anyhow",
  "block2",
  "directories",
+ "flick-control",
  "flick-core",
  "flick-fetch",
  "flick-remote",

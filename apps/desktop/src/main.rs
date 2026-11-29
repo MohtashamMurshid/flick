@@ -35,6 +35,7 @@ mod ui;
 mod updates;
 mod video_adjust;
 mod video_frame_ui;
+mod web_remote;
 mod window_ext;
 
 use gpui::{

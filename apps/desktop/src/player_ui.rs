@@ -3490,7 +3490,7 @@ impl Flick {
 }
 
 /// A track's title, its language, or its number.
-fn track_label(track: &crate::playback::Track) -> String {
+pub(super) fn track_label(track: &crate::playback::Track) -> String {
     if !track.title.is_empty() {
         track.title.clone()
     } else if !track.language.is_empty() {

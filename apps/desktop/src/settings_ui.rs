@@ -411,6 +411,8 @@ impl Flick {
             .child(div().h(px(24.)))
             .child(self.remote_download_settings(cx))
             .child(div().h(px(24.)))
+            .child(self.web_remote_settings(cx))
+            .child(div().h(px(24.)))
             .child(section_title(&t, "Subtitles"))
             .child(group(
                 &t,
@@ -630,6 +632,107 @@ impl Flick {
             .into_any_element(),
         );
         rows
+    }
+
+    /// Control from a browser or a VLC remote app, as VLC's web interface.
+    fn web_remote_settings(&self, cx: &Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        let settings = self.store.data.web_remote.clone();
+        let enabled = self.switch("web-remote", settings.enabled, cx, |this, _, cx| {
+            let remote = &mut this.store.data.web_remote;
+            remote.enabled = !remote.enabled;
+            if remote.password.is_empty() {
+                remote.password = crate::web_remote::new_password();
+            }
+            this.persist();
+            this.apply_web_remote();
+            cx.notify();
+        });
+        let mut rows = vec![
+            row(
+                &t,
+                Some("monitor"),
+                "Control from a phone",
+                Some(
+                    "Open the address in a browser on the same network, or add it to a VLC remote app"
+                        .into(),
+                ),
+                enabled,
+            )
+            .into_any_element(),
+        ];
+        if settings.enabled {
+            let port = settings.port;
+            let addresses: Vec<String> = crate::web_remote::addresses()
+                .into_iter()
+                .map(|ip| format!("http://{ip}:{port}"))
+                .collect();
+            let address = addresses.first().cloned().unwrap_or_default();
+            rows.push(
+                row(
+                    &t,
+                    Some("share-2"),
+                    "Address",
+                    Some(if addresses.is_empty() {
+                        "No network connection".into()
+                    } else {
+                        addresses.join("  ·  ").into()
+                    }),
+                    self.button("web-remote-copy-address", Some("copy"), "Copy", false, cx, move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
+                    }),
+                )
+                .into_any_element(),
+            );
+            let password = settings.password.clone();
+            rows.push(
+                row(
+                    &t,
+                    Some("keyboard"),
+                    "Password",
+                    Some(format!("{password} · Any user name works, as in VLC").into()),
+                    h_flex()
+                        .gap_2()
+                        .child(self.button(
+                            "web-remote-copy-password",
+                            Some("copy"),
+                            "Copy",
+                            false,
+                            cx,
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(password.clone()));
+                            },
+                        ))
+                        .child(self.button(
+                            "web-remote-new-password",
+                            Some("rotate-ccw"),
+                            "New",
+                            false,
+                            cx,
+                            |this, _, cx| {
+                                this.store.data.web_remote.password =
+                                    crate::web_remote::new_password();
+                                this.persist();
+                                // A running server keeps its password until
+                                // it restarts.
+                                this.web_remote = None;
+                                this.apply_web_remote();
+                                cx.notify();
+                            },
+                        )),
+                )
+                .into_any_element(),
+            );
+            if let Some(error) = self.web_remote_error.clone() {
+                rows.push(
+                    row(&t, Some("circle-alert"), "Not running", Some(error.into()), div())
+                        .into_any_element(),
+                );
+            }
+        }
+        v_flex()
+            .child(section_title(&t, "Remote Control"))
+            .child(group(&t, rows))
     }
 
     fn audio_settings(&self, cx: &Context<Self>) -> Div {

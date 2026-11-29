@@ -54,6 +54,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "remote::RemoteSettings::is_empty")]
     pub remote: remote::RemoteSettings,
     pub torrent_history: Vec<TorrentResume>,
+    /// Control from a browser or a VLC remote app on the network.
+    pub web_remote: crate::web_remote::WebRemoteSettings,
     /// Durable removal markers. Automatic history/transfer updates respect these.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub removed_videos: Vec<RemovedVideo>,
@@ -160,6 +162,7 @@ impl Default for Settings {
             updates: UpdatePreferences::default(),
             remote: remote::RemoteSettings::default(),
             torrent_history: Vec::new(),
+            web_remote: Default::default(),
             removed_videos: Vec::new(),
             unverified_torrent_files: Vec::new(),
             cache: index::Cache::default(),

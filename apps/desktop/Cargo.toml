@@ -35,6 +35,7 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [dependencies]
+flick-control.workspace = true
 flick-core.workspace = true
 flick-fetch.workspace = true
 flick-remote.workspace = true

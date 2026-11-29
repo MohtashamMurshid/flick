@@ -495,6 +495,12 @@ pub struct Flick {
     sub_sync: (Option<f64>, Option<f64>),
     /// The `lavfi-complex` sent for a visualization; empty for none.
     visualization_sent: String,
+    /// The browser and VLC-app remote control, while it is on.
+    web_remote: Option<crate::web_remote::WebRemote>,
+    /// Why the remote control could not start.
+    web_remote_error: Option<String>,
+    /// The library changed since the remote last listed it.
+    web_remote_library_dirty: bool,
     /// Clockwise rotation in the playing video's metadata, applied as a
     /// filter because every player runs with `video-rotate=no`.
     file_rotation: u16,
@@ -847,6 +853,9 @@ impl Flick {
             sub_fps: 0.,
             sub_sync: (None, None),
             visualization_sent: String::new(),
+            web_remote: None,
+            web_remote_error: None,
+            web_remote_library_dirty: true,
             file_rotation: 0,
             // Nothing sent yet: the first video sends every property.
             picture_sent: Vec::new(),
@@ -975,7 +984,208 @@ impl Flick {
         if let Some(path) = path {
             this.open(path, player_ui::Origin::Pointer, window, cx);
         }
+        this.apply_web_remote();
         this
+    }
+
+    /// Starts or stops the remote control to match Settings.
+    pub(super) fn apply_web_remote(&mut self) {
+        let settings = self.store.data.web_remote.clone();
+        let running = self.web_remote.as_ref().map(|remote| remote.port());
+        if !settings.enabled || settings.password.is_empty() {
+            self.web_remote = None;
+            self.web_remote_error = None;
+            return;
+        }
+        if running == Some(settings.port) {
+            return;
+        }
+        self.web_remote = None;
+        match crate::web_remote::WebRemote::start(&settings, "Flick") {
+            Ok(remote) => {
+                self.web_remote = Some(remote);
+                self.web_remote_error = None;
+                self.web_remote_library_dirty = true;
+            }
+            Err(error) => self.web_remote_error = Some(format!("{error:#}")),
+        }
+    }
+
+    /// Runs what remotes asked for, then tells them what the player shows.
+    fn follow_web_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = self.web_remote.as_mut() else {
+            return;
+        };
+        let mut commands = Vec::new();
+        while let Some(command) = remote.next_command() {
+            commands.push(command);
+        }
+        for command in commands {
+            self.web_remote_command(command, window, cx);
+        }
+        let status = self.web_remote_status();
+        let queue = self
+            .queue
+            .items()
+            .iter()
+            .map(|path| flick_control::QueueItem {
+                title: file_title(path),
+                duration: None,
+            })
+            .collect();
+        let library_changed = std::mem::take(&mut self.web_remote_library_dirty);
+        let library = || {
+            self.store
+                .data
+                .library
+                .iter()
+                .map(|video| flick_control::LibraryItem {
+                    id: video.path.to_string_lossy().into_owned(),
+                    title: video.title.clone(),
+                    duration: (video.duration > 0.).then_some(video.duration),
+                })
+                .collect()
+        };
+        let library = library();
+        if let Some(remote) = self.web_remote.as_mut() {
+            remote.publish(status, queue, || library, library_changed);
+        }
+    }
+
+    fn web_remote_status(&self) -> flick_control::Status {
+        use flick_control::{Chapter, PlaybackState, Status, Track};
+        let snapshot = &self.snapshot;
+        let state = if self.source().is_none() || !self.file_loaded {
+            PlaybackState::Stopped
+        } else if snapshot.buffering {
+            PlaybackState::Buffering
+        } else if snapshot.paused || snapshot.eof {
+            PlaybackState::Paused
+        } else {
+            PlaybackState::Playing
+        };
+        let tracks = |kind: &str| {
+            snapshot
+                .tracks
+                .iter()
+                .filter(|track| track.kind == kind)
+                .map(|track| Track {
+                    id: track.id,
+                    title: player_ui::track_label(track),
+                    language: (!track.language.is_empty()).then(|| track.language.clone()),
+                    selected: track.selected,
+                })
+                .collect()
+        };
+        Status {
+            state,
+            title: self.source().map(Source::title).unwrap_or_default(),
+            source_kind: self.source().map(|source| {
+                match source {
+                    Source::Local(_) => "file",
+                    Source::Remote(_) => "remote",
+                    Source::Stream { .. } => "stream",
+                }
+                .to_owned()
+            }),
+            // Tenths of a second are plenty for a remote, and keep it from
+            // waking for every frame.
+            position: (snapshot.position * 10.).round() / 10.,
+            duration: snapshot.duration,
+            volume: snapshot.volume.round().clamp(0., 200.) as u32,
+            muted: snapshot.muted,
+            speed: snapshot.speed,
+            fullscreen: self.fullscreen,
+            repeat: self.queue.repeat,
+            shuffle: self.queue.shuffled(),
+            loop_file: snapshot.loop_file,
+            queue_index: self.queue.current(),
+            audio_tracks: tracks("audio"),
+            subtitle_tracks: tracks("sub"),
+            chapters: snapshot
+                .chapters
+                .iter()
+                .map(|chapter| Chapter {
+                    title: chapter.title.clone(),
+                    start: chapter.time,
+                })
+                .collect(),
+            poster_id: None,
+            revision: 0,
+        }
+    }
+
+    fn web_remote_command(
+        &mut self,
+        command: flick_control::Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use flick_control::{ChapterDirection, Command as C};
+        tracing::debug!(?command, "Remote control command");
+        let loaded = self.source().is_some() && self.file_loaded;
+        match command {
+            C::PlayLibraryItem(id) => {
+                self.persist();
+                self.open(PathBuf::from(id), player_ui::Origin::Keyboard, window, cx);
+            }
+            C::Enqueue(id) => {
+                let path = PathBuf::from(id);
+                if loaded {
+                    self.queue.add(&path);
+                } else {
+                    self.open(path, player_ui::Origin::Keyboard, window, cx);
+                }
+            }
+            C::PlayQueueIndex(index) => {
+                if let Some(path) = self.queue.items().get(index).cloned()
+                    && self.path.as_deref() != Some(path.as_path())
+                {
+                    self.persist();
+                    self.open(path, player_ui::Origin::Keyboard, window, cx);
+                }
+            }
+            C::SetRepeat(on) => self.queue.repeat = on,
+            C::SetShuffle(on) => {
+                let seed = getrandom::u64().unwrap_or(0x2545_f491_4f6c_dd1d);
+                self.queue.set_shuffle(on, seed);
+            }
+            _ if !loaded => {}
+            C::TogglePause => self.handle(Control::Play, window, cx),
+            C::Play => self.property("pause", "no", cx),
+            C::Pause => self.property("pause", "yes", cx),
+            C::Stop => self.handle(Control::Library, window, cx),
+            C::Seek(seconds) => self.handle(Control::SeekTo(seconds.max(0.)), window, cx),
+            C::SeekRelative(seconds) => self.handle(Control::SeekBy(seconds), window, cx),
+            C::SetVolume(volume) => {
+                let volume = volume.min(self.store.data.player.max_volume);
+                self.store.data.volume = f64::from(volume);
+                self.property("volume", &volume.to_string(), cx);
+            }
+            C::Mute(on) => self.property("mute", if on { "yes" } else { "no" }, cx),
+            C::Next => self.shortcut(Shortcut::NextEpisode, window, cx),
+            C::Previous => self.shortcut(Shortcut::PreviousEpisode, window, cx),
+            C::SetSpeed(speed) => self.handle(
+                Control::SetSpeed(speed.clamp(crate::store::MIN_SPEED, crate::store::MAX_SPEED)),
+                window,
+                cx,
+            ),
+            C::ToggleFullscreen => window.toggle_fullscreen(),
+            C::SelectAudio(id) => {
+                let id = id.map_or("no".to_owned(), |id| id.to_string());
+                self.property("aid", &id, cx)
+            }
+            C::SelectSubtitle(id) => {
+                let id = id.map_or("no".to_owned(), |id| id.to_string());
+                self.property("sid", &id, cx)
+            }
+            C::SetLoop(on) => self.property("loop-file", if on { "inf" } else { "no" }, cx),
+            C::Chapter(ChapterDirection::Next) => self.shortcut(Shortcut::NextChapter, window, cx),
+            C::Chapter(ChapterDirection::Previous) => {
+                self.shortcut(Shortcut::PreviousChapter, window, cx)
+            }
+        }
+        cx.notify();
     }
 
     /// Shows a frame from the render thread, unless it belongs to a file
@@ -1198,6 +1408,7 @@ impl Flick {
     }
 
     fn library_changed(&mut self, cx: &mut Context<Self>) {
+        self.web_remote_library_dirty = true;
         self.store.data.invalidate();
         self.library_ui_state.invalidate();
         self.posters_dirty = true;
@@ -2834,6 +3045,7 @@ impl Flick {
         if self.file_loaded {
             self.apply_visualization(cx);
         }
+        self.follow_web_remote(window, cx);
         for (reason, fatal) in errors {
             self.playback_error(reason, fatal);
         }
