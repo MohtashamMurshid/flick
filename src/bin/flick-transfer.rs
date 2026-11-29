@@ -12,7 +12,11 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(about = "Flick transfer diagnostic: inspect, download, and share local files")]
+#[command(
+    name = "flick-transfer",
+    version,
+    about = "Flick transfer diagnostic: inspect, download, and share local files"
+)]
 struct Args {
     /// Separate transfer state directory; locked against concurrent sessions.
     #[arg(long)]

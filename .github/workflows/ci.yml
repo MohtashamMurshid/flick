@@ -137,8 +137,9 @@ jobs:
 
       - name: Check the packaging scripts
         run: |
-          shellcheck scripts/package-macos.sh packaging/macos/test-package-script.sh
+          shellcheck scripts/package-macos.sh scripts/install-macos.sh packaging/macos/test-package-script.sh
           /bin/bash -n scripts/package-macos.sh
+          /bin/bash -n scripts/install-macos.sh
           /bin/bash scripts/package-macos.sh --dry-run
 
       - uses: dtolnay/rust-toolchain@stable

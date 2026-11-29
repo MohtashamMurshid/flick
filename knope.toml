@@ -1,0 +1,66 @@
+# Versioning and releases with changesets. docs/RELEASING.md explains the flow.
+#
+#   knope document-change           add a changeset (.changeset/*.md) to a pull request
+#   knope prepare-release --dry-run  preview the next version and changelog
+#
+# The prepare-release and release workflows are run by GitHub Actions
+# (.github/workflows/prepare-release.yml and release.yml); running them
+# locally would push a branch and open a pull request.
+
+[package]
+versioned_files = ["Cargo.toml", "Cargo.lock"]
+changelog = "CHANGELOG.md"
+# Filled by the release workflow with the macOS DMG and its checksum.
+assets = "artifacts/*"
+
+[[workflows]]
+name = "document-change"
+
+[[workflows.steps]]
+type = "CreateChangeFile"
+
+# Bumps the version from the changesets, writes CHANGELOG.md, deletes the
+# changesets, and opens or updates the release pull request from `release`.
+[[workflows]]
+name = "prepare-release"
+
+[[workflows.steps]]
+type = "Command"
+command = "git switch -C release"
+
+[[workflows.steps]]
+type = "PrepareRelease"
+
+[[workflows.steps]]
+type = "Command"
+command = "git commit -m \"chore: prepare release $version\""
+
+[[workflows.steps]]
+type = "Command"
+command = "git push --force --set-upstream origin release"
+
+[[workflows.steps]]
+type = "CreatePullRequest"
+base = "main"
+
+[workflows.steps.title]
+template = "chore: prepare release $version"
+
+[workflows.steps.body]
+template = "Merging this pull request releases Flick $version: the release workflow builds the macOS DMG, tags `v$version`, and publishes a GitHub release with these notes.\n\nPushes to `main` with new changesets update this pull request.\n\n$changelog"
+
+# Run after the release pull request is merged: tags the version and creates
+# the GitHub release from its CHANGELOG.md section, attaching artifacts/*.
+[[workflows]]
+name = "release"
+
+[[workflows.steps]]
+type = "Release"
+
+# Only changesets decide the version; commit messages here are plain English.
+[changes]
+ignore_conventional_commits = true
+
+[github]
+owner = "MohtashamMurshid"
+repo = "flick"

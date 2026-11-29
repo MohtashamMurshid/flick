@@ -1,0 +1,192 @@
+name: Release
+
+# Runs when the release pull request from prepare-release.yml is merged, or by
+# hand (Actions -> Release -> Run workflow) to publish the version already in
+# Cargo.toml on a branch, for example after a failed run. Builds the macOS app
+# and DMG from that commit, checks that the DMG plays
+# a video with only its own libraries, then tags vX.Y.Z and publishes a GitHub
+# release with the CHANGELOG.md section and the DMG.
+#
+# The DMG is ad-hoc signed and not notarized. With the MACOS_* secrets
+# described in docs/PACKAGING.md, it is signed with a Developer ID and
+# notarized instead.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: Package / macOS (Apple silicon)
+    if: >-
+      github.event_name == 'workflow_dispatch' || (
+        github.event.pull_request.merged == true &&
+        github.event.pull_request.head.ref == 'release' &&
+        github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: macos-latest
+    timeout-minutes: 75
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      HAS_DEVELOPER_ID: ${{ secrets.MACOS_CERTIFICATE_P12 != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' && secrets.MACOS_CODESIGN_IDENTITY != '' }}
+    outputs:
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          persist-credentials: false
+
+      # Fail in seconds, not after a 30-minute build, if this version is out.
+      - name: Check that this version is unreleased
+        id: version
+        run: |
+          version=$(awk '/^\[/ { in_package = ($0 == "[package]") } in_package && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }' Cargo.toml)
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "::error::v$version is already released. Merge a release pull request to publish a new version."
+            exit 1
+          fi
+          grep -q "^## $version " CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for $version"; exit 1; }
+          echo "Releasing $version from $(git rev-parse HEAD)"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify macOS Metal tools
+        run: |
+          xcode-select -p
+          xcrun --find metal
+          xcrun --find metallib
+
+      - name: Install mpv and FFmpeg
+        run: brew install mpv ffmpeg
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+
+      - name: Import the Developer ID certificate
+        if: env.HAS_DEVELOPER_ID == 'true'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/flick-signing.keychain-db"
+          keychain_password=$(uuidgen)
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -f pkcs12 \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          # shellcheck disable=SC2046 # one existing keychain per word, as in ci.yml
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          echo "FLICK_CODESIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
+      # No build cache: a release is built from scratch.
+      - name: Build and package Flick.app and the DMG
+        env:
+          FLICK_CODESIGN_IDENTITY: ${{ env.HAS_DEVELOPER_ID == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
+          FLICK_NOTARY_APPLE_ID: ${{ env.HAS_DEVELOPER_ID == 'true' && secrets.MACOS_NOTARY_APPLE_ID || '' }}
+          FLICK_NOTARY_TEAM_ID: ${{ env.HAS_DEVELOPER_ID == 'true' && secrets.MACOS_NOTARY_TEAM_ID || '' }}
+          FLICK_NOTARY_PASSWORD: ${{ env.HAS_DEVELOPER_ID == 'true' && secrets.MACOS_NOTARY_PASSWORD || '' }}
+        # The script treats an empty variable as unset, so without the
+        # secrets it signs ad hoc and skips notarization.
+        run: |
+          /bin/bash scripts/package-macos.sh --output-dir "$RUNNER_TEMP/out"
+          /bin/bash scripts/package-macos.sh --verify "$RUNNER_TEMP/out/Flick.app"
+
+      - name: Generate a test video
+        run: bash scripts/make-test-video.sh "$RUNNER_TEMP/flick-test.mp4"
+
+      # As in ci.yml: with Homebrew's libraries moved away, the DMG must play
+      # the test video with only what it carries.
+      - name: Hide Homebrew's libraries
+        run: |
+          prefix=$(brew --prefix)
+          echo "FLICK_HIDDEN_HOMEBREW=$prefix" >> "$GITHUB_ENV"
+          mv "$prefix/Cellar" "$prefix/Cellar.hidden"
+          mv "$prefix/opt" "$prefix/opt.hidden"
+          test ! -e "$prefix/lib/libmpv.2.dylib"
+
+      - name: Play the test video from the DMG
+        run: |
+          mount="$RUNNER_TEMP/flick-dmg"
+          mkdir -p "$mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$RUNNER_TEMP"/out/Flick-*.dmg
+          status=0
+          "$mount/Flick.app/Contents/MacOS/flick" --version || status=$?
+          env -i HOME="$HOME" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin:/usr/sbin:/sbin FLICK_AUDIO=null \
+            "$mount/Flick.app/Contents/MacOS/flick" --smoke-test "$RUNNER_TEMP/flick-test.mp4" || status=$?
+          hdiutil detach "$mount"
+          exit "$status"
+
+      - name: Restore Homebrew's libraries
+        if: always() && env.FLICK_HIDDEN_HOMEBREW != ''
+        run: |
+          prefix="$FLICK_HIDDEN_HOMEBREW"
+          if [ -d "$prefix/Cellar.hidden" ]; then mv "$prefix/Cellar.hidden" "$prefix/Cellar"; fi
+          if [ -d "$prefix/opt.hidden" ]; then mv "$prefix/opt.hidden" "$prefix/opt"; fi
+
+      - name: Remove the signing keychain
+        if: always() && env.FLICK_CODESIGN_KEYCHAIN != ''
+        run: security delete-keychain "$FLICK_CODESIGN_KEYCHAIN"
+
+      # Stable names, so https://github.com/<repo>/releases/latest/download/Flick-macOS-arm64.dmg
+      # always points at the newest release. The version is in the release title and tag.
+      - name: Stage the release files
+        run: |
+          mkdir -p release-assets
+          dmgs=("$RUNNER_TEMP"/out/Flick-*-arm64.dmg)
+          [ "${#dmgs[@]}" -eq 1 ] && [ -f "${dmgs[0]}" ] || { echo "::error::expected one arm64 DMG, found: ${dmgs[*]}"; exit 1; }
+          cp "${dmgs[0]}" release-assets/Flick-macOS-arm64.dmg
+          cd release-assets
+          shasum -a 256 Flick-macOS-arm64.dmg > Flick-macOS-arm64.dmg.sha256
+          cat Flick-macOS-arm64.dmg.sha256
+          ls -l
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Tag and publish the GitHub release
+    needs: macos
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the tag and the release
+    steps:
+      # The same commit the macOS job built, even if the branch moved since.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.macos.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-macos
+          path: artifacts # knope.toml attaches artifacts/*
+
+      - uses: knope-dev/action@v2.1.2
+        with:
+          version: 0.24.0
+
+      - name: Publish the release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: knope release --verbose

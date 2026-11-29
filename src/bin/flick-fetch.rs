@@ -9,7 +9,11 @@ use std::{io::Write, path::PathBuf};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Parser)]
-#[command(about = "Flick link-download diagnostic: video pages via yt-dlp, files over HTTPS")]
+#[command(
+    name = "flick-fetch",
+    version,
+    about = "Flick link-download diagnostic: video pages via yt-dlp, files over HTTPS"
+)]
 struct Args {
     #[command(subcommand)]
     command: Command,

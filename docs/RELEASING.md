@@ -1,0 +1,92 @@
+# Releasing Flick
+
+Flick's version is the `version` in `Cargo.toml`, and it follows [semantic versioning](https://semver.org). It changes only through **changesets**, small Markdown files that describe a change. [Knope](https://knope.tech) 0.24.0 reads them to choose the next version and write [CHANGELOG.md](../CHANGELOG.md), and GitHub Actions does the rest. Nobody edits the version or the changelog by hand.
+
+```mermaid
+flowchart LR
+  A[Pull request with<br>.changeset/*.md] -->|merge| B[main]
+  B -->|prepare-release.yml| C[Release PR<br>from branch release]
+  C -->|merge| D[release.yml]
+  D --> E[macOS DMG built<br>and smoke-tested]
+  E --> F[Tag vX.Y.Z and<br>GitHub release]
+```
+
+## 1. Add a changeset to each pull request
+
+Any change a user would notice gets a changeset in the same pull request. Refactors, tests, CI, and internal docs don't need one.
+
+```sh
+knope document-change   # asks for the type and a summary, then writes .changeset/<name>.md
+```
+
+Or write the file by hand. The name doesn't matter; the content does:
+
+```markdown
+---
+default: minor
+---
+
+# Subtitles follow the playback speed
+
+The heading is the one-line entry in the changelog. Anything below it becomes
+the entry's body, so add detail only when users need it.
+```
+
+`default` is the package name Knope uses for a single-package repository. The type is one of:
+
+| Type | Use for | Changelog section |
+| --- | --- | --- |
+| `major` | Something users must adapt to: settings that reset, removed features, changed file locations | Breaking Changes |
+| `minor` | A new feature | Features |
+| `patch` | A bug fix | Fixes |
+
+While Flick is below 1.0.0, Knope applies semantic versioning's rule for 0.x versions: `major` raises the minor number (0.1.0 → 0.2.0), and `minor` and `patch` raise the patch number (0.1.0 → 0.1.1). From 1.0.0 on, each type raises its own number. The highest type among all pending changesets decides the bump.
+
+To install Knope, run `cargo install knope --version 0.24.0 --locked`, or download a binary from its [releases](https://github.com/knope-dev/knope/releases/tag/knope%2Fv0.24.0). Knope is optional for contributors; a hand-written file works the same way. `knope prepare-release --dry-run` previews the next version and changelog without changing anything.
+
+## 2. The release pull request
+
+On every push to `main` that has changesets, `.github/workflows/prepare-release.yml` runs `knope prepare-release` on a fresh `release` branch:
+
+1. It bumps `Cargo.toml` and `Cargo.lock` to the next version.
+2. It adds a section for that version to the top of `CHANGELOG.md`.
+3. It deletes the changesets it used.
+4. It force-pushes `release` and opens, or updates, the pull request **chore: prepare release X.Y.Z** against `main`.
+
+The pull request collects changes as more pull requests merge, so there is one release pull request at a time. Its title shows the version it will publish, and its body shows the changelog. Pushes to `main` without changesets leave it alone.
+
+**First release.** When `CHANGELOG.md` has no section for the version in `Cargo.toml`, that version was never prepared. This is true only before the first release. The workflow then releases that version (0.1.0) instead of bumping past it.
+
+**Choosing the version yourself**, for example for 1.0.0: in GitHub, go to **Actions → Prepare release → Run workflow** and enter the version. The release pull request is rebuilt with that version. Changesets are still required, because they become the release notes.
+
+**Repository setting.** The workflow opens the pull request with the built-in `GITHUB_TOKEN`. That needs **Settings → Actions → General → Workflow permissions → Allow GitHub Actions to create and approve pull requests** turned on. With it off, `knope prepare-release` fails when it opens the pull request, after pushing the branch.
+
+**No CI on the release pull request.** GitHub does not start workflows for branches pushed with `GITHUB_TOKEN`, so the Native builds checks don't run on it. The pull request changes only the version and the changelog, and `release.yml` builds and tests the app before it publishes anything. If you want CI on it, push an empty commit to `release` yourself, or give the workflow a fine-grained personal access token as `GITHUB_TOKEN` instead.
+
+## 3. Merging releases
+
+Merging the release pull request runs `.github/workflows/release.yml`:
+
+1. **macOS** (`macos-latest`, Apple silicon): installs mpv and FFmpeg with Homebrew and runs `scripts/package-macos.sh` on the merge commit, which bundles libmpv into `Flick.app` and makes the DMG. It then hides Homebrew's libraries and plays a generated test video from the mounted DMG with `flick --smoke-test`. If that fails, nothing is published.
+2. **Publish** (`ubuntu-latest`): `knope release` creates the tag `vX.Y.Z` on the merge commit and a GitHub release named `X.Y.Z (date)`. The release body is that version's `CHANGELOG.md` section, and these files are attached:
+
+| File | Contents |
+| --- | --- |
+| `Flick-macOS-arm64.dmg` | `Flick.app` for Apple silicon, signed ad hoc, with libmpv and its libraries inside |
+| `Flick-macOS-arm64.dmg.sha256` | Its SHA-256, in `shasum -a 256 -c` format |
+
+The file names carry no version, so `https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-arm64.dmg` always points at the newest release. The website and `scripts/install-macos.sh` rely on that.
+
+The macOS job first checks that no tag exists for the version in `Cargo.toml` and that `CHANGELOG.md` has its section, so a release can never be published twice.
+
+**If a release run fails**, nothing is tagged or published, but the new version is already on `main`. To retry a failure that wasn't caused by the code, such as a Homebrew outage, use **Re-run failed jobs** on that run. If the code needs a fix, merge the fix in a normal pull request, then go to **Actions → Release → Run workflow** on `main`. That builds `main` and publishes the version in `Cargo.toml` with its changelog section. A changeset in the fix goes into the next release.
+
+## Signing and notarization
+
+Releases are signed ad hoc, so macOS blocks their first launch. [Distributing without a Developer ID](PACKAGING.md#distributing-without-a-developer-id) explains what users see, the ways around it, and what changes with an Apple Developer account. When the `MACOS_*` secrets in [Packaging](PACKAGING.md#continuous-integration) are set, `release.yml` signs with the Developer ID and notarizes instead, with no other change.
+
+## What is not released yet
+
+- **Intel Macs.** Only `macos-latest` (Apple silicon) builds a DMG. An Intel build would need a second job on an Intel runner.
+- **Windows and Linux.** CI builds and tests them, but there is no installer or bundled libmpv for either yet, so releases carry no files for them.
+- **The version inside the app.** `--version` prints it. There's no About window or Settings row for it.
