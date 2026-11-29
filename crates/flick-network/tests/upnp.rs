@@ -171,6 +171,7 @@ fn renderer_fields(name: &str, action: Node<'_, '_>) -> &'static str {
             let item = root.first_element_child().unwrap();
             assert_eq!(field(item, "title"), "Rock & <Roll> \"'\r\n");
             assert_eq!(field(item, "class"), "object.item.videoItem");
+            assert!(field(item, "albumArtURI").ends_with("/poster.png?a=1&b=2"));
             let resource = item
                 .children()
                 .find(|node| node.has_tag_name("res"))
@@ -320,7 +321,13 @@ async fn sends_renderer_actions_and_parses_transport_state() {
     let rendering = device.service(RENDERING_CONTROL).unwrap();
     let uri = server.url("/movie.mp4?a=1&b=2");
     client
-        .set_av_transport_uri(transport, &uri, "Rock & <Roll> \"'\r\n", "video/mp4")
+        .set_av_transport_uri_with_art(
+            transport,
+            &uri,
+            "Rock & <Roll> \"'\r\n",
+            "video/mp4",
+            Some(&server.url("/poster.png?a=1&b=2")),
+        )
         .await
         .unwrap();
     client.play(transport).await.unwrap();

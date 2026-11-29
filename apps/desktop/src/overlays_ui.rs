@@ -360,7 +360,7 @@ impl<V: Clone> Dialog<V> {
 /// Player panels open beside the button that opened them: the title bar's
 /// at the top right, the control bar's above it.
 pub(super) fn panel_from_titlebar(menu: Menu) -> bool {
-    matches!(menu, Menu::Queue | Menu::Info | Menu::Keys)
+    matches!(menu, Menu::Queue | Menu::Info | Menu::Keys | Menu::Cast)
 }
 
 /// A player panel's identity. Each menu is its own panel, so Media

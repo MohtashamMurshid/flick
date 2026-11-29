@@ -678,9 +678,16 @@ impl Flick {
                     } else {
                         addresses.join("  ·  ").into()
                     }),
-                    self.button("web-remote-copy-address", Some("copy"), "Copy", false, cx, move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
-                    }),
+                    self.button(
+                        "web-remote-copy-address",
+                        Some("copy"),
+                        "Copy",
+                        false,
+                        cx,
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
+                        },
+                    ),
                 )
                 .into_any_element(),
             );
@@ -725,8 +732,14 @@ impl Flick {
             );
             if let Some(error) = self.web_remote_error.clone() {
                 rows.push(
-                    row(&t, Some("circle-alert"), "Not running", Some(error.into()), div())
-                        .into_any_element(),
+                    row(
+                        &t,
+                        Some("circle-alert"),
+                        "Not running",
+                        Some(error.into()),
+                        div(),
+                    )
+                    .into_any_element(),
                 );
             }
         }

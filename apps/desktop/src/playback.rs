@@ -102,6 +102,10 @@ pub struct Track {
     pub title: String,
     pub language: String,
     pub selected: bool,
+    /// The short codec name, such as `h264` or `aac`.
+    pub codec: Option<String>,
+    /// The filename reported by libmpv for an external track.
+    pub external_path: Option<std::path::PathBuf>,
     /// Clockwise rotation in a video track's metadata, which Flick applies
     /// itself; see `video_adjust`.
     pub rotation: u16,
@@ -845,6 +849,8 @@ fn parse_tracks(json: &str) -> Vec<Track> {
             title: track["title"].as_str().unwrap_or_default().to_owned(),
             language: track["lang"].as_str().unwrap_or_default().to_owned(),
             selected: track["selected"].as_bool().unwrap_or(false),
+            codec: track["codec"].as_str().map(str::to_owned),
+            external_path: track["external-filename"].as_str().map(Into::into),
             rotation: track["demux-rotation"]
                 .as_u64()
                 .map_or(0, |degrees| (degrees % 360) as u16),

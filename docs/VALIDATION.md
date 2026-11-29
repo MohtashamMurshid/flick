@@ -6,6 +6,17 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Desktop TV playback on 2026-11-30
+
+Checks ran on Apple silicon macOS with Rust 1.99.0.
+
+- `cargo fmt --all -- --check`, `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings`, and `bash -n scripts/package-macos.sh` passed.
+- `cargo test --locked --features runtime-shaders --all-targets` passed. Eight desktop unit tests cover SRT conversion, source and URL selection, format errors, stale session events, and returning to the computer at the last valid position.
+- The backend tests used generated loopback fixtures for Cast playback commands and media serving, and for UPnP transport and volume calls. The UPnP fixture also checks the poster URL in DIDL-Lite. Discovery tests use synthetic records and packets.
+- `cargo build --locked --features runtime-shaders --bin flick` produced an arm64 macOS debug executable with runtime shaders.
+
+The Play on panel's loading, empty, retry, and long-name layouts were reviewed in code. Desktop interaction, live discovery, playback on a physical receiver, and a shipping build remain unverified.
+
 ### Playback remote crate on 2026-11-30
 
 Backend checks passed on Apple silicon with Rust 1.99.0.

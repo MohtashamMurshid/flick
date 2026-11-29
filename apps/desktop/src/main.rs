@@ -1,6 +1,7 @@
 mod assets;
 mod awake;
 mod benchmark;
+mod cast;
 #[cfg(target_os = "macos")]
 mod gpu_present;
 mod input;

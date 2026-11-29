@@ -49,6 +49,19 @@ impl UpnpClient {
         title: &str,
         mime_type: &str,
     ) -> Result<()> {
+        self.set_av_transport_uri_with_art(service, uri, title, mime_type, None)
+            .await
+    }
+
+    /// Load a media URL with a title, MIME type, and optional poster URL.
+    pub async fn set_av_transport_uri_with_art(
+        &self,
+        service: &Service,
+        uri: &Url,
+        title: &str,
+        mime_type: &str,
+        poster: Option<&Url>,
+    ) -> Result<()> {
         check_service(service, AV_TRANSPORT)?;
         ensure!(
             title.chars().chain(mime_type.chars()).all(valid_character),
@@ -66,8 +79,14 @@ impl UpnpClient {
             "image" => "object.item.imageItem",
             _ => "object.item",
         };
+        let art = poster.map_or_else(String::new, |url| {
+            format!(
+                "<upnp:albumArtURI>{}</upnp:albumArtURI>",
+                escape(url.as_str())
+            )
+        });
         let metadata = format!(
-            r#"<DIDL-Lite xmlns="{DIDL_NS}" xmlns:dc="{DC_NS}" xmlns:upnp="{UPNP_NS}"><item id="0" parentID="-1" restricted="1"><dc:title>{}</dc:title><upnp:class>{class}</upnp:class><res protocolInfo="http-get:*:{}:*">{}</res></item></DIDL-Lite>"#,
+            r#"<DIDL-Lite xmlns="{DIDL_NS}" xmlns:dc="{DC_NS}" xmlns:upnp="{UPNP_NS}"><item id="0" parentID="-1" restricted="1"><dc:title>{}</dc:title><upnp:class>{class}</upnp:class>{art}<res protocolInfo="http-get:*:{}:*">{}</res></item></DIDL-Lite>"#,
             escape(title),
             escape(mime_type),
             escape(uri.as_str())
