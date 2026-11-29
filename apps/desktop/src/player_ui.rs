@@ -8,7 +8,7 @@ use crate::motion;
 use crate::playback::{EndReason, Track};
 use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_PRESETS};
 use crate::video_adjust::{ASPECTS, CROPS, Color};
-use gpui::{AnyElement, FontWeight, Point, Rgba, linear_color_stop, linear_gradient};
+use gpui::{AnyElement, FontWeight, Point, Rgba, linear_color_stop, linear_gradient, point};
 
 /// Fraction of the video's duration at `time`, for timeline markers.
 fn timeline_fraction(time: f64, duration: f64) -> f32 {
@@ -716,13 +716,7 @@ impl Flick {
                 )
             })
             .when_some(menu, |d, panel| {
-                d.child(
-                    div()
-                        .absolute()
-                        .right(px(16.))
-                        .bottom(px(controls_height + 8.))
-                        .child(panel),
-                )
+                d.child(self.mount_panel(panel, controls_height, window, cx))
             })
             // Picture in picture shows its own; here it would sit on the
             // placeholder.
@@ -744,33 +738,65 @@ impl Flick {
                         .child(card),
                 )
             })
-            .when_some(self.status.as_ref(), |d, (text, _)| {
-                let pill = h_flex()
-                    .top(px(t.titlebar_height.max(44.) + 12.))
-                    .left_0()
-                    .right_0()
-                    .justify_center()
-                    .child(
-                        div()
-                            .px_3()
-                            .py_1p5()
-                            .rounded_full()
-                            .bg(rgba(0x000000b3))
-                            .text_color(rgb(ON_VIDEO))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(text.clone()),
-                    );
-                if t.reduce_motion {
-                    d.child(pill)
-                } else {
-                    d.child(pill.with_animation(
-                        ("status-fade", self.status_count),
-                        Animation::new(Duration::from_millis(140)),
-                        |pill, delta| pill.opacity(delta),
-                    ))
-                }
-            })
             .into_any_element()
+    }
+
+    /// Places an open panel beside the button that opened it, and fades it
+    /// in a few pixels from that side when the pointer opened it. The title
+    /// bar's panels hang under its buttons; the others sit above the
+    /// control bar.
+    fn mount_panel(
+        &self,
+        panel: AnyElement,
+        controls_height: f32,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        use crate::motion::SLIDE;
+        let t = cx.theme();
+        if !self
+            .menu
+            .is_some_and(super::overlays_ui::panel_from_titlebar)
+        {
+            let mount = div()
+                .absolute()
+                .right(px(16.))
+                .bottom(px(controls_height + 8.))
+                .child(panel);
+            return self.panel_entrance(mount, SLIDE);
+        }
+        // Placed from where the title bar's buttons are laid out in this
+        // same frame (the title bar is drawn before the panel), so a resize
+        // never shows it at the old place first. While the title bar isn't
+        // drawn, its usual place.
+        let fallback = point(
+            window.viewport_size().width - px(16.),
+            px(t.titlebar_height.max(44.) + 8.),
+        );
+        super::overlays_ui::under_trigger(
+            self.overlays.panel_trigger.clone(),
+            fallback,
+            self.panel_entrance(div().child(panel), -SLIDE),
+        )
+    }
+
+    /// A panel's entrance, keyed on its opening, or the panel as it is when
+    /// the keyboard opened it or motion is reduced.
+    fn panel_entrance(
+        &self,
+        panel: impl IntoElement + Styled + 'static,
+        travel: f32,
+    ) -> AnyElement {
+        match self.overlays.panel.entrance() {
+            Some(generation) => crate::motion::enter(
+                panel,
+                ("player-panel", generation),
+                crate::motion::PANEL_IN,
+                travel,
+                false,
+            ),
+            None => panel.into_any_element(),
+        }
     }
 
     /// Points the controls' fade at `controls_shown`, from wherever it is:
@@ -1133,7 +1159,8 @@ impl Flick {
             .when(!self.hud_inert.get(), |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(rgba(ON_VIDEO_HOVER)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.overlays.clicked(event);
                         cx.stop_propagation();
                         this.handle(control, window, cx);
                     }))
@@ -1183,7 +1210,22 @@ impl Flick {
             Control::Queue,
             cx,
         );
-        let keys = h_flex().gap_1().child(queue).child(info).child(keys);
+        // Measured so the panels these open can hang beneath them.
+        let trigger = self.overlays.panel_trigger.clone();
+        let keys = h_flex()
+            .relative()
+            .gap_1()
+            .child(
+                canvas(
+                    move |bounds, _, _| trigger.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(queue)
+            .child(info)
+            .child(keys);
         let controls = self.window_controls(window, true, cx);
         let bar = div()
             .id("player-titlebar")
@@ -1716,9 +1758,10 @@ impl Flick {
                 d.cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .tooltip(|_, cx| cx.new(|_| Hint("Playback speed".into())).into())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.handle(Control::Speed, window, cx)),
-                    )
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        this.overlays.clicked(event);
+                        this.handle(Control::Speed, window, cx)
+                    }))
             })
             .child(format!("{}×", self.snapshot.speed));
         self.focusable(
