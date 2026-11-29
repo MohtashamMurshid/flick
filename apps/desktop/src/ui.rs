@@ -12,6 +12,8 @@ mod library_files_ui;
 mod library_ui;
 #[path = "media_open.rs"]
 mod media_open;
+#[path = "messages_ui.rs"]
+mod messages_ui;
 #[path = "music_ui.rs"]
 mod music_ui;
 #[path = "network_ui.rs"]
@@ -135,6 +137,8 @@ enum Page {
     Downloads,
     Settings,
     Shortcuts,
+    /// Flick's and libmpv's log messages.
+    Messages,
 }
 
 impl Page {
@@ -149,6 +153,7 @@ impl Page {
             Self::Downloads => "Downloads",
             Self::Settings => "Settings",
             Self::Shortcuts => "Keyboard Shortcuts",
+            Self::Messages => "Messages",
         }
     }
 
@@ -166,6 +171,7 @@ impl Page {
             Self::Downloads => "Torrents and links you are downloading or sharing.",
             Self::Settings => "Appearance, playback, transfers, and remote libraries.",
             Self::Shortcuts => "Keys for the player and the library.",
+            Self::Messages => "What Flick and libmpv report, for finding out what went wrong.",
         }
     }
 }
@@ -538,6 +544,8 @@ pub struct Flick {
     visualization_sent: String,
     /// The file the stream is being recorded into.
     recording: Option<PathBuf>,
+    /// The Messages page's lines and filters.
+    messages: messages_ui::Messages,
     /// Where a drag that looks around a 360° video last was.
     look_drag: Option<gpui::Point<Pixels>>,
     /// Whether this file was checked for being a 360° video.
@@ -919,6 +927,7 @@ impl Flick {
             sub_sync: (None, None),
             visualization_sent: String::new(),
             recording: None,
+            messages: Default::default(),
             look_drag: None,
             view360_checked: false,
             scripts_loaded: Default::default(),
@@ -2386,6 +2395,7 @@ impl Flick {
             return;
         }
         match command {
+            M::Messages => return self.show_page(Page::Messages, window, cx),
             M::OpenDisc => return self.choose_disc(window, cx),
             M::OpenCapture => {
                 if self.palette.is_none() {
@@ -2447,6 +2457,7 @@ impl Flick {
             M::Convert => Control::Convert,
             // Handled above.
             M::OpenDisc
+            | M::Messages
             | M::OpenCapture
             | M::OpenRecent0
             | M::OpenRecent1
@@ -3448,6 +3459,7 @@ impl Flick {
         }
         self.follow_web_remote(window, cx);
         changed |= self.follow_convert();
+        changed |= self.follow_messages();
         for (reason, fatal) in errors {
             self.playback_error(reason, fatal);
         }

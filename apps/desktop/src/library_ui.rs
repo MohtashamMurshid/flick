@@ -1707,7 +1707,9 @@ impl Flick {
                 ("magnet", "Paste Link", Control::PasteMagnet),
                 ("share-2", "Share Files…", Control::Share),
             ],
-            Page::History | Page::Network | Page::Settings | Page::Shortcuts => &[],
+            Page::History | Page::Network | Page::Settings | Page::Shortcuts | Page::Messages => {
+                &[]
+            }
         }
     }
 
@@ -2858,6 +2860,7 @@ impl Flick {
             Page::Network => self.network_page(cx),
             Page::Settings => self.settings_page(cx),
             Page::Shortcuts => self.shortcuts_page(cx),
+            Page::Messages => self.messages_page(cx),
         };
         body = body.child(page.when(!virtual_page, |d| d.flex_none()));
         pin(body.into_any_element())

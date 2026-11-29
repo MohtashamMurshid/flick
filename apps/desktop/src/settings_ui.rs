@@ -976,9 +976,14 @@ impl Flick {
                         Some("info"),
                         "Log file",
                         Some("Flick's and libmpv's messages, for reporting a problem".into()),
-                        self.button("show-log", Some("folder-open"), "Show Log", false, cx, |this, _, cx| {
-                            this.show_log(cx)
-                        }),
+                        h_flex()
+                            .gap_2()
+                            .child(self.button("show-messages", Some("list"), "Messages", false, cx, |this, window, cx| {
+                                this.show_page(Page::Messages, window, cx)
+                            }))
+                            .child(self.button("show-log", Some("folder-open"), "Show Log", false, cx, |this, _, cx| {
+                                this.show_log(cx)
+                            })),
                     )
                     .into_any_element(),
                     self.scripts_row(cx),

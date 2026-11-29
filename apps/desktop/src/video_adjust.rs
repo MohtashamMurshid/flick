@@ -25,7 +25,7 @@
 /// Aspect ratios offered, with their `video-aspect-override` values. The
 /// first keeps the video's own.
 pub const ASPECTS: [(&str, &str); 8] = [
-    ("Default", "-1"),
+    ("Default", "no"),
     ("16:9", "16:9"),
     ("4:3", "4:3"),
     ("16:10", "16:10"),
@@ -866,7 +866,7 @@ mod tests {
         assert!(adjust.shaders().is_empty());
         let properties = adjust.properties(software());
         for (name, value) in [
-            ("video-aspect-override", "-1"),
+            ("video-aspect-override", "no"),
             ("deinterlace", "no"),
             ("video-unscaled", "no"),
             ("panscan", "0"),

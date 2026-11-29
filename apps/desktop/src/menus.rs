@@ -80,6 +80,7 @@ commands!(
     Convert,
     OpenDisc,
     OpenCapture,
+    Messages,
     OpenRecent0,
     OpenRecent1,
     OpenRecent2,
@@ -284,7 +285,10 @@ fn menus(recent: &[String]) -> Vec<Menu> {
         },
         Menu {
             name: "Help".into(),
-            items: vec![MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts)],
+            items: vec![
+                MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts),
+                MenuItem::action("Messages", Messages),
+            ],
         },
     ]
 }

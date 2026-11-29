@@ -685,6 +685,7 @@ impl Flick {
                 shortcut(Shortcut::ShowShortcuts),
                 Action::Page(Page::Shortcuts),
             ),
+            command("list", "Messages", None, Action::Page(Page::Messages)),
             command("x", "Quit Flick", key("q"), Action::Quit),
         ]);
         items
