@@ -373,6 +373,11 @@ pub struct Flick {
     source: Option<Source>,
     frame: Option<Arc<RenderImage>>,
     video_frame: Entity<VideoFrameView>,
+    /// The GPU presentation surface, where the platform has one. Frames
+    /// then go to it rather than to [`Self::frame`].
+    native_video: Option<std::rc::Rc<crate::native_video_ui::NativeVideo>>,
+    /// The surface shows this load's picture.
+    native_picture: bool,
     library_ui_state: library_ui::LibraryUiState,
     library_files_state: library_files_ui::LibraryFilesUiState,
     /// Remote libraries; everything for that feature lives inside it.
@@ -725,7 +730,12 @@ impl Flick {
                 })
                 .map_err(|error| std::io::Error::other(format!("{error:#}")))
         });
-        let (player, frames, error) = match Player::start(opener) {
+        let native_video = crate::native_video_ui::NativeVideo::new().map(std::rc::Rc::new);
+        if let Some(native) = &native_video {
+            native.attach(window);
+        }
+        let layer = native_video.as_ref().map(|native| native.layer());
+        let (player, frames, error) = match Player::start(opener, layer) {
             Ok((player, frames)) => (Some(player), Some(frames), None),
             Err(error) => (
                 None,
@@ -745,6 +755,8 @@ impl Flick {
             source: None,
             frame: None,
             video_frame,
+            native_video,
+            native_picture: false,
             library_ui_state: library_ui::LibraryUiState::new(cx),
             library_files_state: library_files_ui::LibraryFilesUiState::default(),
             remote: Default::default(),
@@ -988,19 +1000,26 @@ impl Flick {
         if !frame.picture {
             return;
         }
-        let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)
-        else {
-            return;
-        };
-        let next = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
-        let first = self.frame.is_none();
-        self.video_frame.update(cx, |view, cx| {
-            view.frame = Some(next.clone());
+        let first = !self.picture_shown();
+        if frame.native {
+            // The picture is already on the GPU layer; only the player's
+            // state changes, so its view lets the layer show through.
+            self.native_picture = true;
             cx.notify();
-        });
-        if let Some(old) = self.frame.replace(next) {
-            self.drop_pip_image(&old, cx);
-            let _ = window.drop_image(old);
+        } else {
+            let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)
+            else {
+                return;
+            };
+            let next = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+            self.video_frame.update(cx, |view, cx| {
+                view.frame = Some(next.clone());
+                cx.notify();
+            });
+            if let Some(old) = self.frame.replace(next) {
+                self.drop_pip_image(&old, cx);
+                let _ = window.drop_image(old);
+            }
         }
         // The first picture replaces "Opening …" at once.
         if self.open_state != player_ui::OpenState::Shown {
@@ -1175,7 +1194,33 @@ impl Flick {
         cx.notify();
     }
 
+    /// Whether the player shows this load's picture, as an image or on the
+    /// GPU layer.
+    pub(super) fn picture_shown(&self) -> bool {
+        self.frame.is_some() || self.native_picture
+    }
+
+    /// Whether the GPU layer shows the picture, so the player paints
+    /// nothing opaque over the video area.
+    pub(super) fn native_picture_shown(&self) -> bool {
+        self.native_picture && self.native_video.is_some()
+    }
+
+    /// Shows or hides the GPU layer to match the player: shown wherever this
+    /// load's picture is on it, in the player or picture in picture.
+    fn sync_native_video(&self) {
+        if let Some(native) = &self.native_video {
+            native.set_visible(
+                !self.quitting
+                    && self.native_picture
+                    && (self.pip.is_some() || self.view == View::Player),
+            );
+        }
+    }
+
     fn clear_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.native_picture = false;
+        self.sync_native_video();
         self.video_frame.update(cx, |view, cx| {
             view.frame = None;
             cx.notify();
@@ -2695,6 +2740,9 @@ impl Flick {
         if self.pip.is_some() && pip_target.is_none() {
             // The window was closed some other way.
             self.pip = None;
+            if let Some(native) = &self.native_video {
+                native.attach(window);
+            }
             changed = true;
         }
         // Frames arrive from the render thread; see `present`.
@@ -4034,17 +4082,23 @@ impl Render for Flick {
             View::Player => self.player_frame(window, cx),
             View::Onboarding => self.render_onboarding(window, cx),
         };
+        self.sync_native_video();
         let root = div()
             .id("flick")
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(if self.view == View::Player {
-                rgb(0x000000)
-            } else {
-                t.window
-            })
+            .when(
+                !(self.view == View::Player && self.native_picture_shown() && self.pip.is_none()),
+                |d| {
+                    d.bg(if self.view == View::Player {
+                        rgb(0x000000)
+                    } else {
+                        t.window
+                    })
+                },
+            )
             .text_color(t.text)
             .font_family(t.font.clone())
             .text_size(t.font(t.text_size))

@@ -107,6 +107,10 @@ pub struct PlayerPreferences {
     pub float_while_playing: bool,
     /// Queue the other videos in a video's folder, as IINA's playlist does.
     pub queue_folder: bool,
+    /// libmpv's high-quality GPU scalers. Off, the picture is scaled in one
+    /// bilinear pass, as other players do, which costs a fraction of the
+    /// GPU time and about half the CPU time per frame.
+    pub high_quality_video: bool,
     /// Added to mpv's `vf` after Flick's own picture adjustments.
     pub video_filters: String,
     /// Added to mpv's `af` after the equalizer.
@@ -132,6 +136,7 @@ impl Default for PlayerPreferences {
             controls: ControlsChoice::Style,
             float_while_playing: false,
             queue_folder: true,
+            high_quality_video: false,
             video_filters: String::new(),
             audio_filters: String::new(),
             mpv_options: String::new(),
@@ -213,10 +218,46 @@ impl PlayerPreferences {
     /// they change. The filter chains are set separately with the picture
     /// adjustments.
     pub fn properties(&self) -> Vec<(&'static str, String)> {
-        vec![
+        let mut properties = vec![
             ("volume-max", self.max_volume.to_string()),
             ("replaygain", self.replaygain.mpv().to_owned()),
-        ]
+        ];
+        properties.extend(
+            self.scaling()
+                .iter()
+                .map(|(name, value)| (*name, (*value).to_owned())),
+        );
+        properties
+    }
+
+    /// libmpv's GPU scaling: its own defaults for high quality, else one
+    /// bilinear pass without linear-light or sigmoid passes. Measured on a
+    /// 4K60 H.264 file shown at 1920×965 on an M6 Mac mini, the efficient
+    /// setting took GPU use from 45% to 10% and the player's CPU from 26%
+    /// to 15% of a core (docs/VALIDATION.md). The software renderer ignores
+    /// these.
+    pub fn scaling(&self) -> &'static [(&'static str, &'static str)] {
+        if self.high_quality_video {
+            &[
+                ("scale", "lanczos"),
+                ("dscale", "hermite"),
+                ("cscale", ""),
+                ("correct-downscaling", "yes"),
+                ("linear-downscaling", "yes"),
+                ("sigmoid-upscaling", "yes"),
+                ("hdr-compute-peak", "auto"),
+            ]
+        } else {
+            &[
+                ("scale", "bilinear"),
+                ("dscale", "bilinear"),
+                ("cscale", "bilinear"),
+                ("correct-downscaling", "no"),
+                ("linear-downscaling", "no"),
+                ("sigmoid-upscaling", "no"),
+                ("hdr-compute-peak", "no"),
+            ]
+        }
     }
 
     /// mpv's `ao` for Spatial Audio on macOS, falling back to Core Audio

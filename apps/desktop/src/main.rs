@@ -1,6 +1,8 @@
 mod assets;
 mod awake;
 mod benchmark;
+#[cfg(target_os = "macos")]
+mod gpu_present;
 mod input;
 mod library_files;
 mod live_text;
@@ -8,6 +10,7 @@ mod logs;
 mod menus;
 mod model;
 mod motion;
+mod native_video_ui;
 mod notify;
 mod now_playing;
 mod playback;

@@ -688,10 +688,13 @@ impl Flick {
         let controls =
             (show && self.file_loaded).then(|| hud_layer(self.player_controls(window, cx), hud));
         self.hud_inert.set(false);
+        // Over a picture on the GPU layer, nothing opaque is painted, so
+        // the layer beneath GPUI's view shows through.
+        let native = self.native_picture_shown() && self.pip.is_none();
         div()
             .relative()
             .size_full()
-            .bg(rgb(0x000000))
+            .when(!native, |d| d.bg(rgb(0x000000)))
             .child(self.video_surface(cx))
             .children(titlebar)
             .children(controls)
@@ -870,7 +873,7 @@ impl Flick {
 
     /// The open card's controls drawn this frame; see [`Self::open_status`].
     fn open_card_controls(&self) -> &'static [&'static str] {
-        if self.frame.is_some() || self.pip.is_some() || self.view != View::Player {
+        if self.picture_shown() || self.pip.is_some() || self.view != View::Player {
             return &[];
         }
         self.open_state
@@ -881,6 +884,9 @@ impl Flick {
     fn video_surface(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = cx.theme().clone();
         let video_bounds = self.video_bounds.clone();
+        // The GPU layer follows the video area every frame the player draws,
+        // resizes and fullscreen included.
+        let native = self.native_video.clone().filter(|_| self.pip.is_none());
         div()
             .id("video")
             .absolute()
@@ -891,7 +897,12 @@ impl Flick {
             .overflow_hidden()
             .child(
                 canvas(
-                    move |bounds, _, _| video_bounds.set(bounds),
+                    move |bounds, _, _| {
+                        video_bounds.set(bounds);
+                        if let Some(native) = &native {
+                            native.place(bounds);
+                        }
+                    },
                     |_, _, _, _| {},
                 )
                 .absolute()
@@ -937,7 +948,7 @@ impl Flick {
                 // Keep the retained surface out of the placeholder's flex row.
                 d.child(div().absolute().inset_0().child(self.video_frame.clone()))
             })
-            .when(self.frame.is_none() && self.pip.is_none(), |d| {
+            .when(!self.picture_shown() && self.pip.is_none(), |d| {
                 d.children(self.open_status(cx))
             })
     }

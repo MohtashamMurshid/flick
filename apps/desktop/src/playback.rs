@@ -1,10 +1,13 @@
-//! The libmpv boundary and a portable software presentation baseline.
+//! The libmpv boundary, with GPU presentation on macOS and a portable
+//! software baseline.
 //!
 //! libmpv is loaded at runtime, so building Flick does not need native mpv
-//! development headers or a link-time library. Decoding uses the platform's
-//! hardware decoder when one is available and copies frames back to memory;
-//! scaling and subtitle composition stay on the CPU. GPUI uploads the final
-//! BGRA image; this path is functional scaffolding, not a zero-copy GPU path.
+//! development headers or a link-time library. On macOS the player's render
+//! thread draws with libmpv's OpenGL renderer into IOSurfaces shown on a
+//! Core Animation layer (`gpu_present`), and VideoToolbox frames are never
+//! copied back to memory. Elsewhere, and for posters and previews, decoding
+//! copies frames back, libmpv scales them on the CPU, and GPUI uploads the
+//! final BGRA image.
 //!
 //! Keep this object on its creating thread (the desktop uses a control worker).
 //! Advanced render control is deliberately disabled: synchronous client calls
@@ -28,6 +31,13 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// The layer GPU frames are shown on; see [`Player::render_in_background`].
+#[cfg(target_os = "macos")]
+pub use crate::gpu_present::SharedLayer as VideoLayer;
+/// No GPU presentation layer exists on this platform yet.
+#[cfg(not(target_os = "macos"))]
+pub struct VideoLayer;
 
 #[derive(Clone, Debug)]
 pub struct PlaybackSnapshot {
@@ -259,6 +269,10 @@ pub struct VideoFrame {
     /// A picture libmpv decoded for this load. A render forced before the
     /// first one, by a resize for example, succeeds with only a black fill.
     pub picture: bool,
+    /// Shown on the GPU presentation layer, not in `pixels`, which is
+    /// empty. Such frames are reported only when what is shown changes:
+    /// a load's first picture, a new size, or a picture again after none.
+    pub native: bool,
 }
 
 // These C declarations follow libmpv/client.h and libmpv/render.h. Function
@@ -936,6 +950,8 @@ pub struct Player {
     pictured: Cell<bool>,
     /// Set by [`Player::render_in_background`]; owns the render context.
     render_thread: RefCell<Option<RenderThread>>,
+    /// The render thread presents on the GPU.
+    gpu: Cell<bool>,
     /// Openers for registered protocols. libmpv keeps protocols until the
     /// core is destroyed, and fields drop after `Drop::drop` destroys it.
     /// Each is boxed because libmpv holds a thin pointer to the Arc, which
@@ -995,6 +1011,7 @@ impl Player {
             decoded_at: Cell::new(None),
             pictured: Cell::new(false),
             render_thread: RefCell::new(None),
+            gpu: Cell::new(false),
             protocols: RefCell::new(Vec::new()),
             api,
             _main_thread: PhantomData,
@@ -1038,37 +1055,7 @@ impl Player {
             unsafe { (player.api.initialize)(player.handle.as_ptr()) },
             "Initialize playback",
         )?;
-        let mut parameters = [
-            RenderParam {
-                kind: 1, // MPV_RENDER_PARAM_API_TYPE: char*
-                data: c"sw".as_ptr().cast_mut().cast(),
-            },
-            RenderParam::end(),
-        ];
-        // SAFETY: output pointer and terminated params are valid for this call.
-        let code = unsafe {
-            (player.api.render_create)(
-                &mut player.renderer,
-                player.handle.as_ptr(),
-                parameters.as_mut_ptr(),
-            )
-        };
-        player.api.check(code, "Create software video renderer")?;
-        ensure!(
-            !player.renderer.is_null(),
-            "libmpv returned no video renderer"
-        );
-        // SAFETY: the boxed atomic has a stable address across Player moves.
-        // Drop unregisters this callback before releasing its storage.
-        unsafe {
-            (player.api.set_render_callback)(
-                player.renderer,
-                Some(request_redraw),
-                (&*player.redraw_requested as *const AtomicBool)
-                    .cast_mut()
-                    .cast(),
-            );
-        }
+        player.create_software_renderer()?;
         // Observations initialize themselves asynchronously. cached_snapshot
         // never waits for native property reads and is advanced by poll_events.
         for name in OBSERVED_PROPERTIES {
@@ -1079,6 +1066,43 @@ impl Player {
             )?;
         }
         Ok(player)
+    }
+
+    /// libmpv's software renderer, used for synchronous renders and by the
+    /// render thread unless it presents on the GPU.
+    fn create_software_renderer(&mut self) -> Result<()> {
+        let mut parameters = [
+            RenderParam {
+                kind: 1, // MPV_RENDER_PARAM_API_TYPE: char*
+                data: c"sw".as_ptr().cast_mut().cast(),
+            },
+            RenderParam::end(),
+        ];
+        // SAFETY: output pointer and terminated params are valid for this call.
+        let code = unsafe {
+            (self.api.render_create)(
+                &mut self.renderer,
+                self.handle.as_ptr(),
+                parameters.as_mut_ptr(),
+            )
+        };
+        self.api.check(code, "Create software video renderer")?;
+        ensure!(
+            !self.renderer.is_null(),
+            "libmpv returned no video renderer"
+        );
+        // SAFETY: the boxed atomic has a stable address across Player moves.
+        // Drop unregisters this callback before releasing its storage.
+        unsafe {
+            (self.api.set_render_callback)(
+                self.renderer,
+                Some(request_redraw),
+                (&*self.redraw_requested as *const AtomicBool)
+                    .cast_mut()
+                    .cast(),
+            );
+        }
+        Ok(())
     }
 
     fn option(&self, name: &str, value: &str) -> Result<()> {
@@ -1694,20 +1718,43 @@ impl Player {
     /// renders at the size set by [`Player::set_render_target`] and sends
     /// each frame with the load generation it belongs to. Upstream
     /// recommends separating client calls from rendering this way.
-    pub fn render_in_background(&mut self) -> Result<RenderedFrames> {
+    ///
+    /// With a `layer` on macOS, the thread draws with libmpv's OpenGL
+    /// renderer into surfaces shown on that layer instead, and decodes
+    /// without copying frames back (see `gpu_present`). If that can't
+    /// start, it falls back to software.
+    pub fn render_in_background(
+        &mut self,
+        layer: Option<Arc<VideoLayer>>,
+    ) -> Result<RenderedFrames> {
         ensure!(
             !self.renderer.is_null(),
             "Rendering already moved to a thread"
         );
+        #[cfg(target_os = "macos")]
+        if let Some(layer) = layer.filter(|_| gpu_presentation_allowed()) {
+            match self.start_gpu_thread(layer) {
+                Ok(frames) => return Ok(frames),
+                Err(error) => {
+                    tracing::warn!(%error, "GPU video presentation is unavailable; drawing in software");
+                    self.create_software_renderer()?;
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = layer;
+        self.start_render_thread(Start::Software(SendPointer(self.renderer)))
+    }
+
+    fn start_render_thread(&mut self, start: Start) -> Result<RenderedFrames> {
         let shared = Arc::new(RenderShared::default());
         let (sender, receiver) = rendered_frames();
         let frames = sender.shared.clone();
-        let renderer = SendPointer(self.renderer);
         let api = self.api;
         let thread_shared = shared.clone();
         let join = thread::Builder::new()
             .name("flick-render".into())
-            .spawn(move || render_thread(api, renderer, thread_shared, sender))
+            .spawn(move || render_thread(api, start, thread_shared, sender))
             .context("Start the video render thread")?;
         // The thread owns and frees the render context from here on.
         self.renderer = ptr::null_mut();
@@ -1717,6 +1764,50 @@ impl Player {
             join: Some(join),
         });
         Ok(receiver)
+    }
+
+    /// Replaces the software renderer with an OpenGL one on the render
+    /// thread. On failure the software renderer is gone; the caller makes
+    /// another.
+    #[cfg(target_os = "macos")]
+    fn start_gpu_thread(&mut self, layer: Arc<VideoLayer>) -> Result<RenderedFrames> {
+        // libmpv has one renderer at a time.
+        // SAFETY: the software renderer is live and used by no thread.
+        unsafe {
+            (self.api.set_render_callback)(self.renderer, None, ptr::null_mut());
+            (self.api.render_free)(self.renderer);
+        }
+        self.renderer = ptr::null_mut();
+        let (ready, started) = std::sync::mpsc::channel();
+        let frames = self.start_render_thread(Start::Gpu {
+            handle: SendPointer(self.handle.as_ptr()),
+            layer,
+            ready,
+        })?;
+        let outcome = started
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "The OpenGL renderer did not start".to_owned())
+            .and_then(|result| result);
+        if let Err(error) = outcome {
+            // The thread has ended, or will once it notices the stop.
+            drop(self.render_thread.borrow_mut().take());
+            bail!("{error}");
+        }
+        // Decoded frames stay on the GPU: VideoToolbox surfaces go straight
+        // to the OpenGL renderer instead of being copied back.
+        let hwdec = std::env::var("FLICK_HWDEC").unwrap_or_else(|_| "auto-safe".into());
+        if let Err(error) = self.set_property("hwdec", &hwdec) {
+            tracing::warn!(%error, "Could not choose zero-copy hardware decoding");
+        }
+        self.gpu.set(true);
+        tracing::info!("Presenting video on the GPU");
+        Ok(frames)
+    }
+
+    /// Whether the render thread presents on the GPU, where libmpv's own
+    /// rotation and picture adjustments work.
+    pub fn gpu_presentation(&self) -> bool {
+        self.gpu.get()
     }
 
     /// The physical size the render thread draws at; zero stops drawing,
@@ -1995,13 +2086,49 @@ unsafe extern "C" fn wake_render_thread(context: *mut c_void) {
     });
 }
 
+/// How the render thread gets its renderer.
+enum Start {
+    /// The software renderer made on the control thread.
+    Software(SendPointer),
+    /// libmpv's OpenGL renderer, made on the render thread for `handle`,
+    /// drawing for `layer`. `ready` hears whether that worked; on failure
+    /// the thread ends and the caller falls back to software.
+    #[cfg(target_os = "macos")]
+    Gpu {
+        handle: SendPointer,
+        layer: Arc<crate::gpu_present::SharedLayer>,
+        ready: std::sync::mpsc::Sender<std::result::Result<(), String>>,
+    },
+}
+
 fn render_thread(
     api: &'static Api,
-    renderer: SendPointer,
+    start: Start,
     shared: Arc<RenderShared>,
     mut frames: FrameSender,
 ) {
-    let renderer = renderer.0;
+    let mut backend = match start {
+        Start::Software(renderer) => Backend::Software {
+            renderer: renderer.0,
+            buffer: RenderBuffer::default(),
+        },
+        #[cfg(target_os = "macos")]
+        Start::Gpu {
+            handle,
+            layer,
+            ready,
+        } => match start_gpu_backend(api, handle.0, layer) {
+            Ok(backend) => {
+                let _ = ready.send(Ok(()));
+                backend
+            }
+            Err(error) => {
+                let _ = ready.send(Err(format!("{error:#}")));
+                return;
+            }
+        },
+    };
+    let renderer = backend.renderer();
     // SAFETY: the renderer is live, and the context outlives registration.
     unsafe {
         (api.set_render_callback)(
@@ -2010,7 +2137,10 @@ fn render_thread(
             Arc::as_ptr(&shared).cast_mut().cast(),
         );
     }
-    let mut buffer = RenderBuffer::default();
+    // What a GPU frame last reported: its load, whether it was a picture,
+    // and its size. Only a change is worth waking the interface for.
+    let mut reported: Option<(u64, bool, (u32, u32))> = None;
+    let mut presented = (0u64, Instant::now());
     // The load generation whose picture a render has drawn; see
     // `shows_picture`. Every later render of that load draws it too,
     // redraws and resizes included.
@@ -2034,7 +2164,7 @@ fn render_thread(
                     break Next::Stop;
                 }
                 let visible = state.target.0 > 0 && state.target.1 > 0;
-                let resized = state.target != (buffer.width, buffer.height);
+                let resized = state.target != backend.size();
                 let generation = shared.generation.load(Ordering::Acquire);
                 let settles = state
                     .decoded
@@ -2078,6 +2208,9 @@ fn render_thread(
             Next::Stop => break,
             Next::Look => {
                 let generation = shared.generation.load(Ordering::Acquire);
+                // A hidden player shows nothing; once visible again, its
+                // first frame is reported, so the player knows it's there.
+                reported = None;
                 // SAFETY: this thread is the render context's only user.
                 let pending = unsafe {
                     let updates = (api.render_update)(renderer);
@@ -2093,7 +2226,7 @@ fn render_thread(
         let generation = shared.generation.load(Ordering::Acquire);
         let epoch = frames.shared.epoch.load(Ordering::Acquire);
         // SAFETY: this thread is the render context's only user.
-        let result = unsafe { render_frame(api, renderer, &mut buffer, requested, target, None) };
+        let result = unsafe { backend.render(api, requested, target) };
         let message = match result {
             Ok(Some((mut frame, pending))) => {
                 if pending == Pending::Frame {
@@ -2108,6 +2241,22 @@ fn render_thread(
                     pictured = Some(generation);
                 }
                 frame.picture = pictured == Some(generation);
+                // Until this load's picture, a GPU render is only a black
+                // fill; the layer keeps what it had, hidden by the player.
+                if frame.picture && shared.generation.load(Ordering::Acquire) == generation {
+                    backend.present();
+                    if backend.native() {
+                        presented.0 += 1;
+                        if presented.1.elapsed() >= Duration::from_secs(5) {
+                            tracing::debug!(
+                                frames = presented.0,
+                                seconds = presented.1.elapsed().as_secs_f32(),
+                                "Presented video frames on the GPU"
+                            );
+                            presented = (0, Instant::now());
+                        }
+                    }
+                }
                 Ok(frame)
             }
             Ok(None) => continue,
@@ -2123,16 +2272,24 @@ fn render_thread(
         if current_target != target || shared.generation.load(Ordering::Acquire) != generation {
             continue;
         }
+        if backend.native() {
+            match &message {
+                Ok(frame) => {
+                    let report = (generation, frame.picture, target);
+                    if reported == Some(report) {
+                        continue;
+                    }
+                    reported = Some(report);
+                }
+                Err(_) => reported = None,
+            }
+        }
         if frames.send(epoch, (generation, message)).is_err() {
             break;
         }
     }
-    // SAFETY: unregister before freeing; the core is destroyed only after
-    // this thread is joined.
-    unsafe {
-        (api.set_render_callback)(renderer, None, ptr::null_mut());
-        (api.render_free)(renderer);
-    }
+    // SAFETY: this thread made the backend and is its only user.
+    unsafe { backend.free(api) };
 }
 
 /// Renders the current frame into a new packed BGRA frame when libmpv has a
@@ -2238,9 +2395,231 @@ unsafe fn render_frame(
             pixels,
             // The caller knows; see `shows_picture`.
             picture: false,
+            native: false,
         },
         pending,
     )))
+}
+
+/// Renders the current frame into the next GPU surface, under the same
+/// conditions as [`render_frame`]. The frame carries no pixels.
+///
+/// # Safety
+///
+/// `renderer` must be a live OpenGL render context used by no other thread,
+/// whose OpenGL context is current on this one.
+#[cfg(target_os = "macos")]
+unsafe fn render_gpu_frame(
+    api: &Api,
+    renderer: *mut c_void,
+    presenter: &mut crate::gpu_present::Presenter,
+    requested: bool,
+    (width, height): (u32, u32),
+) -> Result<Option<(VideoFrame, Pending)>> {
+    #[repr(C)]
+    struct Fbo {
+        fbo: c_int,
+        w: c_int,
+        h: c_int,
+        internal_format: c_int,
+    }
+    let (Ok(w), Ok(h)) = (c_int::try_from(width), c_int::try_from(height)) else {
+        bail!("The requested video dimensions cannot be represented by libmpv");
+    };
+    let resized = presenter.size() != (width, height);
+    // SAFETY: guaranteed by the caller.
+    let updates = unsafe { (api.render_update)(renderer) };
+    if updates & 1 == 0 && !resized && !requested {
+        return Ok(None);
+    }
+    if resized {
+        tracing::debug!(width, height, "GPU video presentation resized");
+    }
+    // SAFETY: guaranteed by the caller.
+    let pending = unsafe { pending_frame(api, renderer, updates) };
+    let framebuffer = presenter.begin((width, height))?;
+    let mut fbo = Fbo {
+        fbo: framebuffer as c_int,
+        w,
+        h,
+        internal_format: 0,
+    };
+    // libmpv's unflipped output puts the top of the picture in the
+    // framebuffer's first row, which is the IOSurface's first row, the top
+    // row Core Animation shows. (A window's framebuffer would need a flip.)
+    let mut flip: c_int = 0;
+    let mut block_for_time: c_int = 0;
+    let mut params = [
+        RenderParam {
+            kind: 3, // OPENGL_FBO: mpv_opengl_fbo*
+            data: (&raw mut fbo).cast(),
+        },
+        RenderParam {
+            kind: 4, // FLIP_Y: int*
+            data: (&raw mut flip).cast(),
+        },
+        RenderParam {
+            kind: 12, // BLOCK_FOR_TARGET_TIME: int*
+            data: (&raw mut block_for_time).cast(),
+        },
+        RenderParam::end(),
+    ];
+    // SAFETY: all params outlive the call; guaranteed by the caller.
+    api.check(
+        unsafe { (api.render)(renderer, params.as_mut_ptr()) },
+        "Render video frame",
+    )?;
+    presenter.finish();
+    Ok(Some((
+        VideoFrame {
+            width,
+            height,
+            pixels: Vec::new(),
+            picture: false,
+            native: true,
+        },
+        pending,
+    )))
+}
+
+/// Where the render thread draws.
+enum Backend {
+    /// libmpv's software renderer, into frames GPUI uploads.
+    Software {
+        renderer: *mut c_void,
+        buffer: RenderBuffer,
+    },
+    /// libmpv's OpenGL renderer, into surfaces shown on a native layer.
+    #[cfg(target_os = "macos")]
+    Gpu {
+        renderer: *mut c_void,
+        presenter: crate::gpu_present::Presenter,
+        layer: Arc<crate::gpu_present::SharedLayer>,
+    },
+}
+
+impl Backend {
+    fn renderer(&self) -> *mut c_void {
+        match self {
+            Backend::Software { renderer, .. } => *renderer,
+            #[cfg(target_os = "macos")]
+            Backend::Gpu { renderer, .. } => *renderer,
+        }
+    }
+
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Backend::Software { buffer, .. } => (buffer.width, buffer.height),
+            #[cfg(target_os = "macos")]
+            Backend::Gpu { presenter, .. } => presenter.size(),
+        }
+    }
+
+    fn native(&self) -> bool {
+        !matches!(self, Backend::Software { .. })
+    }
+
+    /// # Safety
+    ///
+    /// Called only on the render thread that made this backend.
+    unsafe fn render(
+        &mut self,
+        api: &Api,
+        requested: bool,
+        target: (u32, u32),
+    ) -> Result<Option<(VideoFrame, Pending)>> {
+        match self {
+            // SAFETY: guaranteed by the caller.
+            Backend::Software { renderer, buffer } => unsafe {
+                render_frame(api, *renderer, buffer, requested, target, None)
+            },
+            #[cfg(target_os = "macos")]
+            Backend::Gpu {
+                renderer,
+                presenter,
+                ..
+            } => unsafe { render_gpu_frame(api, *renderer, presenter, requested, target) },
+        }
+    }
+
+    /// Puts the frame just rendered on screen, when it goes to a layer.
+    fn present(&self) {
+        #[cfg(target_os = "macos")]
+        if let Backend::Gpu {
+            presenter, layer, ..
+        } = self
+        {
+            presenter.present(layer);
+        }
+    }
+
+    /// Releases the render context, then what it drew into.
+    ///
+    /// # Safety
+    ///
+    /// Called only on the render thread that made this backend.
+    unsafe fn free(self, api: &Api) {
+        let renderer = self.renderer();
+        // SAFETY: unregister before freeing; the core is destroyed only after
+        // this thread is joined. A GPU context is still current here.
+        unsafe {
+            (api.set_render_callback)(renderer, None, ptr::null_mut());
+            (api.render_free)(renderer);
+        }
+        drop(self);
+    }
+}
+
+/// Makes libmpv's OpenGL renderer for `handle`, with its own context
+/// current on this thread.
+#[cfg(target_os = "macos")]
+fn start_gpu_backend(
+    api: &Api,
+    handle: *mut c_void,
+    layer: Arc<crate::gpu_present::SharedLayer>,
+) -> Result<Backend> {
+    #[repr(C)]
+    struct GlInit {
+        get_proc_address: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+        context: *mut c_void,
+    }
+    let context = crate::gpu_present::GlContext::new()?;
+    let mut init = GlInit {
+        get_proc_address: crate::gpu_present::GlContext::proc_address,
+        context: ptr::null_mut(),
+    };
+    let mut params = [
+        RenderParam {
+            kind: 1, // API_TYPE: char*
+            data: c"opengl".as_ptr().cast_mut().cast(),
+        },
+        RenderParam {
+            kind: 2, // OPENGL_INIT_PARAMS: mpv_opengl_init_params*
+            data: (&raw mut init).cast(),
+        },
+        RenderParam::end(),
+    ];
+    let mut renderer = ptr::null_mut();
+    // SAFETY: the handle is live; params outlive the call; the context is
+    // current on this thread, as libmpv requires.
+    let code = unsafe { (api.render_create)(&mut renderer, handle, params.as_mut_ptr()) };
+    api.check(code, "Create the OpenGL video renderer")?;
+    ensure!(!renderer.is_null(), "libmpv returned no OpenGL renderer");
+    Ok(Backend::Gpu {
+        renderer,
+        presenter: crate::gpu_present::Presenter::new(context),
+        layer,
+    })
+}
+
+/// Whether GPU presentation may be tried: `FLICK_PRESENTATION=software`
+/// keeps the software renderer, for comparison and as a way out.
+#[cfg(target_os = "macos")]
+fn gpu_presentation_allowed() -> bool {
+    !matches!(
+        std::env::var("FLICK_PRESENTATION").as_deref(),
+        Ok("software" | "sw")
+    )
 }
 
 /// What libmpv has waiting for the next render. `updates` is what
@@ -2417,6 +2796,7 @@ mod tests {
                 height: 1,
                 pixels: vec![generation as u8, 2, 3, 255],
                 picture: true,
+                native: false,
             }),
         )
     }
@@ -2932,7 +3312,7 @@ mod tests {
     fn real_render_thread_delivers_tagged_frames() -> Result<()> {
         let clip = std::env::var("FLICK_TEST_VIDEO")?;
         let mut player = Player::new()?;
-        let mut frames = player.render_in_background()?;
+        let mut frames = player.render_in_background(None)?;
         assert!(
             player.render(320, 180)?.is_none(),
             "Synchronous rendering is off"
@@ -2979,6 +3359,80 @@ mod tests {
         player.set_property("pause", "yes")?;
         wait(&player, &mut frames, (480, 270), second)?;
         player.set_property("pause", "no")?;
+        drop(player);
+        Ok(())
+    }
+
+    /// GPU presentation: libmpv's OpenGL renderer draws into IOSurfaces
+    /// shown on the layer, decoding with VideoToolbox without copying back.
+    /// The fixture's top half is red and its bottom half blue, so the
+    /// picture must reach the layer upright. Frames carry no pixels and are
+    /// reported once per change, not once per frame, while playback keeps
+    /// drawing new surfaces.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires native libmpv, a GPU, and FLICK_TEST_SPLIT (an H.264 clip, red over blue)"]
+    fn real_gpu_presentation_shows_upright_frames_on_the_layer() -> Result<()> {
+        let clip = std::env::var("FLICK_TEST_SPLIT")?;
+        let layer = Arc::new(crate::gpu_present::SharedLayer::new()?);
+        let mut player = Player::new()?;
+        let mut frames = player.render_in_background(Some(layer.clone()))?;
+        ensure!(player.gpu_presentation(), "GPU presentation did not start");
+        player.load(&clip)?;
+        let generation = player.frame_generation();
+        let size = (640, 360);
+        let mut reports = 0;
+        let drain = |frames: &mut RenderedFrames, reports: &mut u32| -> Result<()> {
+            while let Ok((tag, frame)) = frames.try_recv() {
+                let frame = frame.map_err(anyhow::Error::msg)?;
+                ensure!(
+                    frame.native && frame.pixels.is_empty(),
+                    "A GPU frame had pixels"
+                );
+                if tag == generation && frame.picture {
+                    *reports += 1;
+                }
+            }
+            Ok(())
+        };
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            for event in player.poll_events() {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
+                    bail!("{error}");
+                }
+            }
+            player.set_render_target(size.0, size.1);
+            drain(&mut frames, &mut reports)?;
+            if reports > 0 && layer.read_shown().is_some() {
+                break;
+            }
+            ensure!(Instant::now() < deadline, "No picture reached the layer");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let first = layer.read_shown().context("Nothing on the layer")?;
+        thread::sleep(Duration::from_millis(600));
+        let _ = player.poll_events();
+        drain(&mut frames, &mut reports)?;
+        ensure!(reports == 1, "Reported {reports} times for one picture");
+        let (width, height, pixels) = layer.read_shown().context("Nothing on the layer")?;
+        ensure!((width, height) == size, "Shown at {width}×{height}");
+        ensure!(pixels != first.2, "Playback drew no new surface");
+        let rgb = |x: u32, y: u32| {
+            let at = ((y * width + x) * 4) as usize;
+            (pixels[at + 2], pixels[at + 1], pixels[at])
+        };
+        let (top, bottom) = (rgb(width / 2, height / 4), rgb(width / 2, height * 3 / 4));
+        ensure!(top.0 > 180 && top.2 < 80, "The top is not red: {top:?}");
+        ensure!(
+            bottom.2 > 180 && bottom.0 < 80,
+            "The bottom is not blue: {bottom:?}"
+        );
+        let decoder = player.hardware_decoder();
+        ensure!(
+            decoder.as_deref() == Some("videotoolbox"),
+            "Decoded with {decoder:?}, not zero-copy VideoToolbox"
+        );
         drop(player);
         Ok(())
     }
@@ -3094,7 +3548,7 @@ mod tests {
                 }) as Box<dyn MediaStream>)
             }),
         )?;
-        let mut frames = player.render_in_background()?;
+        let mut frames = player.render_in_background(None)?;
         let size = (320, 180);
         // Loads `path` paused, keeps the target at zero until `hidden` after
         // FILE_LOADED, then shows it for `wait`. Returns the load's first

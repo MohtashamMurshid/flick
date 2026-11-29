@@ -75,7 +75,12 @@ impl Flick {
                 match opened {
                     // The main window's placeholder already says where
                     // the video went.
-                    Ok(handle) => this.pip = Some(handle),
+                    Ok(handle) => {
+                        this.pip = Some(handle);
+                        if let Some(native) = this.native_video.clone() {
+                            let _ = handle.update(cx, |_, window, _| native.attach(window));
+                        }
+                    }
                     Err(error) => {
                         this.error = Some(format!("Picture in picture could not open. {error:#}"));
                     }
@@ -94,7 +99,13 @@ impl Flick {
         // updating that window, when it cannot be updated again, so remove
         // it once the event is handled. Frames shared with the window leave
         // its sprite atlas with it.
+        // The video goes back to the main window before its window closes.
+        let native = self.native_video.clone();
+        let main = self.main_window;
         App::defer(cx, move |cx| {
+            if let (Some(native), Some(main)) = (native, main) {
+                let _ = main.update(cx, |_, window, _| native.attach(window));
+            }
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         });
         if restore && self.source().is_some() {
@@ -155,7 +166,7 @@ impl PipView {
 
 impl Render for PipView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (frame, playing, title, mut buffering) = self
+        let (frame, playing, title, mut buffering, native) = self
             .flick
             .upgrade()
             .map(|flick| {
@@ -165,9 +176,13 @@ impl Render for PipView {
                     flick.playing(),
                     flick.source().map(Source::title).unwrap_or_default(),
                     flick.buffering_fade.clone(),
+                    flick
+                        .native_video
+                        .clone()
+                        .filter(|_| flick.native_picture_shown()),
                 )
             })
-            .unwrap_or_else(|| (None, false, String::new(), Fade::at(0.)));
+            .unwrap_or_else(|| (None, false, String::new(), Fade::at(0.), None));
         let t = cx.theme().clone();
         // Reduce motion turned on mid-fade lands both fades where they are
         // heading, on this render.
@@ -203,7 +218,15 @@ impl Render for PipView {
             .id("pip")
             .relative()
             .size_full()
-            .bg(rgb(0x000000))
+            // Over a picture on the GPU layer, nothing opaque is painted.
+            .when(native.is_none(), |d| d.bg(rgb(0x000000)))
+            .when_some(native, |d, native| {
+                d.child(
+                    canvas(move |bounds, _, _| native.place(bounds), |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+            })
             .font_family(t.font.clone())
             .text_color(rgb(0xffffff))
             .track_focus(&self.focus)

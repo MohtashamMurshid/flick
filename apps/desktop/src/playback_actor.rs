@@ -3,7 +3,7 @@
 
 use crate::playback::{
     OperationId, OperationResult, PlaybackSnapshot, Player, PlayerEvent, RenderedFrames,
-    StreamOpener,
+    StreamOpener, VideoLayer,
 };
 use anyhow::{Result, anyhow, ensure};
 use std::{
@@ -111,6 +111,9 @@ struct State {
     requested: u64,
     accepted_generation: u64,
     revision: u64,
+    /// Video is presented on the GPU, where libmpv's own rotation and
+    /// picture adjustments work.
+    gpu: bool,
 }
 
 impl Default for State {
@@ -123,6 +126,7 @@ impl Default for State {
             requested: 0,
             accepted_generation: NO_GENERATION,
             revision: 0,
+            gpu: false,
         }
     }
 }
@@ -276,7 +280,12 @@ pub struct PlayerProxy {
 }
 
 impl PlayerProxy {
-    pub fn start(opener: Arc<StreamOpener>) -> Result<(Self, FramesReady)> {
+    /// Starts the player. With a `layer`, video is presented on it by the
+    /// GPU where the platform allows; see [`Player::render_in_background`].
+    pub fn start(
+        opener: Arc<StreamOpener>,
+        layer: Option<Arc<VideoLayer>>,
+    ) -> Result<(Self, FramesReady)> {
         let shared = Arc::new(Shared::default());
         let (ready, frames) = oneshot::channel();
         let worker_shared = shared.clone();
@@ -286,7 +295,7 @@ impl PlayerProxy {
                 // Unwinding still destroys the native player on this worker and
                 // closes queued deletion acknowledgements with an explicit error.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(worker_shared.clone(), opener, ready)
+                    run(worker_shared.clone(), opener, layer, ready)
                 }));
                 let error = match result {
                     Ok(Ok(())) => None,
@@ -395,6 +404,11 @@ impl PlayerProxy {
 
     pub fn hardware_decoder(&self) -> Option<String> {
         self.shared.lock().facts.hardware_decoder.clone()
+    }
+
+    /// Whether video is presented on the GPU; known once frames are ready.
+    pub fn gpu_presentation(&self) -> bool {
+        self.shared.lock().gpu
     }
 
     pub fn dropped_frames(&self) -> Option<u64> {
@@ -604,6 +618,7 @@ fn operation_failed(shared: &Shared, request: u64, optional_property: Option<&st
 fn run(
     shared: Arc<Shared>,
     opener: Arc<StreamOpener>,
+    layer: Option<Arc<VideoLayer>>,
     ready: oneshot::Sender<std::result::Result<RenderedFrames, String>>,
 ) -> Result<()> {
     let mut player = match Player::new() {
@@ -620,13 +635,14 @@ fn run(
     if let Some(error) = &protocol_error {
         tracing::warn!(%error);
     }
-    let frames = match player.render_in_background() {
+    let frames = match player.render_in_background(layer) {
         Ok(frames) => frames,
         Err(error) => {
             let _ = ready.send(Err(format!("{error:#}")));
             return Err(error);
         }
     };
+    shared.lock().gpu = player.gpu_presentation();
     if shared.lock().queue.stopped {
         let _ = ready.send(Err("Playback was closed during startup".into()));
         return Ok(());

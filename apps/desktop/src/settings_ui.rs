@@ -553,6 +553,12 @@ impl Flick {
             cx,
             |this, _, cx| this.set_player(|p| p.float_while_playing = !p.float_while_playing, cx),
         );
+        let quality = self.switch(
+            "high-quality-video",
+            player.high_quality_video,
+            cx,
+            |this, _, cx| this.set_player(|p| p.high_quality_video = !p.high_quality_video, cx),
+        );
         let controls = self.segmented(
             "controls-layout",
             &[
@@ -593,6 +599,22 @@ impl Flick {
                     "Float on top while playing",
                     Some("The window stays above others until the video pauses or ends".into()),
                     float,
+                )
+                .into_any_element(),
+            );
+        }
+        // Only the GPU renderer, on macOS, scales with libmpv's shaders.
+        if cfg!(target_os = "macos") {
+            rows.push(
+                row(
+                    &t,
+                    Some("monitor"),
+                    "High-quality scaling",
+                    Some(
+                        "Sharper resizing with more GPU work. Off uses about half the power, as other players do"
+                            .into(),
+                    ),
+                    quality,
                 )
                 .into_any_element(),
             );
