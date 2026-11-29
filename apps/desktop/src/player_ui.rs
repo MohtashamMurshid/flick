@@ -2542,6 +2542,7 @@ impl Flick {
             Menu::AudioEffects => "Audio effects",
             Menu::SleepTimer => "Sleep timer",
             Menu::Bookmarks => "Bookmarks",
+            Menu::Convert => "Convert / Save",
         };
         let option = |id: SharedString, label: String, selected: bool| {
             let id = ElementId::from(id);
@@ -3163,6 +3164,7 @@ impl Flick {
             }
             Menu::SleepTimer => panel = self.sleep_timer_panel(panel, cx),
             Menu::Bookmarks => panel = self.bookmarks_panel(panel, cx),
+            Menu::Convert => panel = self.convert_panel(panel, cx),
             Menu::AudioEffects => {
                 let preferences = self.store.data.player.clone();
                 let heading = |text: &'static str| {

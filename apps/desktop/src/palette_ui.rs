@@ -107,6 +107,10 @@ enum Action {
     Result(usize),
     Page(Page),
     Control(Control),
+    /// Choose a disc, its folder, or an image to play.
+    OpenDisc,
+    /// Play what this AVFoundation device captures.
+    Capture(String),
     Quit,
 }
 
@@ -527,6 +531,12 @@ impl Flick {
                     Action::Control(Control::SleepTimer),
                 ),
                 command(
+                    "download",
+                    "Convert / Save",
+                    None,
+                    Action::Control(Control::Convert),
+                ),
+                command(
                     "info",
                     "Media Information",
                     shortcut(Shortcut::MediaInfo),
@@ -573,6 +583,23 @@ impl Flick {
                     Action::Control(Control::Shortcut(Shortcut::LoopFile)),
                 ),
             ]);
+        }
+        items.push(command(
+            "folder-open",
+            "Open Disc or Disc Image…",
+            None,
+            Action::OpenDisc,
+        ));
+        for device in super::media_open::capture_devices_cached() {
+            items.push(Item {
+                section: "Commands",
+                icon: "camera",
+                title: format!("Capture from {device}").into(),
+                detail: None,
+                keys: None,
+                verb: "Play",
+                action: Action::Capture(device),
+            });
         }
         items.extend([
             command(
@@ -733,6 +760,8 @@ impl Flick {
             Action::Page(page) => self.show_page(page, window, cx),
             Action::Control(control) => self.handle(control, window, cx),
             Action::Quit => cx.defer(crate::shutdown::request),
+            Action::OpenDisc => self.choose_disc(window, cx),
+            Action::Capture(device) => self.open_capture(device, window, cx),
             Action::SearchOnline => {}
         }
         cx.notify();

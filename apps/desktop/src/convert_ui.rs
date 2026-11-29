@@ -1,0 +1,395 @@
+//! Convert / Save, as in VLC: the playing video or stream into another
+//! format, with libmpv's encoder on its own thread (see
+//! `playback::encode`). On macOS the video profiles use VideoToolbox's
+//! hardware encoders, so a conversion runs many times faster than real
+//! time with little CPU.
+
+use super::*;
+use anyhow::Context as _;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// What to convert to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Profile {
+    /// H.264 video and AAC sound in MP4: plays everywhere.
+    #[default]
+    H264,
+    /// H.265 video and AAC sound in MP4: about half the size.
+    Hevc,
+    /// VP9 video and Opus sound in WebM, for the web.
+    Vp9,
+    /// ProRes 422 and PCM in MOV, for editing.
+    ProRes,
+    /// Sound alone, AAC in M4A.
+    Aac,
+    /// Sound alone, MP3.
+    Mp3,
+    /// Sound alone, lossless FLAC.
+    Flac,
+}
+
+impl Profile {
+    pub const ALL: [Self; 7] = [
+        Self::H264,
+        Self::Hevc,
+        Self::Vp9,
+        Self::ProRes,
+        Self::Aac,
+        Self::Mp3,
+        Self::Flac,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::H264 => "H.264 MP4",
+            Self::Hevc => "HEVC MP4",
+            Self::Vp9 => "VP9 WebM",
+            Self::ProRes => "ProRes MOV",
+            Self::Aac => "AAC audio",
+            Self::Mp3 => "MP3 audio",
+            Self::Flac => "FLAC audio",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::H264 | Self::Hevc => "mp4",
+            Self::Vp9 => "webm",
+            Self::ProRes => "mov",
+            Self::Aac => "m4a",
+            Self::Mp3 => "mp3",
+            Self::Flac => "flac",
+        }
+    }
+
+    /// libmpv's encoding options. macOS uses VideoToolbox's hardware
+    /// encoders and Apple's AAC encoder; elsewhere x264, x265, and
+    /// FFmpeg's AAC.
+    pub fn options(self) -> Vec<(&'static str, &'static str)> {
+        let mac = cfg!(target_os = "macos");
+        let aac = if mac { "aac_at" } else { "aac" };
+        match self {
+            Self::H264 => vec![
+                ("ovc", if mac { "h264_videotoolbox" } else { "libx264" }),
+                (
+                    "ovcopts",
+                    if mac {
+                        "b=8M,profile=high"
+                    } else {
+                        "preset=fast,crf=21"
+                    },
+                ),
+                ("oac", aac),
+                ("oacopts", "b=192k"),
+            ],
+            Self::Hevc => vec![
+                ("ovc", if mac { "hevc_videotoolbox" } else { "libx265" }),
+                (
+                    "ovcopts",
+                    if mac {
+                        "b=5M,tag=hvc1"
+                    } else {
+                        "preset=fast,crf=26"
+                    },
+                ),
+                ("oac", aac),
+                ("oacopts", "b=192k"),
+            ],
+            Self::Vp9 => vec![
+                ("ovc", "libvpx-vp9"),
+                ("ovcopts", "crf=32,b=0,deadline=good,cpu-used=4,row-mt=1"),
+                ("oac", "libopus"),
+                ("oacopts", "b=128k"),
+            ],
+            Self::ProRes => vec![
+                (
+                    "ovc",
+                    if mac {
+                        "prores_videotoolbox"
+                    } else {
+                        "prores_ks"
+                    },
+                ),
+                ("oac", "pcm_s16le"),
+            ],
+            Self::Aac => vec![("vid", "no"), ("oac", aac), ("oacopts", "b=256k")],
+            Self::Mp3 => vec![("vid", "no"), ("oac", "libmp3lame"), ("oacopts", "b=320k")],
+            Self::Flac => vec![("vid", "no"), ("oac", "flac")],
+        }
+    }
+}
+
+/// A conversion running on its own thread.
+pub struct ConvertJob {
+    pub output: PathBuf,
+    /// Percent done, as f64 bits.
+    progress: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    result: Arc<Mutex<Option<Result<(), String>>>>,
+    pub started: Instant,
+}
+
+impl ConvertJob {
+    pub fn start(input: String, output: PathBuf, profile: Profile) -> anyhow::Result<Self> {
+        let progress = Arc::new(AtomicU64::new(0f64.to_bits()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result = Arc::new(Mutex::new(None));
+        let (thread_progress, thread_cancel, thread_result, thread_output) = (
+            progress.clone(),
+            cancel.clone(),
+            result.clone(),
+            output.clone(),
+        );
+        std::thread::Builder::new()
+            .name("flick-convert".into())
+            .spawn(move || {
+                let options = profile.options();
+                let outcome = crate::playback::encode(
+                    &input,
+                    &thread_output,
+                    &options,
+                    &thread_cancel,
+                    &mut |percent| {
+                        thread_progress.store(percent.to_bits(), Ordering::Relaxed);
+                    },
+                )
+                .map_err(|error| format!("{error:#}"));
+                *thread_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
+            })
+            .context("Start the conversion")?;
+        Ok(Self {
+            output,
+            progress,
+            cancel,
+            result,
+            started: Instant::now(),
+        })
+    }
+
+    pub fn progress(&self) -> f64 {
+        f64::from_bits(self.progress.load(Ordering::Relaxed))
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// The outcome, once the thread has finished.
+    pub fn finished(&self) -> Option<Result<(), String>> {
+        self.result
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+impl Flick {
+    /// What a conversion reads: the local file or the stream's address.
+    fn convert_input(&self) -> Option<String> {
+        match self.source()? {
+            Source::Local(path) => path.to_str().map(str::to_owned),
+            Source::Stream { url, .. } => Some(url.clone()),
+            // A remote video needs the server's token, which libmpv's
+            // encoder isn't given; keep a copy first.
+            Source::Remote(_) => None,
+        }
+    }
+
+    /// Asks where to save, then converts the playing video.
+    pub(super) fn choose_convert_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.convert_input() else {
+            self.error = Some(
+                "Videos from another Flick can't be converted directly. Keep a copy on this computer first."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        let profile = self.convert_profile;
+        let title = self.source().map(Source::title).unwrap_or_default();
+        let stem = std::path::Path::new(&title)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or(title);
+        let name = format!("{stem} (converted).{}", profile.extension());
+        let folder = self
+            .path
+            .as_ref()
+            .and_then(|path| path.parent())
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| {
+                directories::UserDirs::new().and_then(|dirs| dirs.video_dir().map(Into::into))
+            })
+            .unwrap_or_else(std::env::temp_dir);
+        let receiver = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(output))) = receiver.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.path.as_deref() == Some(output.as_path()) {
+                    this.error = Some("Choose another file; this one is playing.".into());
+                } else {
+                    match ConvertJob::start(input, output, profile) {
+                        Ok(job) => this.convert = Some(job),
+                        Err(error) => this.error = Some(format!("{error:#}")),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reports a finished conversion. Returns true while one runs, so the
+    /// panel's progress keeps redrawing.
+    pub(super) fn follow_convert(&mut self) -> bool {
+        let Some(job) = &self.convert else {
+            return false;
+        };
+        let Some(outcome) = job.finished() else {
+            return true;
+        };
+        let name = job
+            .output
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let seconds = job.started.elapsed().as_secs_f64();
+        self.convert = None;
+        match outcome {
+            Ok(()) => self.show_status(format!("Saved {name} in {seconds:.0} s")),
+            Err(error) if error.contains("cancelled") => self.show_status("Conversion cancelled"),
+            Err(error) => self.error = Some(error),
+        }
+        true
+    }
+
+    pub(super) fn convert_panel(
+        &self,
+        mut panel: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = cx.theme().clone();
+        if let Some(job) = &self.convert {
+            let name = job
+                .output
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let percent = job.progress();
+            return panel
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(format!("Converting to {name}")),
+                )
+                .child(
+                    div()
+                        .mx_2()
+                        .my_1()
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(t.border)
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(t.accent)
+                                .w(relative((percent / 100.) as f32)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .px_2()
+                        .justify_between()
+                        .text_size(t.font(12.))
+                        .text_color(t.muted)
+                        .child(format!("{percent:.0}%"))
+                        .child(self.button(
+                            "convert-cancel",
+                            Some("x"),
+                            "Cancel",
+                            false,
+                            cx,
+                            |this, _, cx| {
+                                if let Some(job) = &this.convert {
+                                    job.cancel();
+                                }
+                                cx.notify();
+                            },
+                        )),
+                );
+        }
+        let mut profiles = div().px_1().pb_1().flex().flex_wrap().gap_1();
+        for profile in Profile::ALL {
+            profiles = profiles.child(self.button(
+                ("convert-profile", profile as usize),
+                None,
+                profile.label(),
+                self.convert_profile == profile,
+                cx,
+                move |this, _, cx| {
+                    this.convert_profile = profile;
+                    cx.notify();
+                },
+            ));
+        }
+        panel = panel
+            .child(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .pb_1()
+                    .text_size(t.font(11.))
+                    .text_color(t.muted)
+                    .child("Format"),
+            )
+            .child(profiles)
+            .child(
+                div()
+                    .px_2()
+                    .pb_1()
+                    .text_size(t.font(12.))
+                    .text_color(t.muted)
+                    .child(if cfg!(target_os = "macos") {
+                        "H.264, HEVC, and ProRes use this Mac's hardware encoder."
+                    } else {
+                        "Converting runs in the background while you watch."
+                    }),
+            );
+        panel.child(h_flex().px_1().pt_1().child(self.button(
+            "convert-save",
+            Some("download"),
+            "Save As…",
+            true,
+            cx,
+            |this, window, cx| this.choose_convert_output(window, cx),
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_profile_names_an_encoder_and_an_extension() {
+        for profile in Profile::ALL {
+            let options = profile.options();
+            assert!(
+                options.iter().any(|(name, _)| *name == "oac"),
+                "{profile:?} has no audio encoder"
+            );
+            let video = options.iter().any(|(name, _)| *name == "ovc");
+            let sound_only = options.contains(&("vid", "no"));
+            assert!(video != sound_only, "{profile:?}");
+            assert!(!profile.extension().is_empty());
+        }
+    }
+}

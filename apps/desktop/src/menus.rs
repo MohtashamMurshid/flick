@@ -77,6 +77,19 @@ commands!(
     SleepTimer,
     Bookmarks,
     AddBookmark,
+    Convert,
+    OpenDisc,
+    OpenCapture,
+    OpenRecent0,
+    OpenRecent1,
+    OpenRecent2,
+    OpenRecent3,
+    OpenRecent4,
+    OpenRecent5,
+    OpenRecent6,
+    OpenRecent7,
+    OpenRecent8,
+    OpenRecent9,
 );
 
 /// The view and window menu commands go to.
@@ -91,8 +104,62 @@ impl Global for Target {}
 pub fn init(cx: &mut App) {
     register(cx);
     if cfg!(target_os = "macos") {
-        cx.set_menus(menus());
+        cx.set_menus(menus(&[]));
     }
+}
+
+/// Lists `titles`, the most recent videos first, under File › Open Recent.
+pub fn set_recent(cx: &mut App, titles: &[String]) {
+    if cfg!(target_os = "macos") {
+        cx.set_menus(menus(titles));
+    }
+}
+
+/// The Open Recent command for row `index`.
+pub fn recent_command(index: usize) -> Option<Command> {
+    use Command::*;
+    [
+        OpenRecent0,
+        OpenRecent1,
+        OpenRecent2,
+        OpenRecent3,
+        OpenRecent4,
+        OpenRecent5,
+        OpenRecent6,
+        OpenRecent7,
+        OpenRecent8,
+        OpenRecent9,
+    ]
+    .get(index)
+    .copied()
+}
+
+/// The row an Open Recent command opens.
+pub fn recent_index(command: Command) -> Option<usize> {
+    (0..10).find(|index| recent_command(*index) == Some(command))
+}
+
+fn recent_items(titles: &[String]) -> Vec<MenuItem> {
+    if titles.is_empty() {
+        return vec![MenuItem::action("No Recent Videos", OpenVideo)];
+    }
+    titles
+        .iter()
+        .take(10)
+        .enumerate()
+        .map(|(index, title)| match index {
+            0 => MenuItem::action(title.clone(), OpenRecent0),
+            1 => MenuItem::action(title.clone(), OpenRecent1),
+            2 => MenuItem::action(title.clone(), OpenRecent2),
+            3 => MenuItem::action(title.clone(), OpenRecent3),
+            4 => MenuItem::action(title.clone(), OpenRecent4),
+            5 => MenuItem::action(title.clone(), OpenRecent5),
+            6 => MenuItem::action(title.clone(), OpenRecent6),
+            7 => MenuItem::action(title.clone(), OpenRecent7),
+            8 => MenuItem::action(title.clone(), OpenRecent8),
+            _ => MenuItem::action(title.clone(), OpenRecent9),
+        })
+        .collect()
 }
 
 pub fn set_target(root: WeakEntity<Flick>, window: AnyWindowHandle, cx: &mut App) {
@@ -111,7 +178,7 @@ fn run(cx: &mut App, command: Command) {
     });
 }
 
-fn menus() -> Vec<Menu> {
+fn menus(recent: &[String]) -> Vec<Menu> {
     vec![
         Menu {
             name: "Flick".into(),
@@ -126,10 +193,18 @@ fn menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Open Video…", OpenVideo),
                 MenuItem::action("Open URL…", OpenUrl),
+                MenuItem::action("Open Disc…", OpenDisc),
+                MenuItem::action("Open Capture Device…", OpenCapture),
+                MenuItem::submenu(Menu {
+                    name: "Open Recent".into(),
+                    items: recent_items(recent),
+                }),
                 MenuItem::separator(),
                 MenuItem::action("Add Videos to Library…", AddVideos),
                 MenuItem::action("Add Folder to Library…", AddFolder),
                 MenuItem::action("Paste Link to Download", PasteLink),
+                MenuItem::separator(),
+                MenuItem::action("Convert / Save…", Convert),
             ],
         },
         Menu {

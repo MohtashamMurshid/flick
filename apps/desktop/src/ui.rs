@@ -1,11 +1,15 @@
 #[path = "chrome_ui.rs"]
 mod chrome_ui;
+#[path = "convert_ui.rs"]
+mod convert_ui;
 #[path = "fetch_ui.rs"]
 mod fetch_ui;
 #[path = "library_files_ui.rs"]
 mod library_files_ui;
 #[path = "library_ui.rs"]
 mod library_ui;
+#[path = "media_open.rs"]
+mod media_open;
 #[path = "onboarding_ui.rs"]
 mod onboarding_ui;
 #[path = "overlays_ui.rs"]
@@ -65,6 +69,8 @@ fn set_network_profile(player: &Player, remote: Option<&RemoteSource>) {
         let value = if remote.is_some() { tuned } else { default };
         let _ = player.set_optional_property(name, value);
     }
+    // A capture device's input options stay with the capture.
+    let _ = player.set_optional_property("demuxer-lavf-o", "");
 }
 
 /// The bearer header stays set for the whole remote session. libmpv opens a
@@ -197,6 +203,8 @@ enum Menu {
     SleepTimer,
     /// Bookmarks in the playing video.
     Bookmarks,
+    /// Convert / Save.
+    Convert,
 }
 
 /// The state of an OpenSubtitles search in the player.
@@ -355,6 +363,7 @@ enum Control {
     SleepTimer,
     Bookmarks,
     AddBookmark,
+    Convert,
     Keys,
     DismissError,
     Library,
@@ -508,6 +517,9 @@ pub struct Flick {
     visualization_sent: String,
     /// The file the stream is being recorded into.
     recording: Option<PathBuf>,
+    /// A Convert / Save running in the background, and the format chosen.
+    convert: Option<convert_ui::ConvertJob>,
+    convert_profile: convert_ui::Profile,
     sleep: Option<player_extras::Sleep>,
     sleep_action: player_extras::SleepAction,
     /// The browser and VLC-app remote control, while it is on.
@@ -871,6 +883,8 @@ impl Flick {
             sub_sync: (None, None),
             visualization_sent: String::new(),
             recording: None,
+            convert: None,
+            convert_profile: Default::default(),
             sleep: None,
             sleep_action: Default::default(),
             web_remote: None,
@@ -1006,6 +1020,7 @@ impl Flick {
             this.open(path, player_ui::Origin::Pointer, window, cx);
         }
         this.apply_web_remote();
+        this.refresh_recent_menu(cx);
         this
     }
 
@@ -1357,6 +1372,19 @@ impl Flick {
         cx.notify();
     }
 
+    /// File › Open Recent, from the history.
+    fn refresh_recent_menu(&self, cx: &mut App) {
+        let titles: Vec<String> = self
+            .store
+            .data
+            .recent
+            .iter()
+            .take(10)
+            .map(|file| file.title.clone())
+            .collect();
+        crate::menus::set_recent(cx, &titles);
+    }
+
     fn persist(&mut self) {
         if let Some(player) = &self.player {
             let s = player.snapshot();
@@ -1650,21 +1678,41 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.quitting {
-            return;
-        }
-        // Opens still on their way, local or remote, must not replace this.
-        self.open_generation = self.open_generation.wrapping_add(1);
         let title = match flick_fetch::web_link(&url) {
             Some(Ok(link)) => format!("{} video", link.site()),
             _ if crate::streams::network_stream(&url).is_some() => crate::streams::title(&url),
             _ => url.clone(),
         };
+        self.open_stream_titled(url, title, origin, window, cx);
+    }
+
+    /// Plays `url` through libmpv without downloading it, titled `title`.
+    fn open_stream_titled(
+        &mut self,
+        url: String,
+        title: String,
+        origin: player_ui::Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quitting {
+            return;
+        }
+        // Opens still on their way, local or remote, must not replace this.
+        self.open_generation = self.open_generation.wrapping_add(1);
         self.persist();
         let Some(player) = &self.player else {
             return;
         };
         set_network_profile(player, None);
+        if url.starts_with("av://avfoundation:") {
+            // Screens and most cameras offer NV12, not FFmpeg's default
+            // yuv420p; 30 frames a second suits both.
+            let _ = player.set_optional_property(
+                "demuxer-lavf-o",
+                "pixel_format=nv12,framerate=30,capture_cursor=1",
+            );
+        }
         if let Ok(tools) = flick_fetch::ytdlp::Tools::discover()
             && let Some(path) = tools.ytdlp.to_str()
         {
@@ -1941,6 +1989,7 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.refresh_recent_menu(cx);
         self.thumbnails.idle_close();
         self.poster_requests.clear();
         self.poster_queue.clear();
@@ -2169,12 +2218,39 @@ impl Flick {
         if self.quitting {
             return;
         }
+        if let Some(index) = crate::menus::recent_index(command) {
+            if let Some(path) = self
+                .store
+                .data
+                .recent
+                .get(index)
+                .map(|file| file.path.clone())
+            {
+                self.persist();
+                self.open(path, player_ui::Origin::Keyboard, window, cx);
+            }
+            return;
+        }
+        match command {
+            M::OpenDisc => return self.choose_disc(window, cx),
+            M::OpenCapture => {
+                if self.palette.is_none() {
+                    self.toggle_palette(window, cx);
+                }
+                self.palette_input
+                    .update(cx, |input, cx| input.set_value("Capture from", cx));
+                self.palette_changed(cx);
+                return;
+            }
+            _ => {}
+        }
         let panel = matches!(
             command,
             M::ShowQueue
                 | M::VideoAdjustments
                 | M::SleepTimer
                 | M::Bookmarks
+                | M::Convert
                 | M::MediaInfo
                 | M::Equalizer
                 | M::AudioTracks
@@ -2214,6 +2290,20 @@ impl Flick {
             M::SleepTimer => Control::SleepTimer,
             M::Bookmarks => Control::Bookmarks,
             M::AddBookmark => Control::AddBookmark,
+            M::Convert => Control::Convert,
+            // Handled above.
+            M::OpenDisc
+            | M::OpenCapture
+            | M::OpenRecent0
+            | M::OpenRecent1
+            | M::OpenRecent2
+            | M::OpenRecent3
+            | M::OpenRecent4
+            | M::OpenRecent5
+            | M::OpenRecent6
+            | M::OpenRecent7
+            | M::OpenRecent8
+            | M::OpenRecent9 => return,
             M::Screenshot => Control::Shortcut(Shortcut::Screenshot),
             M::CopyFrame => Control::Shortcut(Shortcut::CopyScreenshot),
             M::CopyText => Control::Shortcut(Shortcut::CopyText),
@@ -3100,6 +3190,7 @@ impl Flick {
             self.apply_visualization(cx);
         }
         self.follow_web_remote(window, cx);
+        changed |= self.follow_convert();
         for (reason, fatal) in errors {
             self.playback_error(reason, fatal);
         }
@@ -3440,6 +3531,7 @@ impl Flick {
             | Control::Queue
             | Control::SleepTimer
             | Control::Bookmarks
+            | Control::Convert
             | Control::Keys => {
                 let menu = match control {
                     Control::Tracks => Menu::Tracks,
@@ -3450,6 +3542,7 @@ impl Flick {
                     Control::Queue => Menu::Queue,
                     Control::SleepTimer => Menu::SleepTimer,
                     Control::Bookmarks => Menu::Bookmarks,
+                    Control::Convert => Menu::Convert,
                     _ => Menu::Keys,
                 };
                 self.menu = if self.menu == Some(menu) {

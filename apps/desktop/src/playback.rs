@@ -629,6 +629,127 @@ impl Api {
     }
 }
 
+/// Converts `input`, a path or a stream address, into `output` with
+/// libmpv's encoder, as VLC's Convert/Save does. `options` choose the
+/// encoders (`ovc`, `oac`, their `ovcopts` and `oacopts`, `vid=no` for
+/// sound alone). libmpv decodes and encodes as fast as it can, with
+/// hardware encoders where they are named. `progress` hears the percent
+/// done; setting `cancel` stops it, and the partial file is removed.
+pub fn encode(
+    input: &str,
+    output: &std::path::Path,
+    options: &[(&str, &str)],
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f64),
+) -> Result<()> {
+    let api = Api::load()?;
+    // SAFETY: the checked function pointer belongs to the loaded library.
+    let handle =
+        NonNull::new(unsafe { (api.create)() }).context("libmpv could not create an encoder")?;
+    struct Handle(&'static Api, NonNull<c_void>);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            // Destroying the core finishes the file: the muxer writes its
+            // index, such as MP4's moov, as libmpv shuts down.
+            // SAFETY: the handle is live and used by nothing else.
+            unsafe { (self.0.terminate_destroy)(self.1.as_ptr()) };
+        }
+    }
+    let handle = Handle(api, handle);
+    let set = |name: &str, value: &str| -> Result<()> {
+        let name = CString::new(name)?;
+        let value = CString::new(value)?;
+        // SAFETY: both C strings outlive the call; the handle is live.
+        api.check(
+            unsafe { (api.set_option)(handle.1.as_ptr(), name.as_ptr(), value.as_ptr()) },
+            &format!("Configure {}", name.to_string_lossy()),
+        )
+    };
+    let target = output
+        .to_str()
+        .context("The output path is not valid text")?;
+    for (name, value) in [
+        ("config", "no"),
+        ("terminal", "no"),
+        ("input-default-bindings", "no"),
+        ("sub-auto", "no"),
+        ("o", target),
+    ] {
+        set(name, value)?;
+    }
+    for (name, value) in options {
+        set(name, value)?;
+    }
+    // SAFETY: the handle is live and configured.
+    api.check(
+        unsafe { (api.initialize)(handle.1.as_ptr()) },
+        "Start the encoder",
+    )?;
+    let load = |args: &[&str]| -> Result<()> {
+        let strings: Vec<CString> = args
+            .iter()
+            .map(|arg| CString::new(*arg).context("Argument contains a NUL byte"))
+            .collect::<Result<_>>()?;
+        let mut pointers: Vec<*const c_char> = strings.iter().map(|s| s.as_ptr()).collect();
+        pointers.push(ptr::null());
+        // SAFETY: the strings and pointer array outlive the call.
+        api.check(
+            unsafe { (api.command)(handle.1.as_ptr(), pointers.as_ptr()) },
+            args[0],
+        )
+    };
+    load(&["loadfile", input, "replace"])?;
+    let mut stopped = false;
+    let outcome = loop {
+        // SAFETY: the handle is live; the event stays valid until the next
+        // wait on this handle.
+        let event = unsafe { &*(api.wait_event)(handle.1.as_ptr(), 0.25) };
+        match event.event_id {
+            // MPV_EVENT_SHUTDOWN.
+            1 => break Ok(()),
+            // MPV_EVENT_END_FILE: the reason says whether it finished.
+            7 if !event.data.is_null() => {
+                // SAFETY: END_FILE data starts with the reason and error.
+                let end = unsafe { &*event.data.cast::<EndFilePrefix>() };
+                break match EndReason::from_native(end.reason) {
+                    EndReason::Error => Err(anyhow::anyhow!(
+                        "Could not convert this video: {}",
+                        api.error(end.error)
+                    )),
+                    _ if stopped => Err(anyhow::anyhow!("Conversion cancelled")),
+                    _ => Ok(()),
+                };
+            }
+            _ => {}
+        }
+        if cancel.load(Ordering::Relaxed) && !stopped {
+            stopped = true;
+            let _ = load(&["stop"]);
+        }
+        let name = c"percent-pos";
+        // SAFETY: the handle is live; the result is freed with mpv_free.
+        let value = unsafe { (api.get_property)(handle.1.as_ptr(), name.as_ptr()) };
+        if !value.is_null() {
+            if let Ok(percent) = unsafe { CStr::from_ptr(value) }
+                .to_str()
+                .map(str::parse::<f64>)
+                && let Ok(percent) = percent
+            {
+                progress(percent.clamp(0., 100.));
+            }
+            // SAFETY: allocated by libmpv above.
+            unsafe { (api.free)(value.cast()) };
+        }
+    };
+    drop(handle);
+    if outcome.is_err() {
+        let _ = std::fs::remove_file(output);
+    } else {
+        progress(100.);
+    }
+    outcome
+}
+
 /// Chapters from mpv's `chapter-list` JSON, sorted by start time.
 fn parse_chapters(json: &str) -> Vec<Chapter> {
     let mut chapters = serde_json::from_str::<Vec<Value>>(json)
