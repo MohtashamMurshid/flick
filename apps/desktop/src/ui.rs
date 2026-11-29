@@ -3162,6 +3162,14 @@ impl Flick {
         self.controls_shown = shown;
         self.controls_changes += 1;
         self.controls_changed_at = Instant::now();
+        // A title-bar panel hangs under its buttons, so they show at once
+        // whichever runs first after it opens: the controls tick or the frame.
+        if shown
+            && self.view == View::Player
+            && self.menu.is_some_and(overlays_ui::panel_from_titlebar)
+        {
+            self.overlays.controls_at_once = Some(self.controls_changes);
+        }
     }
 
     /// Whether hidden controls are still fading out.

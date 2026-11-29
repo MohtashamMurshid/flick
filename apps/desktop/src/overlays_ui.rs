@@ -401,8 +401,9 @@ struct InputSource {
     /// which sees keys bound to actions too, and cleared by window-level
     /// pointer listeners, which overlays covering the root can't block.
     keyboard: Cell<bool>,
-    /// The source of a click since the last frame, from the click event
-    /// itself. GPUI activates a focused button with Space or Enter on
+    /// The source of a key press or click since the last frame, which a
+    /// pointer move doesn't undo. A click's comes from the click event
+    /// itself: GPUI activates a focused button with Space or Enter on
     /// key-up, so a pointer move while the key was held has already
     /// cleared `keyboard`.
     click: Cell<Option<bool>>,
@@ -411,7 +412,7 @@ struct InputSource {
 impl InputSource {
     fn key_pressed(&self) {
         self.keyboard.set(true);
-        self.click.set(None);
+        self.click.set(Some(true));
     }
 
     fn pointer_pressed(&self) {
@@ -553,7 +554,6 @@ impl Flick {
             && self.menu.is_some_and(panel_from_titlebar)
         {
             self.set_controls_shown(true);
-            self.overlays.controls_at_once = Some(self.controls_changes);
         }
         let panel = self
             .menu
@@ -1424,6 +1424,11 @@ mod tests {
         input.clicked(false);
         input.key_pressed();
         assert!(input.take_keyboard());
+        // So does a shortcut such as I with the pointer still moving.
+        input.key_pressed();
+        input.pointer_moved();
+        assert!(input.take_keyboard(), "the frame showing the panel");
+        assert!(!input.take_keyboard());
     }
 
     #[test]

@@ -14,7 +14,7 @@ As of the round-2 council fixes (the first list below describes the branch as it
   - Over the library, a pointer-started toast fades and rises in.
   - Over a video (volume, seek, speed, tracks), a toast appears at full opacity and only fades out.
   - Its opacity lives in `overlays_ui::Toast`, not an animation ID. A new text while it shows replaces the words; a message during the fade-out turns the fade around from its current opacity, and a keyboard-started one settles at full opacity at once.
-- **Player panels** fade in a few pixels from their trigger's side. Each `Menu` is its own appearance, with the input that opened it. Queue, Media Information, and Keyboard Shortcuts hang under the title-bar buttons, placed in prepaint (`overlays_ui::under_trigger`) from the button group's bounds measured earlier in the same frame, and kept 8 px from the window edge. One opened while the controls are hidden (by a key, or from the menu bar) shows them in that same frame, at once, so the panel is never drawn at a fallback place first.
+- **Player panels** fade in a few pixels from their trigger's side. Each `Menu` is its own appearance, with the input that opened it. Queue, Media Information, and Keyboard Shortcuts hang under the title-bar buttons, placed in prepaint (`overlays_ui::under_trigger`) from the button group's bounds measured earlier in the same frame, and kept 8 px from the window edge. One opened while the controls are hidden (by a key, or from the menu bar) shows them at once, with no fade, so the panel is never drawn at a fallback place first. That holds whether the frame or the controls tick shows them first: `set_controls_shown` marks the change.
 - **Card, remote-card, and Downloads menus**, and the search menu, fade in with opacity only.
 - **`dialog()`:**
   - The dimmer and panel fade in place, with no rise. Their opacity is a level kept in `overlays_ui::Dialog`, not an animation ID, so a close during the entrance, or a reopen during the fade-out, turns around from the current opacity.
@@ -23,7 +23,7 @@ As of the round-2 council fixes (the first list below describes the branch as it
   - On every close, however it closed, focus returns to the window while it is still in the dialog (on its buttons, or on the window). Whatever took focus in the meantime, such as the command center opened from the menu bar, keeps it.
 - **Animation rules:** anything started by a key press, or with Reduce Motion on, appears and goes at once. Turning on Reduce Motion also settles notices, toasts, menus, panels, and dialogs already moving.
   - A keystroke interceptor (`cx.intercept_keystrokes`) records key presses before GPUI dispatches their actions, so ⌘V into a field counts. Releasing a modifier alone doesn't.
-  - Window-level mouse listeners, registered from a canvas, clear it on any press, move, or scroll, wherever the pointer is. An overlay covering the root can't block them.
+  - Window-level mouse listeners, registered from a canvas, clear it on any press, move, or scroll, wherever the pointer is. An overlay covering the root can't block them. A move or scroll doesn't undo a key press made since the last frame, so a shortcut such as I pressed while the pointer moves still counts as the keyboard in the frame that shows its panel.
   - A click that opens or closes something takes its source from the click event itself (`ClickEvent::is_keyboard`), for the frame that shows the result. That covers the shared buttons (`button`, `tinted_icon_button`, `glass_item`), the card menus' items, and the player's Speed and labeled title-bar buttons. Space released on a focused button after a pointer move still counts as the keyboard.
 - **Online search, in the command palette and the menu under the search field,** has one state at a time from the shared `palette_ui::online_state`: offer, searching, results, nothing found, or failed with Try Again. A search that can't reach the services ends as failed with the reason. The palette's spinner (`palette_ui::SearchSpinner`, keyed to the search generation) waits `motion::LOADING_DELAY`, woken by one timer rather than a frame each frame. Once shown, it stays at least `motion::LOADING_MIN`: results that arrive sooner show at once, and the spinner stays beside them, alone in its room, for the rest of the minimum. Its room is kept on the searching and nothing-found lines, so their words don't move.
 - **The library's error banner** is pinned above `page-scroll`, and fades in again when a new error replaces it. Its words scroll past 100 px, about five lines, so long details never push the page or Dismiss away. Other words start at their first line.
@@ -151,6 +151,21 @@ Fixes for the round-2 council findings on `aa748fe` (Gemini approved at 9/10; Cl
   - `player_ui.rs` (#33) changed in three places. `fade` returns the element unwrapped for the controls change a title-bar panel made, as it already does with Reduce Motion (one condition). The Speed button and `overlay_label_button` pass their click event to `Overlays::clicked`.
   - The title bar's own show condition wasn't changed: `follow_overlays` shows the controls before the frame is built.
   - `motion.rs` (#33) was changed only for the slowed run, and restored.
+
+#### Round-3 council fixes
+
+Round 3 on `b56e04a`: Claude Opus approved at 9/10, and GPT Sol blocked at 7/10 on four races of one frame or less. Two are fixed here, on branch `t3/overlays-and-feedback`, with `runtime-shaders`:
+- **The instant controls show.** The controls tick could show the controls with their normal fade between a title-bar panel's shortcut and the next frame, so the panel's buttons faded in under it. `set_controls_shown` now marks the change at once whenever it shows the controls for an open title-bar panel, whichever path calls it.
+- **A shortcut pressed while the pointer moves.** A pointer move between pressing I and the next frame made the panel animate. A key press now counts for the next frame like a keyboard click does, and only a pointer press undoes it.
+
+Not changed:
+- **Results pushing the spinner out of view.** Results that arrive show at once and replace the wait, which is the intended order.
+- **A wheel delta not yet applied when a remote deletion closes the dialog.** This needs the deletion to finish inside the same frame as a scroll, and the copy is fading out anyway.
+
+Checks:
+- **Static checks:** `cargo fmt --all` made no changes. `cargo clippy --locked --all-targets -- -D warnings` passed with `--features runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --locked --features runtime-shaders --package flick` passed: 141 library tests, 367 desktop tests (17 ignored), and the integration suites. The input-source test now also covers a key press followed by a pointer move before the frame.
+- **Not done:** no captures for this pass. Both races are one frame wide, and the change is covered by the test and by reading the code.
 
 ### Shorter README with a dark macOS screenshot on 2026-11-29
 
