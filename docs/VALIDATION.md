@@ -34,6 +34,23 @@ interactive playback were untested in this run.
 
 Desktop builds, live mDNS discovery, and interactive playback on a Cast device remain unverified.
 
+### Playlist and media tag libraries on 2026-11-30
+
+Backend checks passed on macOS arm64 with Rust 1.99.0.
+
+- `cargo fmt --all -- --check`
+- `cargo clippy --locked -p flick-core -p flick-tags --all-targets -- -D warnings`
+- `cargo test --locked -p flick-core -p flick-tags` passed 20 core tests and 10 tag tests. The FFmpeg case is opt-in.
+- `cargo test --locked -p flick-tags mp4_family_reads_and_writes_tags_with_or_without_audio -- --ignored` passed with FFmpeg 7.0.
+- `cargo check --workspace --exclude flick` updated the lockfile and passed. `cargo check --locked --workspace --exclude flick` also passed.
+- `cargo tree --locked -p flick-core -p flick-tags --edges normal` confirmed both libraries are free of GPUI and libmpv dependencies.
+
+Playlist tests cover M3U/M3U8, PLS, XSPF, ASX, WPL, and CUE, including legacy encodings, relative paths, escaped file URLs, XML entities, malformed input, and CUE pregaps and file boundaries. The M3U8, PLS, and XSPF writers are checked by reading their output.
+
+The tag tests build WAV, FLAC, and MP3 files in memory. They check properties, tag and cover edits, clearing fields, preserving unrelated tags, and retaining the original file after a failed edit. The opt-in test generates M4A and MP4 files with AAC and M4V and MOV video without audio. It checks tag round trips and compares compressed stream hashes after edits. The MOV fixture uses iTunes-style `ilst` tags, the tag format Lofty handles in that container, and verifies that the original QuickTime title data survives.
+
+Desktop build and interactive playback were outside these checks.
+
 ### Player motion and states on 2026-11-29
 
 Batch 1 of the motion and state work, the player, on `motion.rs`:
