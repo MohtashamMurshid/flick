@@ -275,11 +275,11 @@ impl Native {
         if meaning == Meaning::NeedsLibmpv {
             tracing::info!(name, value, "Handing playback to libmpv");
             self.need_libmpv(None);
-            return;
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(engine) = self.engine.borrow_mut().as_mut() {
-            engine.apply(meaning);
+        } else {
+            #[cfg(target_os = "macos")]
+            if let Some(engine) = self.engine.borrow_mut().as_mut() {
+                engine.apply(meaning);
+            }
         }
     }
 
