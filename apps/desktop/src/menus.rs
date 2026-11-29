@@ -191,7 +191,7 @@ fn menus(recent: &[String]) -> Vec<Menu> {
         Menu {
             name: "File".into(),
             items: vec![
-                MenuItem::action("Open Video…", OpenVideo),
+                MenuItem::action("Open File…", OpenVideo),
                 MenuItem::action("Open URL…", OpenUrl),
                 MenuItem::action("Open Disc…", OpenDisc),
                 MenuItem::action("Open Capture Device…", OpenCapture),

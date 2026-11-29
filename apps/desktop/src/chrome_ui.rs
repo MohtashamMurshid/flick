@@ -1588,7 +1588,7 @@ impl Flick {
                 cx.listener(|this, _, _, cx| {
                     this.control_pressed = true;
                     // Pressing the field shows its results again.
-                    let open = !this.query.trim().is_empty();
+                    let open = this.page != super::Page::Music && !this.query.trim().is_empty();
                     if this.search_menu != open {
                         this.search_menu = open;
                         cx.notify();

@@ -4,6 +4,7 @@ use super::{
     chrome_ui::{flat_placeholder, notice, spinner, thumbnail, video_glass},
     *,
 };
+use crate::model::file_title;
 use crate::motion;
 use crate::playback::{EndReason, Track};
 use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_LIMIT, EQ_PRESETS, EQ_STEP};
@@ -969,7 +970,7 @@ impl Flick {
     /// [`Self::open_card_controls`] lists the controls each case draws.
     fn open_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = cx.theme().clone();
-        let title = self.source().map(Source::title).unwrap_or_default();
+        let title = self.playing_title();
         let column = || {
             v_flex()
                 .items_center()
@@ -1191,7 +1192,7 @@ impl Flick {
 
     fn player_titlebar(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.theme();
-        let title = self.source().map(Source::title).unwrap_or_default();
+        let title = self.playing_title();
         let cast_available = self.file_loaded && self.source().is_some();
         let labels = self.store.data.appearance.show_labels;
         let back = if labels {
@@ -1992,7 +1993,7 @@ impl Flick {
                 )
                 .into_any_element(),
             Style::Windows => {
-                let title = self.source().map(Source::title).unwrap_or_default();
+                let title = self.playing_title();
                 v_flex()
                     .id("player-bar")
                     .absolute()
@@ -2917,21 +2918,19 @@ impl Flick {
                 let items = self.queue.items().to_vec();
                 let playing = self.queue.current();
                 if !items.is_empty() {
-                    panel = panel.child(heading("Videos"));
+                    panel = panel.child(heading("Queue"));
                 }
                 let count = items.len();
-                for (index, path) in items.into_iter().enumerate().take(200) {
+                for (index, item) in items.into_iter().enumerate().take(200) {
                     let current = playing == Some(index);
-                    let open = path.clone();
                     let mut row = h_flex().child(
-                        option(format!("queue-{index}").into(), file_title(&path), current)
+                        option(format!("queue-{}", item.id).into(), item.title(), current)
                             .flex_1()
                             .min_w(px(0.))
                             .overflow_hidden()
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                if this.path.as_deref() != Some(open.as_path()) {
-                                    this.persist();
-                                    this.open(open.clone(), Origin::of(event), window, cx);
+                                if this.queue.current() != Some(index) {
+                                    this.open_queue_item(index, Origin::of(event), window, cx);
                                 }
                             })),
                     );
@@ -3002,13 +3001,22 @@ impl Flick {
                             })),
                         );
                 }
+                if count > 0 {
+                    panel = panel.child(
+                        option("save-playlist".into(), "Save Playlist…".into(), false).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.save_playlist(window, cx);
+                            }),
+                        ),
+                    );
+                }
                 if count == 0 && self.snapshot.chapters.is_empty() {
                     panel = panel.child(
                         div()
                             .px_2()
                             .pb_2()
                             .text_color(t.muted)
-                            .child("Nothing is queued after this video."),
+                            .child("Nothing is queued."),
                     );
                 }
             }

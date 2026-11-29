@@ -465,7 +465,7 @@ fn validate_library_files(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
     let mut videos = Vec::with_capacity(paths.len());
     let mut errors = Vec::new();
     for path in paths {
-        match flick_core::library::canonical_video(&path) {
+        match crate::music::canonical_media(&path) {
             Ok(path) => videos.push(path),
             Err(error) => errors.push(format!("Could not add {}: {error:#}", path.display())),
         }
@@ -473,7 +473,7 @@ fn validate_library_files(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
     (videos, errors)
 }
 
-/// Adding videos to the library: one state for the welcome screen, the
+/// Adding files to the library: one state for the welcome screen, the
 /// empty library pages, and the notices, so they never disagree.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum Import {
@@ -629,8 +629,8 @@ impl ImportOutcome {
     /// The confirmation for the status line, if any.
     fn status(&self) -> Option<String> {
         match self {
-            ImportOutcome::Added(1) => Some("Added 1 video".into()),
-            ImportOutcome::Added(count) => Some(format!("Added {count} videos")),
+            ImportOutcome::Added(1) => Some("Added 1 file".into()),
+            ImportOutcome::Added(count) => Some(format!("Added {count} files")),
             ImportOutcome::AlreadyAdded => Some("Already in your library".into()),
             ImportOutcome::NothingFound { folder } => Some(nothing_found(folder.as_deref())),
             ImportOutcome::Quiet => None,
@@ -642,7 +642,7 @@ impl ImportOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ImportShown {
     Idle,
-    /// Adding videos; `indicator` once past the loading delay (the spinner
+    /// Adding files; `indicator` once past the loading delay (the spinner
     /// or the notice), and while it stays its minimum after the import,
     /// which has then `ended`.
     Running {
@@ -730,11 +730,11 @@ fn import_notice_frame(
     notice
 }
 
-/// "No supported videos in Holiday 2024".
+/// "No supported media in Holiday 2024".
 fn nothing_found(folder: Option<&str>) -> String {
     match folder {
-        Some(folder) => format!("No supported videos in {folder}"),
-        None => "No supported videos found".into(),
+        Some(folder) => format!("No supported media in {folder}"),
+        None => "No supported media found".into(),
     }
 }
 
@@ -955,8 +955,9 @@ impl Flick {
         if adds_videos {
             self.begin_import(folder.clone(), cx);
         }
+        let cache = super::thumbnail_cache();
         cx.spawn_in(window, async move |this, cx| {
-            let (videos, torrents, errors) = cx
+            let (media, torrents, errors) = cx
                 .background_executor()
                 .spawn(async move {
                     let mut videos = Vec::new();
@@ -969,25 +970,29 @@ impl Flick {
                         {
                             torrents.push(path);
                         } else if path.is_dir() {
-                            match flick_core::library::scan_folder(&path) {
+                            match crate::music::scan_media(&path) {
                                 Ok(found) => videos.extend(found),
                                 Err(error) => errors
                                     .push(format!("Could not add {}: {error:#}", path.display())),
                             }
                         } else {
-                            match flick_core::library::canonical_video(&path) {
+                            match crate::music::canonical_media(&path) {
                                 Ok(path) => videos.push(path),
                                 Err(error) => errors
                                     .push(format!("Could not add {}: {error:#}", path.display())),
                             }
                         }
                     }
-                    (videos, torrents, errors)
+                    (
+                        crate::music::MediaImport::read(videos, cache.as_deref()),
+                        torrents,
+                        errors,
+                    )
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
-                let counts = (videos.len(), errors.len(), torrents.len());
-                let added = this.add_imported(videos, cx);
+                let counts = (media.len(), errors.len(), torrents.len());
+                let added = this.add_imported(media, cx);
                 this.resolve_imported_torrents(torrents, errors, cx);
                 this.persist();
                 let (found, errors, torrents) = counts;
@@ -1040,6 +1045,9 @@ impl Flick {
 
     /// Whether this page draws the import in its own empty state.
     fn page_draws_import(&self) -> bool {
+        if self.page == Page::Music {
+            return self.store.data.music.is_empty();
+        }
         draws_import(
             self.page,
             self.page == Page::Home && self.home_draws_empty(),
@@ -1060,18 +1068,21 @@ impl Flick {
         )
     }
 
-    /// Adds imported videos and returns how many were new.
-    fn add_imported(&mut self, videos: Vec<PathBuf>, cx: &mut Context<Self>) -> usize {
-        // Nothing to add leaves the library, and its revision, alone, so a
-        // torrent-only batch doesn't clear the last import's result.
-        if videos.is_empty() {
+    /// Adds media and returns how many files were new.
+    fn add_imported(&mut self, media: crate::music::MediaImport, cx: &mut Context<Self>) -> usize {
+        if media.len() == 0 {
             return 0;
         }
-        let before = self.store.data.library.len();
-        self.library_files_restored(videos.iter());
-        self.store.data.restore_videos(videos);
+        let before = self.store.data.library.len() + self.store.data.music.len();
+        self.library_files_restored(media.videos.iter());
+        self.store.data.restore_videos(media.videos);
+        if !media.songs.is_empty() {
+            self.store.data.import_music(media.songs);
+            self.rebuild_music();
+            self.maintain_library_cache();
+        }
         self.library_changed(cx);
-        self.store.data.library.len().saturating_sub(before)
+        (self.store.data.library.len() + self.store.data.music.len()).saturating_sub(before)
     }
 
     /// One import finished. "Nothing found" stays on the page it finished
@@ -1525,16 +1536,23 @@ impl Flick {
                 if share {
                     "Share files or a folder"
                 } else if folder {
-                    "Add a video folder"
+                    "Add a media folder"
                 } else {
-                    "Add videos to library"
+                    "Add files to library"
                 }
                 .into(),
             ),
         });
+        let cache = super::thumbnail_cache();
         cx.spawn_in(window, async move |this, cx| {
             let result = receiver.await;
             match result {
+                Ok(Ok(Some(paths))) if !share && !folder && paths.len() == 1
+                    && super::playlist_ui::is_playlist(&paths[0]) => {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.open(paths[0].clone(), player_ui::Origin::Pointer, window, cx);
+                    });
+                }
                 Ok(Ok(Some(paths))) if !share && !folder => {
                     let (torrents, videos): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
                         path.extension().is_some_and(|v| v.eq_ignore_ascii_case("torrent"))
@@ -1545,11 +1563,14 @@ impl Flick {
                     if importing {
                         let _ = this.update_in(cx, |this, _, cx| this.begin_import(None, cx));
                     }
-                    let (videos, errors) = cx.background_executor()
-                        .spawn(async move { validate_library_files(videos) }).await;
+                    let (media, errors) = cx.background_executor()
+                        .spawn(async move {
+                            let (paths, errors) = validate_library_files(videos);
+                            (crate::music::MediaImport::read(paths, cache.as_deref()), errors)
+                        }).await;
                     let _ = this.update_in(cx, |this, _, cx| {
-                        let counts = (videos.len(), errors.len(), torrents.len());
-                        let added = this.add_imported(videos, cx);
+                        let counts = (media.len(), errors.len(), torrents.len());
+                        let added = this.add_imported(media, cx);
                         this.resolve_imported_torrents(torrents, errors, cx);
                         this.persist();
                         let (found, errors, torrents) = counts;
@@ -1567,7 +1588,7 @@ impl Flick {
                             }
                         }
                         Ok(Ok(None)) => {}
-                        _ => { this.error = Some("The file picker could not open. You can also drop videos into the library.".into()); cx.notify(); }
+                        _ => { this.error = Some("The file picker could not open. You can also drop files into the library.".into()); cx.notify(); }
                     });
                 }
             }
@@ -1577,10 +1598,14 @@ impl Flick {
     pub(super) fn import_folder(&mut self, path: PathBuf, window: &Window, cx: &mut Context<Self>) {
         let folder = folder_label(&path);
         self.begin_import(Some(folder.clone()), cx);
+        let cache = super::thumbnail_cache();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { flick_core::library::scan_folder(&path) })
+                .spawn(async move {
+                    crate::music::scan_media(&path)
+                        .map(|paths| crate::music::MediaImport::read(paths, cache.as_deref()))
+                })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 let outcome = match result {
@@ -1674,9 +1699,9 @@ impl Flick {
 
     fn page_actions(&self) -> &'static [(&'static str, &'static str, Control)] {
         match self.page {
-            Page::Home | Page::Videos | Page::Shows => &[
+            Page::Home | Page::Videos | Page::Shows | Page::Music => &[
                 ("folder-plus", "Add Folder…", Control::AddFolder),
-                ("plus", "Add Videos…", Control::AddVideos),
+                ("plus", "Add Files…", Control::AddVideos),
             ],
             Page::Downloads => &[
                 ("magnet", "Paste Link", Control::PasteMagnet),
@@ -1826,7 +1851,7 @@ impl Flick {
                     .into_any_element()
             }
             Style::Gnome => {
-                let searchable = matches!(self.page, Page::Home | Page::Videos);
+                let searchable = matches!(self.page, Page::Home | Page::Videos | Page::Music);
                 let search_visible = searchable && (self.search_open || !self.query.is_empty());
                 let header = div()
                     .id("headerbar")
@@ -2101,6 +2126,7 @@ impl Flick {
             item(Page::Home, "house", None),
             item(Page::Videos, "film", None),
             item(Page::Shows, "library", None),
+            item(Page::Music, "audio-lines", None),
             item(Page::History, "history", None),
             item(Page::Network, "share-2", None),
         ];
@@ -2520,6 +2546,7 @@ impl Flick {
     /// reports in its drop area until videos arrive.
     fn first_run(&self) -> bool {
         self.store.data.library.is_empty()
+            && self.store.data.music.is_empty()
             && self.store.data.recent.is_empty()
             && !self.resolving
             && self.pending_torrent.is_none()
@@ -2696,7 +2723,7 @@ impl Flick {
         let width = self.content_width(window, cx);
         let virtual_page = matches!(
             self.page,
-            Page::Videos | Page::History | Page::Shows | Page::Network
+            Page::Videos | Page::History | Page::Shows | Page::Network | Page::Music
         );
         let mut body = v_flex()
             .id("page-scroll")
@@ -2825,6 +2852,7 @@ impl Flick {
             Page::Home => self.home_page(width, cx),
             Page::Videos => unreachable!("Videos owns its notices and search viewport"),
             Page::Shows => self.shows_page(width, cx),
+            Page::Music => self.music_page(width, cx),
             Page::History => self.history_page(cx),
             Page::Downloads => self.downloads_page(cx),
             Page::Network => self.network_page(cx),
@@ -3007,7 +3035,7 @@ impl Flick {
                 ))),
             ImportShown::Idle => drop_area
                 .child(icon("upload", 24., t.muted))
-                .child("Drop videos, folders, or .torrent files here"),
+                .child("Drop media, folders, playlists, or .torrent files here"),
         };
         v_flex()
             .items_center()
@@ -3034,7 +3062,7 @@ impl Flick {
                     .child(round(self.button(
                         "welcome-open",
                         Some("play"),
-                        "Open Video…",
+                        "Open File…",
                         true,
                         cx,
                         |this, w, cx| this.handle(Control::Open, w, cx),
@@ -3135,7 +3163,11 @@ impl Flick {
     pub(super) fn search_menu(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let query = self.query.trim();
         // The command center lists the same results while it is open.
-        if !self.search_menu || query.is_empty() || self.palette.is_some() {
+        if self.page == Page::Music
+            || !self.search_menu
+            || query.is_empty()
+            || self.palette.is_some()
+        {
             self.library_ui_state.search_menu_rows.borrow_mut().clear();
             return None;
         }
@@ -3527,7 +3559,7 @@ impl Flick {
     }
 
     /// Opens the context menu for a video at a window position.
-    fn open_card_menu(
+    pub(super) fn open_card_menu(
         &mut self,
         path: PathBuf,
         position: gpui::Point<Pixels>,
@@ -3544,6 +3576,7 @@ impl Flick {
             path,
             position,
             continuing,
+            restore_focus: window.focused(cx).unwrap_or_else(|| self.focus.clone()),
         });
         if self.keyboard_nav {
             self.control_handle(&ElementId::from(("card-menu", 0usize)), cx)
@@ -3554,7 +3587,7 @@ impl Flick {
 
     /// Mouse and keyboard ways to open a video's context menu: right-click,
     /// Shift+F10, or the Menu key.
-    fn with_card_menu(
+    pub(super) fn with_card_menu(
         &self,
         el: Stateful<Div>,
         path: PathBuf,
@@ -3607,13 +3640,27 @@ impl Flick {
             return Some(self.context_menu(position, items, cx));
         };
         let path = menu.path.clone();
+        let music = flick_tags::is_audio(&path);
         let watched = self.store.data.watched(&path);
         let mut items: Vec<(&'static str, &'static str, Rc<MenuAction>)> = Vec::new();
         let p = path.clone();
         items.push((
             "play",
             "Play",
-            Rc::new(move |this, w, cx| this.open(p.clone(), this.chosen_by, w, cx)),
+            Rc::new(move |this, w, cx| {
+                if music {
+                    this.play_song(&p, this.chosen_by, w, cx);
+                } else {
+                    this.open(p.clone(), this.chosen_by, w, cx);
+                }
+            }),
+        ));
+        let p = path.clone();
+        let restore_focus = menu.restore_focus.clone();
+        items.push((
+            "info",
+            "Edit Tags…",
+            Rc::new(move |this, w, cx| this.edit_tags(p.clone(), restore_focus.clone(), w, cx)),
         ));
         // While a local video plays, this one can follow it.
         if self.path.as_ref().is_some_and(|playing| *playing != path) {
@@ -3644,39 +3691,52 @@ impl Flick {
             "Show in Folder",
             Rc::new(move |_, _, cx| cx.reveal_path(&p)),
         ));
-        let p = path.clone();
-        items.push(if watched {
-            (
-                "eye-off",
-                "Mark as Unwatched",
-                Rc::new(move |this, _, _| this.store.data.mark_unwatched(&p)),
-            )
+        if music {
+            items.push((
+                "x",
+                "Remove from Library",
+                Rc::new(move |this, _, cx| {
+                    this.store.data.music.retain(|song| song.path != path);
+                    this.rebuild_music();
+                    this.maintain_library_cache();
+                    cx.notify();
+                }),
+            ));
         } else {
-            (
-                "check",
-                "Mark as Watched",
-                Rc::new(move |this, _, _| this.store.data.mark_watched(&p)),
-            )
-        });
-        if menu.continuing {
+            let p = path.clone();
+            items.push(if watched {
+                (
+                    "eye-off",
+                    "Mark as Unwatched",
+                    Rc::new(move |this, _, _| this.store.data.mark_unwatched(&p)),
+                )
+            } else {
+                (
+                    "check",
+                    "Mark as Watched",
+                    Rc::new(move |this, _, _| this.store.data.mark_watched(&p)),
+                )
+            });
+            if menu.continuing {
+                let p = path.clone();
+                items.push((
+                    "x",
+                    "Remove from Continue Watching",
+                    Rc::new(move |this, _, _| this.store.data.dismiss_from_continue(&p)),
+                ));
+            }
             let p = path.clone();
             items.push((
                 "x",
-                "Remove from Continue Watching",
-                Rc::new(move |this, _, _| this.store.data.dismiss_from_continue(&p)),
+                "Remove from Library",
+                Rc::new(move |this, w, cx| this.remove_library_video(p.clone(), w, cx)),
+            ));
+            items.push((
+                "x",
+                "Delete File…",
+                Rc::new(move |this, w, cx| this.request_delete_video(path.clone(), w, cx)),
             ));
         }
-        let p = path.clone();
-        items.push((
-            "x",
-            "Remove from Library",
-            Rc::new(move |this, w, cx| this.remove_library_video(p.clone(), w, cx)),
-        ));
-        items.push((
-            "x",
-            "Delete File…",
-            Rc::new(move |this, w, cx| this.request_delete_video(path.clone(), w, cx)),
-        ));
         let items = items
             .into_iter()
             .map(|(name, label, action)| (name, SharedString::from(label), action))
@@ -4751,7 +4811,7 @@ impl Flick {
                 self.button(
                     "empty-history-open",
                     Some("play"),
-                    "Open Video…",
+                    "Open File…",
                     true,
                     cx,
                     |this, w, cx| this.handle(Control::Open, w, cx),
@@ -4853,7 +4913,7 @@ impl Flick {
 
     /// The import in a page's empty state: running, or found nothing. The
     /// pages that draw it ([`Self::page_draws_import`]) call this first.
-    fn import_empty_state(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn import_empty_state(&self, cx: &Context<Self>) -> Option<Div> {
         let t = cx.theme();
         match self.import_shown(cx) {
             ImportShown::Running {
@@ -4876,7 +4936,7 @@ impl Flick {
                     t,
                     "circle-alert",
                     nothing_found(folder.as_deref()),
-                    SUPPORTED_VIDEOS,
+                    SUPPORTED_MEDIA,
                 )
                 .child(empty_actions([
                     self.add_folder_button(
@@ -4913,7 +4973,7 @@ impl Flick {
         self.button(
             "empty-add-videos",
             Some("plus"),
-            "Add Videos…",
+            "Add Files…",
             false,
             cx,
             |this, w, cx| this.handle(Control::AddVideos, w, cx),
@@ -6196,7 +6256,7 @@ pub(super) fn is_torrent_link(text: &str) -> bool {
 
 /// A full-page empty, waiting, or unavailable state: an icon, what's going
 /// on, and what to do about it. Add its ways out with [`empty_actions`].
-fn empty_state(
+pub(super) fn empty_state(
     t: &Theme,
     name: &'static str,
     title: impl Into<SharedString>,
@@ -6262,8 +6322,7 @@ fn empty_actions(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
 /// Retry's label while a retry checks.
 const RETRYING: &str = "Retrying…";
 
-const SUPPORTED_VIDEOS: &str =
-    "Flick looks for video files such as MP4, MKV, MOV, and WebM, including in subfolders.";
+const SUPPORTED_MEDIA: &str = "Flick looks for video and audio files, including in subfolders.";
 
 /// Why this computer's downloads are unavailable, as a sentence, without
 /// the "Downloads are unavailable" the heading or notice already says.
@@ -6355,11 +6414,11 @@ fn unavailable_notice(message: &str) -> String {
     format!("Downloads are unavailable. {}", unavailable_text(message))
 }
 
-/// "Adding videos from Holiday 2024…".
+/// "Adding files from Holiday 2024…".
 fn adding_label(folder: Option<&str>) -> String {
     match folder {
-        Some(folder) => format!("Adding videos from {folder}…"),
-        None => "Adding videos…".into(),
+        Some(folder) => format!("Adding files from {folder}…"),
+        None => "Adding files…".into(),
     }
 }
 
@@ -6480,11 +6539,11 @@ mod tests {
             ImportOutcome::of(12, 12, folder(), 0, 0)
                 .status()
                 .as_deref(),
-            Some("Added 12 videos")
+            Some("Added 12 files")
         );
         assert_eq!(
             ImportOutcome::Added(1).status().as_deref(),
-            Some("Added 1 video")
+            Some("Added 1 file")
         );
         // Found, but every one was already there.
         assert_eq!(
@@ -6495,11 +6554,11 @@ mod tests {
         let empty = ImportOutcome::of(0, 0, folder(), 0, 0);
         assert_eq!(
             empty.status().as_deref(),
-            Some("No supported videos in Holiday 2024")
+            Some("No supported media in Holiday 2024")
         );
         assert_eq!(
             ImportOutcome::of(0, 0, None, 0, 0).status().as_deref(),
-            Some("No supported videos found")
+            Some("No supported media found")
         );
         // Errors and torrents speak for themselves.
         assert_eq!(
@@ -6566,15 +6625,15 @@ mod tests {
         assert!(running.running(), "leaving a page doesn't stop an import");
         // Drawn as found only once any spinner's minimum is over.
         assert_eq!(
-            ImportShown::of(found.current(7, Page::Home), "Adding videos…", true),
+            ImportShown::of(found.current(7, Page::Home), "Adding files…", true),
             ImportShown::Running {
-                label: "Adding videos…".into(),
+                label: "Adding files…".into(),
                 indicator: true,
                 ended: true,
             }
         );
         assert_eq!(
-            ImportShown::of(found.current(7, Page::Home), "Adding videos…", false),
+            ImportShown::of(found.current(7, Page::Home), "Adding files…", false),
             ImportShown::NothingFound(Some("Holiday 2024".into()))
         );
     }
@@ -6583,7 +6642,7 @@ mod tests {
     fn imports_started_from_other_pages_report_there() {
         use super::{ImportShown, Page, draws_import, import_notice_text};
         let running = |indicator| ImportShown::Running {
-            label: "Adding videos from Holiday 2024…".into(),
+            label: "Adding files from Holiday 2024…".into(),
             indicator,
             ended: false,
         };
@@ -6607,11 +6666,11 @@ mod tests {
             assert_eq!(import_notice_text(running(false), draws, false), None);
             assert_eq!(
                 import_notice_text(running(true), draws, false),
-                Some(("Adding videos from Holiday 2024…".into(), false))
+                Some(("Adding files from Holiday 2024…".into(), false))
             );
             assert_eq!(
                 import_notice_text(found.clone(), draws, true),
-                Some(("No supported videos in Holiday 2024".into(), true))
+                Some(("No supported media in Holiday 2024".into(), true))
             );
         }
         assert_eq!(import_notice_text(ImportShown::Idle, false, false), None);
@@ -6619,14 +6678,14 @@ mod tests {
         // draws the import, but the ended import's minimum doesn't put a
         // notice over the new videos. One the notice showed keeps it.
         let ended = ImportShown::Running {
-            label: "Adding videos from Holiday 2024…".into(),
+            label: "Adding files from Holiday 2024…".into(),
             indicator: true,
             ended: true,
         };
         assert_eq!(import_notice_text(ended.clone(), false, false), None);
         assert_eq!(
             import_notice_text(ended, false, true),
-            Some(("Adding videos from Holiday 2024…".into(), false))
+            Some(("Adding files from Holiday 2024…".into(), false))
         );
     }
 
@@ -6983,7 +7042,7 @@ mod tests {
             import_notice_text,
         };
         let folder = || Some("Holiday 2024".to_owned());
-        let label = "Adding videos from Holiday 2024…";
+        let label = "Adding files from Holiday 2024…";
         let nothing = || ImportOutcome::NothingFound { folder: folder() };
         let mut import = Import::default();
         import.start(folder(), std::time::Instant::now());
@@ -7003,7 +7062,7 @@ mod tests {
         let shown = ImportShown::of(import.current(9, Page::Home), label, false);
         assert_eq!(
             import_notice_text(shown, false, false),
-            Some(("No supported videos in Holiday 2024".into(), true))
+            Some(("No supported media in Holiday 2024".into(), true))
         );
         // Shows with only movies draws it in place of "No shows yet", and
         // goes back to "No shows yet" only once the user leaves.
@@ -7029,7 +7088,7 @@ mod tests {
         // What an import added shows in the library.
         assert_eq!(
             import.finish_with(ImportOutcome::Added(3), 9, Page::Home),
-            Some("Added 3 videos".into())
+            Some("Added 3 files".into())
         );
         assert_eq!(import, Import::Idle);
     }
@@ -7043,17 +7102,17 @@ mod tests {
         assert!(!paired);
         assert!(!draws_import(Page::Home, paired, true, true));
         let running = ImportShown::Running {
-            label: "Adding videos from Holiday 2024…".into(),
+            label: "Adding files from Holiday 2024…".into(),
             indicator: true,
             ended: false,
         };
         assert_eq!(
             import_notice_text(running, false, false),
-            Some(("Adding videos from Holiday 2024…".into(), false))
+            Some(("Adding files from Holiday 2024…".into(), false))
         );
         assert_eq!(
             import_notice_text(ImportShown::NothingFound(None), false, true),
-            Some(("No supported videos found".into(), true))
+            Some(("No supported media found".into(), true))
         );
         // Unpaired, the empty Home draws the import itself, and so does a
         // Home whose videos all lack a title to list.
@@ -7117,12 +7176,12 @@ mod tests {
         use super::{ImportShown, import_notice_frame};
         let up = std::cell::Cell::new(false);
         let running = ImportShown::Running {
-            label: "Adding videos…".into(),
+            label: "Adding files…".into(),
             indicator: true,
             ended: false,
         };
         let ended = ImportShown::Running {
-            label: "Adding videos…".into(),
+            label: "Adding files…".into(),
             indicator: true,
             ended: true,
         };

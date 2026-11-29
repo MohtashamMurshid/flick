@@ -41,6 +41,7 @@ flick-core.workspace = true
 flick-fetch.workspace = true
 flick-network.workspace = true
 flick-remote.workspace = true
+flick-tags.workspace = true
 flick-torrent.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
@@ -53,6 +54,7 @@ librqbit.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
@@ -77,6 +79,3 @@ zbus = { version = "5", optional = true, default-features = false, features = ["
 windows = { version = "=0.61.3", optional = true, features = ["Foundation", "Media", "Win32_Foundation", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 windows-core = { version = "=0.61.2", optional = true }
-
-[dev-dependencies]
-tempfile.workspace = true

@@ -115,6 +115,7 @@ impl WebRemote {
         }
     }
 
+    /// Gives remotes the PNG poster for `id`, the playing video's path.
     pub fn set_poster(&self, id: &str, png: Vec<u8>) {
         self.handle.set_poster(id, png);
     }

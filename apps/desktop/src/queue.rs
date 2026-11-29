@@ -1,24 +1,51 @@
-//! The play queue, IINA's playlist: the videos that play after this one,
-//! in order. Opening a video starts a queue of its show's episodes or the
-//! rest of its folder; Play Next and Add to Queue change it, and it can be
-//! reordered, shuffled, and repeated.
+//! Flick's play queue, including local files, streams, and CUE tracks.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+use flick_core::playlist::{Entry, Location, Playlist};
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub id: u64,
+    pub entry: Entry,
+}
+
+impl Item {
+    pub fn path(&self) -> Option<&Path> {
+        match &self.entry.location {
+            Location::File(path) => Some(path),
+            Location::Url(_) => None,
+        }
+    }
+
+    pub fn title(&self) -> String {
+        self.entry
+            .title
+            .clone()
+            .unwrap_or_else(|| match &self.entry.location {
+                Location::File(path) => crate::model::file_title(path),
+                Location::Url(url) => url.clone(),
+            })
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Queue {
-    items: Vec<PathBuf>,
+    items: Vec<Item>,
     current: Option<usize>,
     /// The order before shuffling, restored when shuffle is turned off.
-    ordered: Vec<PathBuf>,
+    ordered: Vec<u64>,
+    sequence: u64,
     shuffle: bool,
-    /// Start again from the first video after the last.
+    /// An explicitly played album or playlist advances without a countdown.
+    pub continuous: bool,
     pub repeat: bool,
 }
 
 impl Queue {
-    pub fn items(&self) -> &[PathBuf] {
+    pub fn items(&self) -> &[Item] {
         &self.items
     }
 
@@ -26,32 +53,69 @@ impl Queue {
         self.current
     }
 
+    pub fn playing(&self) -> Option<&Item> {
+        self.items.get(self.current?)
+    }
+
     pub fn shuffled(&self) -> bool {
         self.shuffle
     }
 
-    pub fn contains(&self, path: &Path) -> bool {
-        self.items.iter().any(|item| item == path)
+    fn item(&mut self, entry: Entry) -> Item {
+        self.sequence += 1;
+        Item {
+            id: self.sequence,
+            entry,
+        }
     }
 
-    /// Replaces the queue with `items`, playing `playing`, which is added
-    /// first if missing. Shuffle and repeat stay as they were.
-    pub fn replace(&mut self, mut items: Vec<PathBuf>, playing: &Path, seed: u64) {
-        if !items.iter().any(|item| item == playing) {
-            items.insert(0, playing.to_path_buf());
+    fn set_items(&mut self, entries: impl IntoIterator<Item = Entry>) {
+        self.items = entries.into_iter().map(|entry| self.item(entry)).collect();
+        self.ordered = self.items.iter().map(|item| item.id).collect();
+        self.current = None;
+    }
+
+    /// Starts a regular file queue. Shuffle and repeat stay as they were.
+    pub fn replace(&mut self, mut paths: Vec<PathBuf>, playing: &Path, seed: u64) {
+        if !paths.iter().any(|path| path == playing) {
+            paths.insert(0, playing.to_path_buf());
         }
-        items.dedup();
-        self.ordered = items.clone();
-        self.items = items;
+        paths.dedup();
+        self.continuous = false;
+        self.set_items(
+            paths
+                .into_iter()
+                .map(|path| Entry::new(Location::File(path))),
+        );
         self.select(playing);
         if self.shuffle {
             self.shuffle_rest(seed);
         }
     }
 
-    /// Plays `path` from the queue; false when it is not queued.
+    /// Keep the supplied order and allow repeated URLs or paths.
+    pub fn replace_entries(&mut self, entries: Vec<Entry>) {
+        self.shuffle = false;
+        self.continuous = true;
+        self.set_items(entries);
+    }
+
+    pub fn as_playlist(&self) -> Playlist {
+        Playlist {
+            title: None,
+            entries: self.items.iter().map(|item| item.entry.clone()).collect(),
+        }
+    }
+
     pub fn select(&mut self, path: &Path) -> bool {
-        self.current = self.items.iter().position(|item| item == path);
+        self.current = self.items.iter().position(|item| {
+            item.path() == Some(path) && item.entry.start.is_none() && item.entry.end.is_none()
+        });
+        self.current.is_some()
+    }
+
+    pub fn select_id(&mut self, id: u64) -> bool {
+        self.current = self.items.iter().position(|item| item.id == id);
         self.current.is_some()
     }
 
@@ -59,69 +123,64 @@ impl Queue {
         self.items.clear();
         self.ordered.clear();
         self.current = None;
+        self.continuous = false;
     }
 
-    /// The video after the playing one, wrapping around with repeat.
-    pub fn next(&self) -> Option<&PathBuf> {
+    pub fn next(&self) -> Option<usize> {
         let current = self.current?;
-        match self.items.get(current + 1) {
-            Some(next) => Some(next),
-            None if self.repeat && self.items.len() > 1 => self.items.first(),
-            None => None,
+        if current + 1 < self.items.len() {
+            Some(current + 1)
+        } else if self.repeat && self.items.len() > 1 {
+            Some(0)
+        } else {
+            None
         }
     }
 
-    /// The video before the playing one, wrapping around with repeat.
-    pub fn previous(&self) -> Option<&PathBuf> {
+    pub fn previous(&self) -> Option<usize> {
         let current = self.current?;
-        match current.checked_sub(1) {
-            Some(previous) => self.items.get(previous),
-            None if self.repeat && self.items.len() > 1 => self.items.last(),
-            None => None,
-        }
+        current
+            .checked_sub(1)
+            .or_else(|| (self.repeat && self.items.len() > 1).then(|| self.items.len() - 1))
     }
 
-    /// Queues `path` right after the playing video, moving it if queued.
+    /// Queues a local file right after the playing item, moving it if queued.
     pub fn play_next(&mut self, path: &Path) {
-        if self
-            .current
-            .is_some_and(|current| self.items[current] == path)
-        {
+        if self.playing().and_then(Item::path) == Some(path) {
             return;
         }
-        self.remove_path(path);
+        // Leave separate tracks within a CUE file in the queue.
+        if let Some(index) = self.items.iter().position(|item| {
+            item.path() == Some(path) && item.entry.start.is_none() && item.entry.end.is_none()
+        }) {
+            self.remove(index);
+        }
         let at = self.current.map_or(0, |current| current + 1);
-        self.items.insert(at, path.to_path_buf());
-        self.ordered.push(path.to_path_buf());
+        let item = self.item(Entry::new(Location::File(path.to_path_buf())));
+        self.ordered.push(item.id);
+        self.items.insert(at, item);
     }
 
-    /// Queues `path` at the end, unless it is already queued.
     pub fn add(&mut self, path: &Path) {
-        if !self.contains(path) {
-            self.items.push(path.to_path_buf());
-            self.ordered.push(path.to_path_buf());
+        if !self.items.iter().any(|item| item.path() == Some(path)) {
+            let item = self.item(Entry::new(Location::File(path.to_path_buf())));
+            self.ordered.push(item.id);
+            self.items.push(item);
         }
     }
 
-    /// Takes a video that is not playing out of the queue.
     pub fn remove(&mut self, index: usize) {
         if index >= self.items.len() || self.current == Some(index) {
             return;
         }
-        let path = self.items.remove(index);
-        self.ordered.retain(|item| *item != path);
+        let item = self.items.remove(index);
+        self.ordered.retain(|id| *id != item.id);
         if let Some(current) = self.current.filter(|current| *current > index) {
             self.current = Some(current - 1);
         }
     }
 
-    fn remove_path(&mut self, path: &Path) {
-        if let Some(index) = self.items.iter().position(|item| item == path) {
-            self.remove(index);
-        }
-    }
-
-    /// Moves a video one place up (`step` −1) or down (1).
+    /// Moves an item one place up (`step` −1) or down (1).
     pub fn move_item(&mut self, index: usize, step: isize) {
         let Some(target) = index.checked_add_signed(step) else {
             return;
@@ -137,26 +196,24 @@ impl Queue {
         });
     }
 
-    /// Shuffles the videos after the playing one, which moves to the front
-    /// so all of them still play; turning it off restores their order.
     pub fn set_shuffle(&mut self, on: bool, seed: u64) {
         if on == self.shuffle {
             return;
         }
         self.shuffle = on;
-        let playing = self.current.map(|current| self.items[current].clone());
         if on {
             self.shuffle_rest(seed);
         } else {
-            let items = self.items.clone();
-            self.items = self
+            let playing = self.playing().map(|item| item.id);
+            let order: HashMap<_, _> = self
                 .ordered
                 .iter()
-                .filter(|item| items.contains(item))
-                .cloned()
+                .enumerate()
+                .map(|(index, id)| (*id, index))
                 .collect();
+            self.items.sort_by_key(|item| order[&item.id]);
             if let Some(playing) = playing {
-                self.select(&playing);
+                self.select_id(playing);
             }
         }
     }
@@ -221,21 +278,60 @@ mod tests {
         names.iter().map(PathBuf::from).collect()
     }
 
+    fn queue_paths(queue: &Queue) -> Vec<PathBuf> {
+        queue
+            .items()
+            .iter()
+            .map(|item| item.path().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn playlist_queue_keeps_streams_and_separate_tracks_in_one_file() -> anyhow::Result<()> {
+        let playlist = flick_core::playlist::parse(
+            Path::new("/music/mix.cue"),
+            b"FILE \"album.flac\" WAVE\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n TRACK 02 AUDIO\n INDEX 01 01:15:00\n",
+        )?;
+        let mut entries = playlist.entries;
+        let stream = flick_core::playlist::parse(
+            Path::new("/music/streams.m3u8"),
+            b"#EXTM3U\n#EXTINF:25,Live stream\nhttps://example.com/live\n",
+        )?;
+        entries.extend(stream.entries);
+        let mut queue = Queue::default();
+        queue.replace_entries(entries.clone());
+        assert_ne!(queue.items()[0].id, queue.items()[1].id);
+        assert_eq!(queue.items()[0].entry.end, Some(75.));
+        assert_eq!(queue.items()[1].entry.start, Some(75.));
+        assert_eq!(queue.as_playlist().entries, entries);
+        assert_eq!(queue.items()[2].title(), "Live stream");
+        assert_eq!(queue.items()[2].entry.duration, Some(25.));
+        let second = queue.items()[1].id;
+        queue.select_id(second);
+        queue.set_shuffle(true, 17);
+        queue.set_shuffle(false, 17);
+        assert_eq!(queue.current(), Some(1));
+        queue.remove(0);
+        assert_eq!(queue.playing().unwrap().entry.start, Some(75.));
+        assert_eq!(queue.next(), Some(1));
+        Ok(())
+    }
+
     #[test]
     fn next_and_previous_follow_the_order_and_wrap_with_repeat() {
         let mut queue = Queue::default();
         queue.replace(paths(&["a", "b", "c"]), Path::new("b"), 1);
-        assert_eq!(queue.next(), Some(&PathBuf::from("c")));
-        assert_eq!(queue.previous(), Some(&PathBuf::from("a")));
+        assert_eq!(queue.next(), Some(2));
+        assert_eq!(queue.previous(), Some(0));
         queue.select(Path::new("c"));
         assert_eq!(queue.next(), None);
         queue.repeat = true;
-        assert_eq!(queue.next(), Some(&PathBuf::from("a")));
+        assert_eq!(queue.next(), Some(0));
         queue.select(Path::new("a"));
-        assert_eq!(queue.previous(), Some(&PathBuf::from("c")));
+        assert_eq!(queue.previous(), Some(2));
         // A missing video starts the queue.
         queue.replace(paths(&["x"]), Path::new("new"), 1);
-        assert_eq!(queue.items(), paths(&["new", "x"]));
+        assert_eq!(queue_paths(&queue), paths(&["new", "x"]));
         assert_eq!(queue.current(), Some(0));
     }
 
@@ -244,22 +340,22 @@ mod tests {
         let mut queue = Queue::default();
         queue.replace(paths(&["a", "b", "c"]), Path::new("a"), 1);
         queue.play_next(Path::new("c"));
-        assert_eq!(queue.items(), paths(&["a", "c", "b"]));
+        assert_eq!(queue_paths(&queue), paths(&["a", "c", "b"]));
         queue.add(Path::new("d"));
         queue.add(Path::new("d"));
-        assert_eq!(queue.items(), paths(&["a", "c", "b", "d"]));
+        assert_eq!(queue_paths(&queue), paths(&["a", "c", "b", "d"]));
         queue.remove(0);
         assert_eq!(queue.items().len(), 4, "the playing video stays");
         queue.remove(1);
-        assert_eq!(queue.items(), paths(&["a", "b", "d"]));
+        assert_eq!(queue_paths(&queue), paths(&["a", "b", "d"]));
         queue.move_item(0, 1);
-        assert_eq!(queue.items(), paths(&["b", "a", "d"]));
+        assert_eq!(queue_paths(&queue), paths(&["b", "a", "d"]));
         assert_eq!(queue.current(), Some(1));
         queue.move_item(2, 1);
         queue.move_item(0, -1);
-        assert_eq!(queue.items(), paths(&["b", "a", "d"]));
+        assert_eq!(queue_paths(&queue), paths(&["b", "a", "d"]));
         queue.play_next(Path::new("a"));
-        assert_eq!(queue.items(), paths(&["b", "a", "d"]));
+        assert_eq!(queue_paths(&queue), paths(&["b", "a", "d"]));
     }
 
     #[test]
@@ -269,14 +365,14 @@ mod tests {
         let mut queue = Queue::default();
         queue.replace(paths(&names), Path::new("v05"), 7);
         queue.set_shuffle(true, 12345);
-        assert_eq!(queue.items()[0], PathBuf::from("v05"));
+        assert_eq!(queue.items()[0].path(), Some(Path::new("v05")));
         assert_eq!(queue.current(), Some(0));
-        let mut sorted = queue.items().to_vec();
+        let mut sorted = queue_paths(&queue);
         sorted.sort();
         assert_eq!(sorted, paths(&names));
-        assert_ne!(queue.items(), paths(&names));
+        assert_ne!(queue_paths(&queue), paths(&names));
         queue.set_shuffle(false, 0);
-        assert_eq!(queue.items(), paths(&names));
+        assert_eq!(queue_paths(&queue), paths(&names));
         assert_eq!(queue.current(), Some(5));
     }
 

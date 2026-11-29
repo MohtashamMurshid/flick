@@ -507,8 +507,18 @@ impl Flick {
         }) {
             self.selected_show = None;
         }
-        self.thumbnails
-            .retain_sources(self.store.data.library.iter().map(|v| v.path.clone()));
+        self.maintain_library_cache();
+    }
+
+    pub(super) fn maintain_library_cache(&self) {
+        self.thumbnails.retain_sources(
+            self.store
+                .data
+                .library
+                .iter()
+                .map(|v| v.path.clone())
+                .chain(self.store.data.music.iter().map(|song| song.path.clone())),
+        );
     }
 
     /// Cancels only resources belonging to this path. PiP for another video
@@ -522,7 +532,11 @@ impl Flick {
         if self.up_next.as_ref().is_some_and(|(next, _)| next == path) {
             self.up_next = None;
         }
-        if self.pending_open.as_deref() == Some(path) {
+        if self
+            .pending_open
+            .as_ref()
+            .is_some_and(|file| file.path == path)
+        {
             self.open_generation = self.open_generation.wrapping_add(1);
             self.pending_open = None;
         }

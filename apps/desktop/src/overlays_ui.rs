@@ -811,7 +811,7 @@ impl Flick {
         }
         let t = cx.theme();
         let label = if self.drop_adds_to_library() {
-            "Drop to add to library"
+            "Drop files or a playlist"
         } else {
             "Drop to play"
         };
