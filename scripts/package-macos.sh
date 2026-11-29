@@ -32,7 +32,7 @@ Options:
                       highest minimum found in the bundled binaries.
   --entitlements FILE Override the entitlements plist (see docs/PACKAGING.md).
   --skip-build        Package the existing release binary instead of running
-                      `cargo build --locked --release`.
+                      `cargo build --locked --release --package flick`.
   --no-dmg            Stop after the signed (and notarized) app.
   --force             Replace an existing Flick.app or DMG in the output dir.
   --dry-run           Validate settings and print the plan and Info.plist
@@ -559,7 +559,7 @@ Settings
   dmg              $( $make_dmg && printf '%s' "$dmg_path" || printf 'skipped (--no-dmg)')$( $make_dmg && [[ -e $dmg_path ]] && printf ' (exists; --force replaces it)')
 
 Plan
-  1. $( $skip_build && printf 'Use the existing %s' "$binary" || printf 'cargo build --locked --release (binary: %s)' "$binary")
+  1. $( $skip_build && printf 'Use the existing %s' "$binary" || printf 'cargo build --locked --release --package flick (binary: %s)' "$binary")
   2. Stage Flick.app in a hidden directory inside the output directory.
   3. Copy the binary to Contents/MacOS/flick and libmpv to Contents/Frameworks.
   4. Walk LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, and LC_RPATH with

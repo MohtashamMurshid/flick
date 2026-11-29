@@ -6,7 +6,7 @@
 //! tier when the player reports it playing, and goes back to the tier still
 //! playing when the reload was refused ([`AutoQuality::refused`]).
 
-use flick::remote::protocol::Quality;
+use flick_remote::protocol::Quality;
 use std::time::{Duration, Instant};
 
 /// Watches one remote playback session.

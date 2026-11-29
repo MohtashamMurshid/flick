@@ -10,10 +10,10 @@ Follow [Getting started](README.md#getting-started) to install Rust, the platfor
 
 ## Ground rules
 
-- **Keep playback and torrent transfers separate.** The transfer code builds and tests without GPUI or libmpv (`--no-default-features`), and CI checks that no desktop dependency leaks into that build.
+- **Keep playback and torrent transfers separate.** Transfers, link downloads, and the remote-library server live in `crates/`, which never depend on GPUI or libmpv. CI builds and tests them and `flick-serve` without the desktop app (`--workspace --exclude flick`), and checks that no desktop dependency leaks into them.
 - **Transfer tests use generated local fixtures and explicit local peers**, never public trackers or DHT.
 - **Link-download tests use a generated stand-in for yt-dlp and loopback servers**, never the Internet.
-- **Remote-library server tests bind loopback and use generated fixtures** (`apps/desktop/tests/remote_server.rs`, `apps/desktop/tests/remote_hls.rs`, `apps/desktop/tests/remote_pairing.rs`, `apps/desktop/tests/remote_transfers.rs`), never Tailscale. Discovery tests parse a generated `tailscale status --json` and pair against a loopback server, and the Wake-on-LAN test sends its packet to a loopback listener, never the LAN. Downloads started through the server use a loopback seed as an explicit peer, with `--local-transfers` for `flick-serve`. Check the real Tailscale address by hand and record it, as described in [Serving a Flick library](docs/REMOTE.md).
+- **Remote-library server tests bind loopback and use generated fixtures** (`crates/flick-remote/tests/remote_hls.rs`, and `apps/serve/tests/remote_server.rs`, `remote_pairing.rs`, and `remote_transfers.rs`, which also start the `flick-serve` binary), never Tailscale. Discovery tests parse a generated `tailscale status --json` and pair against a loopback server, and the Wake-on-LAN test sends its packet to a loopback listener, never the LAN. Downloads started through the server use a loopback seed as an explicit peer, with `--local-transfers` for `flick-serve`. Check the real Tailscale address by hand and record it, as described in [Serving a Flick library](docs/REMOTE.md).
 - **Add a changeset** for any change a user would notice: run `knope document-change`, or write `.changeset/<name>.md` by hand. It sets the next version and becomes the changelog entry. Don't edit the version in `Cargo.toml` or `CHANGELOG.md` yourself. [Releasing](docs/RELEASING.md) explains the format.
 - **UI motion and states follow the project skills** in `.claude/skills/`:
   - `gpui-motion`: when and how to animate in GPUI
@@ -46,8 +46,8 @@ cargo test --locked --features runtime-shaders --all-targets
 Transfers and the remote-library server without the desktop, as CI runs them:
 
 ```sh
-cargo clippy --locked --no-default-features --all-targets -- -D warnings
-cargo test --locked --no-default-features --all-targets
+cargo clippy --locked --workspace --exclude flick --all-targets -- -D warnings
+cargo test --locked --workspace --exclude flick --all-targets
 ```
 
 ### Real playback
@@ -56,9 +56,9 @@ Generate a synthetic clip with FFmpeg and exercise the real playback boundary:
 
 ```sh
 bash scripts/make-test-video.sh /tmp/flick-test.mp4 --with-subtitles
-FLICK_AUDIO=null cargo run --locked -- --smoke-test /tmp/flick-test.mp4
+FLICK_AUDIO=null cargo run --locked --package flick -- --smoke-test /tmp/flick-test.mp4
 FLICK_AUDIO=null FLICK_TEST_VIDEO=/tmp/flick-test.mp4 \
-  cargo test --locked playback::tests::real_playback -- --ignored --nocapture
+  cargo test --locked --package flick playback::tests::real_playback -- --ignored --nocapture
 ```
 
 `FLICK_AUDIO=null` is for automated tests without an audio device; omit it for normal audible playback. The CLI smoke test does not open a desktop window. Its first-frame timing describes a software presentation submission, not a measured display scanout time.
@@ -68,15 +68,15 @@ FLICK_AUDIO=null FLICK_TEST_VIDEO=/tmp/flick-test.mp4 \
 Try link downloads without the desktop. `get` prints one JSON update per line, and Ctrl+C cancels:
 
 ```sh
-cargo run --locked --no-default-features --bin flick-fetch -- tools
-cargo run --locked --no-default-features --bin flick-fetch -- archive Nabisco_2
-cargo run --locked --no-default-features --bin flick-fetch -- get "https://archive.org/details/Nabisco_2" --dest /tmp/flick-links
+cargo run --locked --bin flick-fetch -- tools
+cargo run --locked --bin flick-fetch -- archive Nabisco_2
+cargo run --locked --bin flick-fetch -- get "https://archive.org/details/Nabisco_2" --dest /tmp/flick-links
 ```
 
 An opt-in test drives the installed yt-dlp against a loopback server only:
 
 ```sh
-cargo test --locked --no-default-features --lib installed_ytdlp -- --ignored
+cargo test --locked --package flick-fetch --lib installed_ytdlp -- --ignored
 ```
 
 ### Torrent transfers
@@ -102,31 +102,48 @@ GPUI 0.2.2 is pinned. Its transitive `xattr` dependency still uses the `ENOATTR`
 
 ## Code layout
 
-- `apps/desktop/src/ui.rs`: GPUI window, video image lifecycle, controls, menus, and input.
-- `apps/desktop/src/playback.rs`: dynamically loaded libmpv boundary and software presentation.
-- `apps/desktop/src/presentation.rs`: physical display sizing without fixed resolution limits.
-- `apps/desktop/src/library_ui.rs`: library, history, search results, torrent selection, and Downloads views.
-- `apps/desktop/src/palette_ui.rs`: the ⌘K / Ctrl+K command center.
-- `apps/desktop/src/store.rs`: local preferences, recent files, and resume positions.
-- `apps/desktop/src/model.rs`: time and seek helpers.
-- `apps/desktop/src/smoke.rs`: real media playback check without a desktop window.
-- `apps/desktop/src/torrent.rs`: native transfer adapter, metadata, sharing, selected-file downloads, verification, and session persistence.
-- `apps/desktop/src/services.rs`: desktop background worker and transfer events.
-- `apps/desktop/src/catalog.rs`: independent native discovery providers with progressive results.
-- `apps/desktop/src/fetch.rs`: link downloads without GPUI, separate from the torrent session: yt-dlp processes, HTTPS files, and Internet Archive file lists.
-- `apps/desktop/src/fetch_ui.rs`: Link Downloads on the Downloads page and the Internet Archive file chooser.
-- `apps/desktop/src/input.rs`: text fields with Unicode/IME and clipboard support, including selectable read-only values.
-- `apps/desktop/src/shortcuts.rs`: rebindable player shortcuts.
-- `apps/desktop/src/subtitles.rs`: OpenSubtitles search and download.
-- `apps/desktop/src/thumbnails.rs`: poster frames, media details, and timeline previews from background players.
-- `apps/desktop/src/theme.rs`: interface styles, WCAG contrast adjustment, and appearance settings.
-- `apps/desktop/src/bin/flick-transfer.rs`: development transfer diagnostic without GPUI or libmpv.
-- `apps/desktop/src/bin/flick-fetch.rs`: development diagnostic for link downloads.
-- `apps/desktop/src/remote/`: remote library protocol and server, without GPUI or libmpv. `apps/desktop/src/remote/transfers.rs` holds the command routes for downloads and shares on the server and the headless backend behind them. `apps/desktop/src/bin/flick-serve.rs` is the headless server.
-- `apps/desktop/src/remote_client.rs`, `apps/desktop/src/source.rs`, `apps/desktop/src/store/remote.rs`: the desktop side of remote libraries: paired servers, listings, Save to destinations, other machines' transfers, and what the player loads.
-- `apps/desktop/src/remote_library_ui.rs`: remote library sections, Save to and Seed from, and Downloads sections for other machines.
-- `apps/desktop/src/remote_serve.rs`: the in-app server behind "Share my library on Tailscale", its pairing codes and "Keep this Mac awake while sharing", and its answers to other Flicks' download commands through `apps/desktop/src/services.rs`.
-- `apps/desktop/src/remote_discovery.rs`, `apps/desktop/src/remote_keep.rs`, `apps/desktop/src/remote_quality.rs`, `apps/desktop/src/notify.rs`: finding Flicks, pairing by code, and Wake; Keep on this Mac; automatic quality; and system notifications. None of them uses GPUI.
-- `apps/desktop/src/onboarding_ui.rs`: the four first-launch setup screens.
+```
+apps/desktop/       the desktop app (package `flick`): GPUI interface, playback, settings
+apps/serve/         flick-serve, the headless library server, and its end-to-end tests
+apps/website/       the site at flick.mohtasham.dev
+crates/flick-core/  what a video is: video files, show and episode names, display sizes
+crates/flick-fetch/ link downloads (yt-dlp, HTTPS, Internet Archive) and OpenSubtitles
+crates/flick-torrent/ torrent transfers and search, and the flick-transfer diagnostic
+crates/flick-remote/ the remote-library protocol, server, HLS, transcoding, and pairing
+packages/brand/     logos, the app icon, and fonts shared by the app and the website
+```
+
+The crates depend downward only: `flick-remote` uses `flick-fetch`, `flick-torrent`, and `flick-core`; `flick-fetch` uses `flick-core`. None of them uses GPUI or libmpv.
+
+The desktop app, `apps/desktop/src/`:
+
+- `ui.rs`: GPUI window, video image lifecycle, controls, menus, and input.
+- `playback.rs`: dynamically loaded libmpv boundary and software presentation.
+- `motion.rs`: shared easing curves, durations, reversible fades, and paint-only slides (see `.claude/skills/gpui-motion`).
+- `library_ui.rs`: library, history, search results, torrent selection, and Downloads views.
+- `palette_ui.rs`: the ⌘K / Ctrl+K command center.
+- `store.rs`: local preferences, recent files, and resume positions.
+- `model.rs`: time and seek helpers.
+- `smoke.rs`: real media playback check without a desktop window.
+- `services.rs`: desktop background worker and transfer events.
+- `fetch_ui.rs`: Link Downloads on the Downloads page and the Internet Archive file chooser.
+- `input.rs`: text fields with Unicode/IME and clipboard support, including selectable read-only values.
+- `shortcuts.rs`: rebindable player shortcuts.
+- `thumbnails.rs`: poster frames, media details, and timeline previews from background players.
+- `theme.rs`: interface styles, WCAG contrast adjustment, and appearance settings.
+- `updates.rs`: the check for a newer release behind the library's update notice.
+- `remote_client.rs`, `source.rs`, `store/remote.rs`: the desktop side of remote libraries: paired servers, listings, Save to destinations, other machines' transfers, and what the player loads.
+- `remote_library_ui.rs`: remote library sections, Save to and Seed from, and Downloads sections for other machines.
+- `remote_serve.rs`: the in-app server behind "Share my library on Tailscale", its pairing codes and "Keep this Mac awake while sharing", and its answers to other Flicks' download commands through `services.rs`.
+- `remote_discovery.rs`, `remote_keep.rs`, `remote_quality.rs`, `notify.rs`: finding Flicks, pairing by code, and Wake; Keep on this Mac; automatic quality; and system notifications. None of them uses GPUI.
+- `onboarding_ui.rs`: the four first-launch setup screens.
+
+The shared crates:
+
+- `crates/flick-torrent/src/lib.rs`: native transfer adapter, metadata, sharing, selected-file downloads, verification, and session persistence. `catalog.rs`: independent native discovery providers with progressive results. `bin/flick-transfer.rs`: the transfer diagnostic.
+- `crates/flick-fetch/src/lib.rs`: link downloads, separate from the torrent session: yt-dlp processes, HTTPS files, and Internet Archive file lists. `subtitles.rs`: OpenSubtitles search and download. `bin/flick-fetch.rs`: the link-download diagnostic.
+- `crates/flick-remote/src/`: the remote-library protocol and server. `transfers.rs` holds the command routes for downloads and shares on the server and the headless backend behind them.
+- `crates/flick-core/src/`: `library.rs` (video files, folders, show and episode names) and `presentation.rs` (physical display sizing without fixed resolution limits).
+- `apps/serve/src/main.rs`: the headless server, `flick-serve`.
 
 The [implementation plan](docs/PLAN.md) tracks what is built and what is planned.

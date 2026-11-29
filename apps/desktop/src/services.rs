@@ -1,13 +1,12 @@
 //! Background search and one shared native transfer session for the desktop.
-use flick::subtitles::SubtitleResult;
-use flick::{
+use flick_fetch as fetch;
+use flick_fetch::subtitles::SubtitleResult;
+use flick_fetch::{FetchSource, FetchUpdate, archive::ArchiveItem};
+use flick_torrent::{
+    ResolvedTorrent, SharedTorrent, TorrentInput, TransferConfig, TransferSession,
+    TransferSnapshot, TransferState,
     catalog::{self, SearchResults},
-    fetch::{self, FetchSource, FetchUpdate, archive::ArchiveItem},
-    torrent::{
-        ResolvedTorrent, SharedTorrent, TorrentInput, TransferConfig, TransferSession,
-        TransferSnapshot, TransferState, confirm_saved_owner_absent, confirm_saved_transfers_empty,
-        inspect_saved_transfer_ownership,
-    },
+    confirm_saved_owner_absent, confirm_saved_transfers_empty, inspect_saved_transfer_ownership,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -249,7 +248,7 @@ pub struct StreamSource {
 impl StreamSource {
     /// Opens a `flicktorrent://<infohash>/<file index>` URI. Blocks while
     /// the torrent initializes; call it from a player thread.
-    pub fn open(&self, uri: &str) -> anyhow::Result<flick::torrent::BlockingStream> {
+    pub fn open(&self, uri: &str) -> anyhow::Result<flick_torrent::BlockingStream> {
         use anyhow::Context as _;
         let (infohash, index) = parse_stream_uri(uri).context("Not a Flick torrent stream")?;
         let runtime = self.runtime.get().context("Downloads are not running")?;
@@ -286,7 +285,7 @@ fn parse_stream_uri(uri: &str) -> Option<(String, usize)> {
 }
 
 /// A torrent stream as the player's stream interface.
-pub struct TorrentMediaStream(pub flick::torrent::BlockingStream);
+pub struct TorrentMediaStream(pub flick_torrent::BlockingStream);
 
 impl crate::playback::MediaStream for TorrentMediaStream {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
@@ -1031,7 +1030,7 @@ async fn transfer_command(
                             infohash: id.clone(),
                             selected: files
                                 .into_iter()
-                                .filter(|(path, _)| flick::library::is_video(path))
+                                .filter(|(path, _)| flick_core::library::is_video(path))
                                 .collect(),
                         };
                         // Do not wait for a potentially long verification in
@@ -1162,7 +1161,7 @@ impl ProgressPublisher {
             for file in &snapshot.files {
                 if !file.selected
                     || file.verified_bytes != file.length
-                    || !flick::library::is_video(&file.path)
+                    || !flick_core::library::is_video(&file.path)
                 {
                     continue;
                 }
@@ -1212,13 +1211,13 @@ fn subtitles(command: Command, events: &mpsc::Sender<Event>) -> Option<Command> 
         } => {
             tokio::spawn(async move {
                 let result = async {
-                    let client = flick::subtitles::Client::new(&key)?;
+                    let client = flick_fetch::subtitles::Client::new(&key)?;
                     // The hash reads 128 KiB; an unreadable file just
                     // searches by title.
                     let hash = match (hash, video) {
                         (Some(hash), _) => Some(hash),
                         (None, Some(video)) => tokio::task::spawn_blocking(move || {
-                            flick::subtitles::movie_hash(&video).ok()
+                            flick_fetch::subtitles::movie_hash(&video).ok()
                         })
                         .await
                         .ok()
@@ -1241,7 +1240,7 @@ fn subtitles(command: Command, events: &mpsc::Sender<Event>) -> Option<Command> 
         } => {
             tokio::spawn(async move {
                 let saved = async {
-                    let client = flick::subtitles::Client::new(&key)?;
+                    let client = flick_fetch::subtitles::Client::new(&key)?;
                     let subtitle = client.download(&result).await?;
                     // Videos on read-only media get the subtitle in the
                     // fallback folder, without downloading it again.
@@ -1485,7 +1484,7 @@ async fn fetch_job(
     };
     let result = fetch::fetch(source, &folder, &cancel, |update| {
         if let FetchUpdate::Saved(path) = &update
-            && flick::library::is_video(path)
+            && flick_core::library::is_video(path)
         {
             let _ = events.send(Event::Completed(path.clone()));
         }
@@ -1498,7 +1497,7 @@ async fn fetch_job(
         // A paired Flick sees a short message without paths or yt-dlp's
         // output; the full error goes to the log.
         Err(error) if record.is_some() => {
-            FetchUpdate::Failed(flick::remote::transfers::public_fetch_error(&error))
+            FetchUpdate::Failed(flick_remote::transfers::public_fetch_error(&error))
         }
         Err(error) => FetchUpdate::Failed(format!("{error:#}")),
     };
@@ -1518,14 +1517,14 @@ pub fn query_host() -> Option<QueryHandle> {
 
 // The limits match the headless backend's, so both servers answer alike.
 /// Resolutions for paired Flicks running at once; more answer Busy.
-const MAX_REMOTE_RESOLVES: usize = flick::remote::transfers::MAX_RESOLVES;
+const MAX_REMOTE_RESOLVES: usize = flick_remote::transfers::MAX_RESOLVES;
 /// Link downloads for paired Flicks running at once; more answer Busy.
-const MAX_REMOTE_FETCHES: usize = flick::remote::transfers::MAX_FETCHES;
+const MAX_REMOTE_FETCHES: usize = flick_remote::transfers::MAX_FETCHES;
 /// Finished link downloads kept for listing.
-const KEPT_REMOTE_FETCHES: usize = flick::remote::transfers::FETCH_HISTORY;
+const KEPT_REMOTE_FETCHES: usize = flick_remote::transfers::FETCH_HISTORY;
 /// How long a resolution is remembered, for Resolve and for Start.
-const RESOLVED_TTL: Duration = flick::remote::transfers::RESOLVED_TTL;
-const RESOLVED_KEPT: usize = flick::remote::transfers::RESOLVED_CACHE;
+const RESOLVED_TTL: Duration = flick_remote::transfers::RESOLVED_TTL;
+const RESOLVED_KEPT: usize = flick_remote::transfers::RESOLVED_CACHE;
 /// Paired Flicks' commands waiting in the ordered queue. Kept apart from the
 /// owner's own limit, so a paired Flick can never fill the owner's queue.
 const MAX_PENDING_REMOTE: usize = 8;
@@ -1584,7 +1583,7 @@ pub enum QueryReply {
     Transfers(Vec<TransferListing>),
     Done,
     Shared(SharedTorrent),
-    Stream(flick::torrent::VerifiedStream),
+    Stream(flick_torrent::VerifiedStream),
     FetchStarted(u64),
     Fetches(Vec<FetchListing>),
 }
@@ -1774,7 +1773,7 @@ fn unknown_transfer() -> QueryError {
 /// The answer to a deletion confirmation: Ok when `confirm` lists exactly
 /// the files that would be deleted, in any order.
 pub fn check_confirmation(required: &[String], confirm: &[String]) -> Result<(), QueryError> {
-    if flick::remote::transfers::same_paths(required, confirm) {
+    if flick_remote::transfers::same_paths(required, confirm) {
         return Ok(());
     }
     let mut files = required.to_vec();
@@ -1787,7 +1786,7 @@ pub fn check_confirmation(required: &[String], confirm: &[String]) -> Result<(),
 }
 
 /// The files that Remove and Delete would delete, by the rule both servers
-/// share (`flick::remote::transfers::will_delete`): every selected file and
+/// share (`flick_remote::transfers::will_delete`): every selected file and
 /// any unselected file that has data on disk, since the engine deletes
 /// every file the torrent lists; nothing of a share. Paths inside the
 /// torrent, the same ones the listing's `will_delete` marks.
@@ -1796,7 +1795,7 @@ pub fn deletion_list(listing: &TransferListing) -> Vec<String> {
         .snapshot
         .files
         .iter()
-        .filter(|file| flick::remote::transfers::will_delete(file, listing.share))
+        .filter(|file| flick_remote::transfers::will_delete(file, listing.share))
         .filter_map(|file| listing.paths.get(file.index).cloned())
         .collect()
 }
@@ -2113,7 +2112,7 @@ async fn run_mutation(
                         infohash: id.clone(),
                         selected: files
                             .into_iter()
-                            .filter(|(path, _)| flick::library::is_video(path))
+                            .filter(|(path, _)| flick_core::library::is_video(path))
                             .collect(),
                     };
                     let _ = events.send(Event::DownloadAccepted {
@@ -2224,7 +2223,7 @@ struct Removal<'a> {
     started_here: bool,
 }
 
-/// The rules are the route's (`flick::remote::transfers`, `remove_transfer`):
+/// The rules are the route's (`flick_remote::transfers`, `remove_transfer`):
 /// a share's files are never deleted; other files only when a paired Flick
 /// started the transfer here or it lives in the download folder; then the
 /// confirmation must match. Keep Files is never refused by them.
@@ -2247,20 +2246,19 @@ async fn remove_remote(
     if delete_files {
         if listing.share {
             return Err(QueryError::Forbidden(
-                flick::remote::transfers::TransferError::share_files_kept().message,
+                flick_remote::transfers::TransferError::share_files_kept().message,
             ));
         }
-        if !started_here && !flick::remote::transfers::lives_under(&listing.snapshot.files, folder)
-        {
+        if !started_here && !flick_remote::transfers::lives_under(&listing.snapshot.files, folder) {
             return Err(QueryError::Forbidden(
-                flick::remote::transfers::TransferError::owner_files_kept().message,
+                flick_remote::transfers::TransferError::owner_files_kept().message,
             ));
         }
     }
     match listing.snapshot.state {
         TransferState::Checking => {
             return Err(QueryError::conflict(
-                flick::remote::transfers::STILL_CHECKING,
+                flick_remote::transfers::STILL_CHECKING,
             ));
         }
         TransferState::Error if !delete_files => {
@@ -3455,7 +3453,7 @@ mod tests {
                                     original_folder.canonicalize()?.join(&infohash);
                                 assert!(selected.iter().all(|(path, _)| {
                                     path.starts_with(&original_destination)
-                                        && flick::library::is_video(path)
+                                        && flick_core::library::is_video(path)
                                 }));
                                 accepted = Some(selected.into_iter().collect::<HashSet<_>>());
                             }

@@ -6,7 +6,7 @@
 //! it returns true, and drops the images from
 //! [`RemoteState::take_dropped_images`] with `window.drop_image`.
 //!
-//! - Pairing strings (`flick::remote::protocol::Pairing`) become
+//! - Pairing strings (`flick_remote::protocol::Pairing`) become
 //!   `crate::store::remote::RemoteServer` entries with a fresh random id.
 //! - `GET /v1/library` runs off the UI thread; the last good listing is kept
 //!   in memory and in `<data dir>/remote/<server id>.json`, so the section
@@ -37,7 +37,7 @@ use crate::store::{
     Settings,
     remote::{QueuedCommand, RemoteServer, WakeTarget},
 };
-use flick::remote::protocol::{
+use flick_remote::protocol::{
     self, BrowseListing, Capability, ErrorBody, FetchPhase, FetchRow, Hardware, Library, Pairing,
     Progress, Quality, ShareResult, TorrentInfo, TransferPhase, TransferRow,
 };
@@ -2119,7 +2119,7 @@ impl Destination {
             .into();
         }
         self.free_bytes
-            .map(|free| format!("{} free", flick::library::format_bytes(free)))
+            .map(|free| format!("{} free", flick_core::library::format_bytes(free)))
             .unwrap_or_default()
     }
 }
@@ -2463,8 +2463,8 @@ fn server_message(body: &[u8]) -> Option<String> {
 
 /// What a server is sent for a torrent: a magnet link or URL as it is, a
 /// `.torrent` file as `base64:` and its bytes.
-pub fn wire_input(input: &flick::torrent::TorrentInput) -> Result<String, String> {
-    use flick::torrent::TorrentInput;
+pub fn wire_input(input: &flick_torrent::TorrentInput) -> Result<String, String> {
+    use flick_torrent::TorrentInput;
     match input {
         TorrentInput::Magnet(text) | TorrentInput::Url(text) => Ok(text.trim().to_owned()),
         TorrentInput::Bytes(bytes) => Ok(format!("base64:{}", base64(bytes))),
@@ -3523,7 +3523,7 @@ pub fn wake_target(hardware: Option<&Hardware>) -> Option<WakeTarget> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flick::remote::protocol::Video;
+    use flick_remote::protocol::Video;
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
@@ -4079,7 +4079,7 @@ mod tests {
 
     // Downloads on another machine.
 
-    use flick::remote::protocol::{BrowseEntry, Storage, TorrentFileInfo, TransferFileRow};
+    use flick_remote::protocol::{BrowseEntry, Storage, TorrentFileInfo, TransferFileRow};
     use std::{
         io::Read,
         sync::{
@@ -4142,7 +4142,7 @@ mod tests {
         assert_eq!(mini.free_bytes, Some(5_000_000_000));
         assert_eq!(
             mini.detail(Sheet::Torrent),
-            format!("{} free", flick::library::format_bytes(5_000_000_000))
+            format!("{} free", flick_core::library::format_bytes(5_000_000_000))
         );
         let read_only = &destinations[2];
         assert!(!read_only.selectable(Sheet::Torrent) && read_only.online);
@@ -4345,7 +4345,7 @@ mod tests {
 
     #[test]
     fn wire_inputs_and_answers_parse() {
-        use flick::torrent::TorrentInput;
+        use flick_torrent::TorrentInput;
         assert_eq!(base64(b""), "");
         assert_eq!(base64(b"f"), "Zg==");
         assert_eq!(base64(b"fo"), "Zm8=");

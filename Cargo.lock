@@ -2146,26 +2146,25 @@ name = "flick"
 version = "0.1.1"
 dependencies = [
  "anyhow",
- "axum",
  "block2",
- "clap",
  "directories",
+ "flick-core",
+ "flick-fetch",
+ "flick-remote",
+ "flick-torrent",
  "fs2",
- "futures-util",
  "getrandom 0.3.4",
  "gpui",
  "image",
  "libc",
  "libloading",
  "librqbit",
- "librqbit-bencode",
  "notify",
  "objc2",
  "raw-window-handle",
  "reqwest",
  "serde",
  "serde_json",
- "sha1",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -2176,6 +2175,106 @@ dependencies = [
  "windows 0.61.3",
  "windows-core 0.61.2",
  "zbus",
+]
+
+[[package]]
+name = "flick-core"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
+name = "flick-fetch"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "directories",
+ "flick-core",
+ "fs2",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "flick-remote"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "axum",
+ "directories",
+ "flick-core",
+ "flick-fetch",
+ "flick-torrent",
+ "fs2",
+ "futures-util",
+ "getrandom 0.3.4",
+ "libc",
+ "librqbit",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "flick-serve"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "directories",
+ "flick-fetch",
+ "flick-remote",
+ "flick-torrent",
+ "fs2",
+ "libc",
+ "librqbit",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "flick-torrent"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "fs2",
+ "libc",
+ "librqbit",
+ "librqbit-bencode",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

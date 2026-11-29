@@ -6,11 +6,11 @@ use super::{
     library_ui::{RING_INSET, Wait, checkbox, redraw_when_due},
     *,
 };
-use flick::{
-    fetch::{FetchProgress, FetchSource, FetchStage, FetchUpdate, WebLink, archive::ArchiveItem},
-    library::format_bytes,
-    remote::protocol::{FetchPhase, FetchRow},
+use flick_core::library::format_bytes;
+use flick_fetch::{
+    FetchProgress, FetchSource, FetchStage, FetchUpdate, WebLink, archive::ArchiveItem,
 };
+use flick_remote::protocol::{FetchPhase, FetchRow};
 use gpui::{
     AnyElement, Bounds, Corners, ElementId, FontWeight, Pixels, Rgba, canvas, fill, point, size,
 };
@@ -96,7 +96,7 @@ impl Flick {
     /// Starts downloading an http(s) link typed into search, then clears the
     /// field. Returns false for any other text.
     pub(super) fn search_link(&mut self, query: &str, cx: &mut Context<Self>) -> bool {
-        let Some(link) = flick::fetch::web_link(query) else {
+        let Some(link) = flick_fetch::web_link(query) else {
             return false;
         };
         match link {
@@ -123,10 +123,10 @@ impl Flick {
             .unwrap_or_default();
         let text = text.trim();
         if text.starts_with("magnet:") {
-            self.resolve(flick::torrent::TorrentInput::Magnet(text.to_owned()), cx);
+            self.resolve(flick_torrent::TorrentInput::Magnet(text.to_owned()), cx);
             return;
         }
-        match flick::fetch::web_link(text) {
+        match flick_fetch::web_link(text) {
             Some(Ok(link)) => self.download_link(link, cx),
             Some(Err(error)) => self.error = Some(format!("{error:#}")),
             None => self.error = Some(
@@ -141,7 +141,7 @@ impl Flick {
     /// Other results go through the torrent session.
     pub(super) fn download_result(
         &mut self,
-        result: &flick::catalog::SearchResult,
+        result: &flick_torrent::catalog::SearchResult,
         cx: &mut Context<Self>,
     ) {
         match &result.archive_id {
@@ -404,7 +404,7 @@ impl Flick {
         let playable = job
             .saved
             .iter()
-            .find(|path| flick::library::is_video(path))
+            .find(|path| flick_core::library::is_video(path))
             .cloned();
         let running = matches!(job.state, JobState::Running);
         let failed = matches!(job.state, JobState::Failed(_));

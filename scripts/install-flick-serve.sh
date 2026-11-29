@@ -136,7 +136,7 @@ if [[ -z "$binary" ]]; then
   fi
 fi
 if [[ ! -x "$binary" ]]; then
-  printf 'flick-serve not found at %s.\nBuild it first: cargo build --locked --release --no-default-features --bin flick-serve\n' "$binary" >&2
+  printf 'flick-serve not found at %s.\nBuild it first: cargo build --locked --release --package flick-serve\n' "$binary" >&2
   exit 1
 fi
 binary="$(cd "$(dirname "$binary")" && pwd)/$(basename "$binary")"

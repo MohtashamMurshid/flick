@@ -16,7 +16,7 @@ use super::{
     *,
 };
 use crate::remote_client::{ServerView, Status};
-use flick::remote::protocol::Capability;
+use flick_remote::protocol::Capability;
 use gpui::FontWeight;
 
 /// The four screens, in order.
@@ -1007,7 +1007,10 @@ fn destination_detail(destination: &Destination) -> String {
         None => format!("Saved on {}", destination.name),
     };
     if let Some(free) = destination.free_bytes {
-        detail.push_str(&format!(" · {} free", flick::library::format_bytes(free)));
+        detail.push_str(&format!(
+            " · {} free",
+            flick_core::library::format_bytes(free)
+        ));
     }
     detail
 }
@@ -1094,7 +1097,7 @@ pub fn summary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flick::remote::protocol::{Library, Storage, Video};
+    use flick_remote::protocol::{Library, Storage, Video};
     use std::sync::Arc;
 
     fn server(id: &str, status: Status, listing: Option<Library>) -> ServerView {

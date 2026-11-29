@@ -2,7 +2,7 @@
 
 ## Torlink
 
-The native search adapters in `apps/desktop/src/catalog.rs` are derived from baairon/torlink source adapters. The shared public tracker list in `apps/desktop/src/torrent.rs` comes from
+The native search adapters in `crates/flick-torrent/src/catalog.rs` are derived from baairon/torlink source adapters. The shared public tracker list in `crates/flick-torrent/src/lib.rs` comes from
 [`src/sources/magnet.ts`](https://github.com/baairon/torlink/blob/df059311d0898b7245dd842153c1ff7c892275ee/src/sources/magnet.ts)
 at revision `df059311d0898b7245dd842153c1ff7c892275ee`.
 
