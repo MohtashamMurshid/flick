@@ -1,3 +1,4 @@
+use crate::i18n::{tr, trf};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -126,7 +127,7 @@ impl MusicView {
             words.iter().all(|word| text.contains(word))
         };
         let album_matches = |album: &Album| {
-            let artist = album.artist.as_deref().unwrap_or("Unknown Artist");
+            let artist = album.artist.as_deref().unwrap_or(tr("Unknown Artist"));
             matches(&[&album.title, artist])
                 || album.tracks.iter().any(|track| {
                     matches(&[
@@ -178,7 +179,7 @@ impl MusicView {
                     .iter()
                     .enumerate()
                     .flat_map(|(i, album)| {
-                        let artist = album.artist.as_deref().unwrap_or("Unknown Artist");
+                        let artist = album.artist.as_deref().unwrap_or(tr("Unknown Artist"));
                         let empty = words.is_empty();
                         album
                             .tracks
@@ -253,9 +254,9 @@ impl Flick {
         let t = cx.theme();
         let mut tabs = h_flex().gap_2().pb_2();
         for (id, title, tab) in [
-            ("music-albums", "Albums", Tab::Albums),
-            ("music-artists", "Artists", Tab::Artists),
-            ("music-songs", "Songs", Tab::Songs),
+            ("music-albums", tr("Albums"), Tab::Albums),
+            ("music-artists", tr("Artists"), Tab::Artists),
+            ("music-songs", tr("Songs"), Tab::Songs),
         ] {
             tabs = tabs.child(self.button(
                 id,
@@ -277,8 +278,8 @@ impl Flick {
                 super::library_ui::empty_state(
                     t,
                     "audio-lines",
-                    "No music in your library",
-                    "Add songs or a folder of music.",
+                    tr("No music in your library"),
+                    tr("Add songs or a folder of music."),
                 )
                 .child(
                     h_flex()
@@ -287,7 +288,7 @@ impl Flick {
                         .child(self.button(
                             "music-empty-add",
                             Some("plus"),
-                            "Add Files…",
+                            tr("Add Files…"),
                             true,
                             cx,
                             |this, w, cx| this.handle(Control::AddVideos, w, cx),
@@ -295,7 +296,7 @@ impl Flick {
                         .child(self.button(
                             "music-empty-folder",
                             Some("folder-plus"),
-                            "Add Folder…",
+                            tr("Add Folder…"),
                             false,
                             cx,
                             |this, w, cx| this.handle(Control::AddFolder, w, cx),
@@ -312,7 +313,7 @@ impl Flick {
                     .child(self.button(
                         "music-back-artists",
                         Some("arrow-left"),
-                        "All Artists",
+                        tr("All Artists"),
                         false,
                         cx,
                         |this, _, cx| {
@@ -333,11 +334,14 @@ impl Flick {
         let rows = self.music.filtered(self.query.trim());
         if rows.is_empty() {
             let (title, detail) = if self.query.trim().is_empty() {
-                ("No tagged artists", "Edit a song’s tags to add its artist.")
+                (
+                    tr("No tagged artists"),
+                    tr("Edit a song’s tags to add its artist."),
+                )
             } else {
                 (
-                    "No music matches your search",
-                    "Try another title, artist, or album.",
+                    tr("No music matches your search"),
+                    tr("Try another title, artist, or album."),
                 )
             };
             return page.child(super::library_ui::empty_state(
@@ -448,7 +452,7 @@ impl Flick {
                     album
                         .artist
                         .as_deref()
-                        .unwrap_or("Unknown Artist")
+                        .unwrap_or(tr("Unknown Artist"))
                         .to_owned(),
                 ),
             );
@@ -488,10 +492,10 @@ impl Flick {
             .border_b_1()
             .border_color(t.border);
         for (index, (sort, title)) in [
-            (SongSort::Title, "Title"),
-            (SongSort::Artist, "Artist"),
-            (SongSort::Album, "Album"),
-            (SongSort::Duration, "Duration"),
+            (SongSort::Title, tr("Title")),
+            (SongSort::Artist, tr("Artist")),
+            (SongSort::Album, tr("Album")),
+            (SongSort::Duration, tr("Duration")),
         ]
         .into_iter()
         .enumerate()
@@ -534,7 +538,7 @@ impl Flick {
             .artist
             .as_deref()
             .or(album.artist.as_deref())
-            .unwrap_or("Unknown Artist");
+            .unwrap_or(tr("Unknown Artist"));
         let duration = if song.tags.duration.is_zero() {
             "—".into()
         } else {
@@ -584,7 +588,7 @@ impl Flick {
                 self.icon_button(
                     ("music-song-more", gpui::hash(&path)),
                     "more-horizontal",
-                    "More song actions",
+                    tr("More song actions"),
                     cx,
                     {
                         let path = path.clone();
@@ -617,16 +621,18 @@ fn song_column(cell: Div, column: SongSort, cx: &Context<Flick>) -> Div {
     }
 }
 
-const TAG_LABELS: [&str; 8] = [
-    "Title",
-    "Artist",
-    "Album",
-    "Album Artist",
-    "Year",
-    "Genre",
-    "Track",
-    "Comment",
-];
+fn tag_labels() -> [&'static str; 8] {
+    [
+        tr("Title"),
+        tr("Artist"),
+        tr("Album"),
+        tr("Album Artist"),
+        tr("Year"),
+        tr("Genre"),
+        tr("Track"),
+        tr("Comment"),
+    ]
+}
 const TAG_CANCEL: &str = "tags-cancel";
 const TAG_SAVE: &str = "tags-save";
 
@@ -669,7 +675,7 @@ impl Flick {
             || self.store.data.unverified_torrent_file(&path).is_some()
         {
             Some(
-                "Wait for this file to finish downloading and checking before opening its tags."
+                tr("Wait for this file to finish downloading and checking before opening its tags.")
                     .into(),
             )
         } else {
@@ -718,7 +724,9 @@ impl Flick {
                             status: TagSave::Idle,
                         }
                     }
-                    Err(error) => TagState::Unavailable(tag_error("read", &error)),
+                    Err(error) => {
+                        TagState::Unavailable(tag_error(tr("Could not read tags."), &error))
+                    }
                 };
                 cx.notify();
             });
@@ -770,7 +778,7 @@ impl Flick {
                 .iter()
                 .any(|transfer| transfer.files.iter().any(|file| file.path == path))
         {
-            *status = TagSave::Failed("This file belongs to a torrent. Copy it to another folder before editing its tags.".into());
+            *status = TagSave::Failed(tr("This file belongs to a torrent. Copy it to another folder before editing its tags.").into());
             cx.notify();
             return;
         }
@@ -781,9 +789,10 @@ impl Flick {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    flick_tags::write(&path, &edits).map_err(|error| tag_error("save", &error))?;
-                    let tags =
-                        flick_tags::read(&path).map_err(|error| tag_error("refresh", &error))?;
+                    flick_tags::write(&path, &edits)
+                        .map_err(|error| tag_error(tr("Could not save tags."), &error))?;
+                    let tags = flick_tags::read(&path)
+                        .map_err(|error| tag_error(tr("Could not refresh tags."), &error))?;
                     if flick_tags::is_audio(&path) {
                         Ok(Refreshed::Song(Song::from_tags(
                             path,
@@ -823,7 +832,7 @@ impl Flick {
                 this.library_changed(cx);
                 this.persist();
                 this.close_tags(window, cx);
-                this.show_status("Tags saved");
+                this.show_status(tr("Tags saved"));
             });
         })
         .detach();
@@ -896,7 +905,7 @@ impl Flick {
             TagState::Loading => body.push(
                 div()
                     .text_color(t.muted)
-                    .child("Reading tags…")
+                    .child(tr("Reading tags…"))
                     .into_any_element(),
             ),
             TagState::Unavailable(error) => body.push(
@@ -921,7 +930,7 @@ impl Flick {
                                 .child(
                                     div()
                                         .text_size(t.font(12.))
-                                        .child(TAG_LABELS[index * 2 + offset]),
+                                        .child(tag_labels()[index * 2 + offset]),
                                 )
                                 .child(
                                     div()
@@ -956,15 +965,15 @@ impl Flick {
         }
         let mut actions = h_flex().gap_2().justify_end();
         if saving {
-            actions = actions.child(div().text_color(t.muted).child("Saving tags…"));
+            actions = actions.child(div().text_color(t.muted).child(tr("Saving tags…")));
         } else {
             actions = actions.child(self.button(
                 TAG_CANCEL,
                 None,
                 if matches!(editor.state, TagState::Ready { .. }) {
-                    "Cancel"
+                    tr("Cancel")
                 } else {
-                    "Close"
+                    tr("Close")
                 },
                 false,
                 cx,
@@ -974,7 +983,7 @@ impl Flick {
                 actions = actions.child(self.button(
                     TAG_SAVE,
                     None,
-                    "Save",
+                    tr("Save"),
                     true,
                     cx,
                     |this, window, cx| this.save_tags(window, cx),
@@ -984,7 +993,7 @@ impl Flick {
         Some(dialog(
             t,
             "tag-editor",
-            "Edit Tags",
+            tr("Edit Tags"),
             body,
             actions,
             DialogMotion::Open(1.),
@@ -997,20 +1006,22 @@ enum Refreshed {
     Video(PathBuf, Option<String>),
 }
 
-fn tag_error(action: &str, error: &anyhow::Error) -> String {
-    if error.chain().any(|cause| {
+fn tag_error(heading: &str, error: &anyhow::Error) -> String {
+    let permissions = error.chain().any(|cause| {
         cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
             matches!(
                 error.kind(),
                 std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
             )
         })
-    }) {
-        return format!(
-            "Could not {action} tags. Check that you have permission to access this file and that it is writable."
-        );
+    });
+    if permissions {
+        let detail =
+            tr("Check that you have permission to access this file and that it is writable.");
+        trf("{0} {1}", &[&heading, &detail])
+    } else {
+        trf("{0} {1}", &[&heading, &error.root_cause()])
     }
-    format!("Could not {action} tags. {}", error.root_cause())
 }
 
 fn tag_values(tags: Tags) -> [String; 8] {
@@ -1044,9 +1055,9 @@ fn tag_edits(values: &[String; 8], fields: [&str; 8]) -> Result<TagEdits, String
                             .ok()
                             .filter(|value| (1..=max).contains(value))
                             .ok_or_else(|| {
-                                format!(
-                                    "{} must be a whole number from 1 to {max}.",
-                                    TAG_LABELS[index]
+                                trf(
+                                    "{0} must be a whole number from 1 to {1}.",
+                                    &[&tag_labels()[index], &max],
                                 )
                             })
                     })

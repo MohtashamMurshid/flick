@@ -4,6 +4,7 @@ use super::{
     chrome_ui::{notice, spinner},
     *,
 };
+use crate::i18n::{tr, trf};
 use crate::{
     network::{self, Server, Worker},
     store::{PodcastSubscription, RadioStation},
@@ -109,12 +110,14 @@ enum Section {
     Podcasts,
 }
 
-const SECTIONS: [(Section, &str); 4] = [
-    (Section::Media, "Media Servers"),
-    (Section::Shares, "Shared Folders"),
-    (Section::Radio, "Internet Radio"),
-    (Section::Podcasts, "Podcasts"),
-];
+fn sections() -> [(Section, &'static str); 4] {
+    [
+        (Section::Media, tr("Media Servers")),
+        (Section::Shares, tr("Shared Folders")),
+        (Section::Radio, tr("Internet Radio")),
+        (Section::Podcasts, tr("Podcasts")),
+    ]
+}
 
 struct Folder {
     id: String,
@@ -191,8 +194,8 @@ pub(super) struct NetworkUi {
 
 impl NetworkUi {
     pub(super) fn new(cx: &mut Context<Flick>) -> Self {
-        let radio_input = cx.new(|cx| TextInput::with_placeholder(cx, "Search stations"));
-        let podcast_input = cx.new(|cx| TextInput::with_placeholder(cx, "Search podcasts"));
+        let radio_input = cx.new(|cx| TextInput::with_placeholder(cx, tr("Search stations")));
+        let podcast_input = cx.new(|cx| TextInput::with_placeholder(cx, tr("Search podcasts")));
         cx.subscribe(&radio_input, |this, _, event, cx| {
             if matches!(event, InputEvent::Submit) {
                 this.submit_network_search(Section::Radio, cx);
@@ -370,7 +373,7 @@ impl Flick {
 
     fn focus_network_anchor(&self, window: &mut Window, cx: &App) {
         if self.chosen_by == player_ui::Origin::Keyboard {
-            let index = SECTIONS
+            let index = sections()
                 .iter()
                 .position(|(section, _)| *section == self.network_ui.section)
                 .unwrap_or_default();
@@ -502,8 +505,8 @@ impl Flick {
         let tabs = h_flex()
             .flex_wrap()
             .gap_2()
-            .child(self.network_tabs("network-section", &SECTIONS[..2], cx))
-            .child(self.network_tabs("network-section-online", &SECTIONS[2..], cx));
+            .child(self.network_tabs("network-section", &sections()[..2], cx))
+            .child(self.network_tabs("network-section-online", &sections()[2..], cx));
         v_flex()
             .flex_1()
             .min_h(px(0.))
@@ -538,7 +541,7 @@ impl Flick {
         let ui = &self.network_ui;
         let mut pane = network_pane();
         if let Some(browser) = &ui.browser {
-            let root = display_name(&browser.server.name, "Media server");
+            let root = display_name(&browser.server.name, tr("Media server"));
             let (title, ancestors) = match browser.path.split_last() {
                 Some((current, parents)) => {
                     let ancestors = std::iter::once(root)
@@ -556,9 +559,9 @@ impl Flick {
                     &browser.entries,
                     (
                         "media-folder",
-                        "Opening folder…",
-                        "This folder has no videos, music, or subfolders.",
-                        "Could not open this folder.",
+                        tr("Opening folder…"),
+                        tr("This folder has no videos, music, or subfolders."),
+                        tr("Could not open this folder."),
                     ),
                     |this, cx| this.browse_media(cx),
                     |this, _| this.network_ui.browser.as_mut().unwrap().entries = Load::Canceled,
@@ -573,9 +576,9 @@ impl Flick {
                 &ui.servers,
                 (
                 "media-discovery",
-                "Searching for media servers…",
-                "No media servers answered. Check that a UPnP or DLNA server is running on this network.",
-                "Could not search for media servers. Check your local network connection.",
+                tr("Searching for media servers…"),
+                tr("No media servers answered. Check that a UPnP or DLNA server is running on this network."),
+                tr("Could not search for media servers. Check your local network connection."),
                 ),
                 |this, cx| this.search_network_lan(Section::Media, cx),
                 |this, _| this.network_ui.servers = Load::Canceled,
@@ -594,9 +597,9 @@ impl Flick {
                 load,
                 (
                 "share-discovery",
-                "Searching for shared folders…",
-                "No shared folders were advertised. Turn on file sharing on a device on this network.",
-                "Could not search for shared folders. Check your local network connection.",
+                tr("Searching for shared folders…"),
+                tr("No shared folders were advertised. Turn on file sharing on a device on this network."),
+                tr("Could not search for shared folders. Check your local network connection."),
                 ),
                 |this, cx| this.search_network_lan(Section::Shares, cx),
                 |this, _| this.network_ui.shares = Load::Canceled,
@@ -604,7 +607,7 @@ impl Flick {
             ))
             .children(load.get().filter(|rows| !rows.is_empty()).map(|rows| {
                 network_pane()
-                    .child(network_text(cx.theme(), "Once the share is mounted, add it to your library like any other folder."))
+                    .child(network_text(cx.theme(), tr("Once the share is mounted, add it to your library like any other folder.")))
                     .child(self.network_list("network-shares", rows.clone(), Self::share_row, cx))
             }))
     }
@@ -613,11 +616,11 @@ impl Flick {
         let ui = &self.network_ui;
         let top = ui.station_query.is_empty();
         let empty = if top {
-            "No stations were returned.".to_owned()
+            tr("No stations were returned.").to_owned()
         } else {
-            format!(
-                "No stations match “{}”. Clear the search to see top stations.",
-                shorten(&ui.station_query, 48)
+            trf(
+                "No stations match “{0}”. Clear the search to see top stations.",
+                &[&shorten(&ui.station_query, 48)],
             )
         };
         network_pane()
@@ -627,12 +630,12 @@ impl Flick {
                 (
                     "radio-directory",
                     if top {
-                        "Loading top stations…"
+                        tr("Loading top stations…")
                     } else {
-                        "Searching for stations…"
+                        tr("Searching for stations…")
                     },
                     &empty,
-                    "Could not reach Radio Browser. Check your internet connection.",
+                    tr("Could not reach Radio Browser. Check your internet connection."),
                 ),
                 |this, cx| this.search_radio(cx),
                 |this, _| this.network_ui.stations = Load::Canceled,
@@ -644,9 +647,9 @@ impl Flick {
                     d.child(network_text(
                         cx.theme(),
                         if ui.favorite_ids.is_empty() {
-                            "Top stations"
+                            tr("Top stations")
                         } else {
-                            "Favorites, then top stations"
+                            tr("Favorites, then top stations")
                         },
                     ))
                 },
@@ -658,7 +661,7 @@ impl Flick {
         let ui = &self.network_ui;
         let mut pane = network_pane();
         if let Some(episodes) = &ui.episodes {
-            let title = display_name(&episodes.podcast.name, "Podcast");
+            let title = display_name(&episodes.podcast.name, tr("Podcast"));
             let podcast = episodes.podcast.clone();
             pane = pane.child(self.network_back_line(title, None, cx));
             return pane
@@ -666,9 +669,9 @@ impl Flick {
                     &episodes.entries,
                     (
                         "podcast-episodes",
-                        "Loading episodes…",
-                        "This feed has no episodes.",
-                        "Could not load the podcast feed. Check your internet connection.",
+                        tr("Loading episodes…"),
+                        tr("This feed has no episodes."),
+                        tr("Could not load the podcast feed. Check your internet connection."),
                     ),
                     move |this, cx| this.open_podcast(podcast.clone(), cx),
                     |this, _| this.network_ui.episodes.as_mut().unwrap().entries = Load::Canceled,
@@ -683,10 +686,10 @@ impl Flick {
             return if ui.subscriptions.is_empty() {
                 pane.child(network_text(
                     cx.theme(),
-                    "Search for a podcast to subscribe.",
+                    tr("Search for a podcast to subscribe."),
                 ))
             } else {
-                pane.child(network_text(cx.theme(), "Subscriptions"))
+                pane.child(network_text(cx.theme(), tr("Subscriptions")))
                     .child(self.network_list(
                         "subscription-list",
                         ui.subscriptions.clone(),
@@ -699,12 +702,12 @@ impl Flick {
             &ui.podcasts,
             (
                 "podcast-search",
-                "Searching for podcasts…",
-                &format!(
-                    "No podcasts match “{}”. Clear the search to see subscriptions.",
-                    shorten(&ui.podcast_query, 48)
+                tr("Searching for podcasts…"),
+                &trf(
+                    "No podcasts match “{0}”. Clear the search to see subscriptions.",
+                    &[&shorten(&ui.podcast_query, 48)],
                 ),
-                "Could not reach the podcast directory. Check your internet connection.",
+                tr("Could not reach the podcast directory. Check your internet connection."),
             ),
             |this, cx| this.search_podcasts(cx),
             |this, _| this.network_ui.podcasts = Load::Canceled,
@@ -724,9 +727,9 @@ impl Flick {
             "share-discovery"
         };
         let label = if matches!(load, Load::Idle) {
-            "Search"
+            tr("Search")
         } else {
-            "Search Again"
+            tr("Search Again")
         };
         h_flex()
             .flex_none()
@@ -751,7 +754,7 @@ impl Flick {
             .child(self.button(
                 "network-back",
                 Some("arrow-left"),
-                "Back",
+                tr("Back"),
                 false,
                 cx,
                 |this, window, cx| this.network_back(window, cx),
@@ -789,13 +792,18 @@ impl Flick {
             .gap_2()
             .child(self.text_field(input, cx).flex_1())
             .child(
-                self.button(submit, None, "Search", false, cx, move |this, _, cx| {
+                self.button(submit, None, tr("Search"), false, cx, move |this, _, cx| {
                     this.submit_network_search(section, cx);
                 }),
             )
             .when(!root, |d| {
-                d.child(
-                    self.button(clear, None, "Clear", false, cx, move |this, window, cx| {
+                d.child(self.button(
+                    clear,
+                    None,
+                    tr("Clear"),
+                    false,
+                    cx,
+                    move |this, window, cx| {
                         let input = if section == Section::Radio {
                             &this.network_ui.radio_input
                         } else {
@@ -804,8 +812,8 @@ impl Flick {
                         input.focus_handle(cx).focus(window);
                         input.update(cx, |input, cx| input.set_value("", cx));
                         this.submit_network_search(section, cx);
-                    }),
-                )
+                    },
+                ))
             })
     }
 
@@ -830,7 +838,7 @@ impl Flick {
                     .child(self.button(
                         (id, 1_usize),
                         None,
-                        "Cancel",
+                        tr("Cancel"),
                         false,
                         cx,
                         move |this, _, cx| {
@@ -847,13 +855,13 @@ impl Flick {
                     if matches!(load, Load::Failed) {
                         failure.to_owned()
                     } else {
-                        "Canceled.".to_owned()
+                        tr("Canceled.").to_owned()
                     },
                 )
                 .child(self.button(
                     (id, 1_usize),
                     None,
-                    "Try Again",
+                    tr("Try Again"),
                     false,
                     cx,
                     move |this, _, cx| retry(this, cx),
@@ -985,10 +993,10 @@ impl Flick {
         cx: &Context<Self>,
     ) -> AnyElement {
         let server = server.clone();
-        let name = display_name(&server.name, "Media server").to_owned();
+        let name = display_name(&server.name, tr("Media server")).to_owned();
         self.network_row(
             position.primary(),
-            DisplayRow::new("monitor", &name, "Browse server"),
+            DisplayRow::new("monitor", &name, tr("Browse server")),
             cx,
             move |this, window, cx| {
                 this.network_ui.browser = Some(MediaBrowser {
@@ -1013,12 +1021,12 @@ impl Flick {
         match entry {
             Entry::Container(folder) => {
                 let object = folder.id.clone();
-                let title = display_name(&folder.title, "Folder");
+                let title = display_name(&folder.title, tr("Folder"));
                 let name = title.to_owned();
                 let detail = match folder.child_count {
                     Some(1) => "1 item".to_owned(),
-                    Some(count) => format!("{count} items"),
-                    None => "Folder".to_owned(),
+                    Some(count) => trf("{0} items", &[&count]),
+                    None => tr("Folder").to_owned(),
                 };
                 self.network_row(
                     id,
@@ -1042,7 +1050,7 @@ impl Flick {
                     return div().into_any_element();
                 };
                 let url = resource.url.as_str().to_owned();
-                let title = display_name(&item.title, "Untitled media");
+                let title = display_name(&item.title, tr("Untitled media"));
                 let name = title.to_owned();
                 let audio = resource
                     .mime_type
@@ -1053,7 +1061,7 @@ impl Flick {
                         .as_deref()
                         .is_some_and(|class| class.starts_with("object.item.audioItem"));
                 let duration = resource.duration_seconds.map(format_time);
-                let kind = if audio { "Music" } else { "Video" };
+                let kind = if audio { tr("Music") } else { tr("Video") };
                 let detail = duration.map_or_else(
                     || kind.to_owned(),
                     |duration| format!("{kind} · {duration}"),
@@ -1081,13 +1089,16 @@ impl Flick {
         };
         let (detail, action) = match status {
             Some(Load::Failed) => (
-                format!("{protocol} · Could not open this share"),
-                "Try Again",
+                trf("{0} · Could not open this share", &[&protocol]),
+                tr("Try Again"),
             ),
-            Some(Load::Ready(())) => (format!("{protocol} · Sent to your system"), "Connect"),
+            Some(Load::Ready(())) => (
+                trf("{0} · Sent to your system", &[&protocol]),
+                tr("Connect"),
+            ),
             _ => (
-                format!("{protocol} · Add the mounted folder to your library"),
-                "Connect",
+                trf("{0} · Add the mounted folder to your library", &[&protocol]),
+                tr("Connect"),
             ),
         };
         let description =
@@ -1101,7 +1112,7 @@ impl Flick {
                 .children(
                     shown.map(|_| spinner(t, ("share-opening", position.index), 14., t.muted)),
                 )
-                .child(network_text(t, "Opening…"))
+                .child(network_text(t, tr("Opening…")))
                 .into_any_element()
         } else {
             let share = share.clone();
@@ -1131,14 +1142,14 @@ impl Flick {
     ) -> AnyElement {
         let country = station.country.as_deref().filter(|text| !text.is_empty());
         let codec = station.codec.as_deref().filter(|text| !text.is_empty());
-        let bitrate = (station.bitrate > 0).then(|| format!("{} kbps", station.bitrate));
+        let bitrate = (station.bitrate > 0).then(|| trf("{0} kbps", &[&station.bitrate]));
         let detail = country
             .into_iter()
             .chain(codec)
             .chain(bitrate.as_deref())
             .collect::<Vec<_>>()
             .join(" · ");
-        let title = display_name(&station.name, "Radio station");
+        let title = display_name(&station.name, tr("Radio station"));
         let name = title.to_owned();
         let row =
             DisplayRow::new("audio-lines", title, &detail).artwork(station.favicon.as_deref());
@@ -1158,7 +1169,11 @@ impl Flick {
             .child(self.button(
                 position.secondary(),
                 None,
-                if favorite { "Unfavorite" } else { "Favorite" },
+                if favorite {
+                    tr("Unfavorite")
+                } else {
+                    tr("Favorite")
+                },
                 false,
                 cx,
                 move |this, window, cx| {
@@ -1222,7 +1237,7 @@ impl Flick {
         let subscribe = podcast.clone();
         let row = DisplayRow::new(
             "audio-lines",
-            display_name(&podcast.name, "Podcast"),
+            display_name(&podcast.name, tr("Podcast")),
             podcast.author.as_deref().unwrap_or(""),
         )
         .artwork(artwork);
@@ -1237,7 +1252,11 @@ impl Flick {
             .child(self.button(
                 position.secondary(),
                 None,
-                if saved { "Unsubscribe" } else { "Subscribe" },
+                if saved {
+                    tr("Unsubscribe")
+                } else {
+                    tr("Subscribe")
+                },
                 false,
                 cx,
                 move |this, window, cx| {
@@ -1268,7 +1287,7 @@ impl Flick {
             .as_ref()
             .and_then(|file| network::web_url(file.url.as_str()))
             .map(String::from);
-        let unavailable = url.is_none().then_some("No playable episode link");
+        let unavailable = url.is_none().then_some(tr("No playable episode link"));
         let detail = date
             .as_deref()
             .into_iter()
@@ -1276,7 +1295,7 @@ impl Flick {
             .chain(unavailable)
             .collect::<Vec<_>>()
             .join(" · ");
-        let title = display_name(&episode.title, "Untitled episode");
+        let title = display_name(&episode.title, tr("Untitled episode"));
         let name = title.to_owned();
         let row = DisplayRow::new("audio-lines", title, &detail)
             .artwork(episode.image.as_ref().map(Url::as_str));
@@ -1310,7 +1329,7 @@ impl Flick {
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(url) = network::web_url(url) else {
-            self.error = Some("This item has no web stream Flick can open.".into());
+            self.error = Some(tr("This item has no web stream Flick can open.").into());
             cx.notify();
             return false;
         };

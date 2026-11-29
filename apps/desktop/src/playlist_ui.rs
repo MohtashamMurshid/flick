@@ -1,3 +1,4 @@
+use crate::i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, ensure};
@@ -71,7 +72,10 @@ impl Flick {
                 .iter()
                 .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
                 {
-                    self.error = Some(format!("Flick cannot play {scheme} links from a playlist."));
+                    self.error = Some(trf(
+                        "Flick cannot play {0} links from a playlist.",
+                        &[&scheme],
+                    ));
                     cx.notify();
                     return;
                 }
@@ -92,9 +96,12 @@ impl Flick {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let bytes = std::fs::read(&path).context("Read playlist")?;
+                    let bytes = std::fs::read(&path).context(tr("Read playlist"))?;
                     let playlist = playlist::parse(&path, &bytes)?;
-                    ensure!(!playlist.entries.is_empty(), "The playlist has no entries.");
+                    ensure!(
+                        !playlist.entries.is_empty(),
+                        tr("The playlist has no entries.")
+                    );
                     anyhow::Ok(playlist)
                 })
                 .await;
@@ -107,7 +114,12 @@ impl Flick {
                         this.queue.replace_entries(playlist.entries);
                         this.open_queue_item(0, origin, window, cx);
                     }
-                    Err(error) => this.error = Some(format!("Could not open playlist. {error:#}")),
+                    Err(error) => {
+                        this.error = Some(trf(
+                            "Could not open playlist. {0}",
+                            &[&format_args!("{:#}", error)],
+                        ))
+                    }
                 }
                 cx.notify();
             });
@@ -130,16 +142,16 @@ impl Flick {
                     cx.background_executor()
                         .spawn(async move {
                             std::fs::write(&path, playlist::write_m3u8(&playlist, path.parent()))
-                                .map_err(|error| format!("Could not save the playlist. {error}"))
+                                .map_err(|error| trf("Could not save the playlist. {0}", &[&error]))
                         })
                         .await
                 }
                 Ok(Ok(None)) => return,
-                _ => Err("The save picker could not open.".into()),
+                _ => Err(tr("The save picker could not open.").into()),
             };
             let _ = this.update_in(cx, |this, _, cx| {
                 match result {
-                    Ok(()) => this.show_status("Playlist saved"),
+                    Ok(()) => this.show_status(tr("Playlist saved")),
                     Err(error) => this.error = Some(error),
                 }
                 cx.notify();

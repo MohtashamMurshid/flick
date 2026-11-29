@@ -6,6 +6,7 @@
 //! and metrics. Pages and playback behavior stay the same in every style.
 
 use crate::assets::IconSet;
+use crate::i18n::tr;
 use gpui::{App, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px, rgb, rgba};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -106,16 +107,24 @@ impl Default for SubtitleStyle {
 }
 
 /// Outline thicknesses offered, in mpv's scaled pixels.
-pub const SUBTITLE_OUTLINES: [(f32, &str); 4] =
-    [(0., "None"), (1.5, "Thin"), (3., "Normal"), (5., "Thick")];
+pub fn subtitle_outlines() -> [(f32, &'static str); 4] {
+    [
+        (0., tr("None")),
+        (1.5, tr("Thin")),
+        (3., tr("Normal")),
+        (5., tr("Thick")),
+    ]
+}
 
 /// Subtitle colors offered in Settings → Subtitles.
-pub const SUBTITLE_COLORS: [(&str, u32); 4] = [
-    ("White", 0xffffff),
-    ("Yellow", 0xffe14d),
-    ("Cyan", 0x5ce1ff),
-    ("Green", 0x7dff7a),
-];
+pub fn subtitle_colors() -> [(&'static str, u32); 4] {
+    [
+        (tr("White"), 0xffffff),
+        (tr("Yellow"), 0xffe14d),
+        (tr("Cyan"), 0x5ce1ff),
+        (tr("Green"), 0x7dff7a),
+    ]
+}
 
 pub const SUBTITLE_SCALE: (f32, f32) = (0.5, 2.);
 pub const SUBTITLE_POSITION: (u32, u32) = (50, 100);
@@ -316,6 +325,7 @@ impl StyleChoice {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Appearance {
+    pub language: crate::i18n::Language,
     pub style: StyleChoice,
     pub scheme: SchemeChoice,
     /// `0xRRGGBB`, or `None` for the style's own accent.
@@ -335,6 +345,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            language: crate::i18n::Language::System,
             style: StyleChoice::System,
             scheme: SchemeChoice::System,
             accent: None,
@@ -464,16 +475,18 @@ fn system_high_contrast() -> bool {
 }
 
 /// Accent colors offered in Settings → Appearance, in display order.
-pub const ACCENTS: [(&str, u32); 8] = [
-    ("Blue", 0x2f7cf6),
-    ("Purple", 0x9a5cf0),
-    ("Pink", 0xe2508f),
-    ("Red", 0xe5484d),
-    ("Orange", 0xf0802b),
-    ("Yellow", 0xd9a400),
-    ("Green", 0x3fa34d),
-    ("Graphite", 0x8a8a8f),
-];
+pub fn accents() -> [(&'static str, u32); 8] {
+    [
+        (tr("Blue"), 0x2f7cf6),
+        (tr("Purple"), 0x9a5cf0),
+        (tr("Pink"), 0xe2508f),
+        (tr("Red"), 0xe5484d),
+        (tr("Orange"), 0xf0802b),
+        (tr("Yellow"), 0xd9a400),
+        (tr("Green"), 0x3fa34d),
+        (tr("Graphite"), 0x8a8a8f),
+    ]
+}
 
 /// Interface fonts available on this machine for each style.
 pub struct Fonts {
@@ -1281,7 +1294,7 @@ impl Theme {
     /// A label, heading, or menu item in the style's capitalization.
     pub fn case(&self, text: impl Into<SharedString>) -> SharedString {
         let text = text.into();
-        if self.style.sentence_case() {
+        if self.style.sentence_case() && crate::i18n::is_english() {
             sentence_case(&text).into()
         } else {
             text
@@ -1475,6 +1488,7 @@ mod tests {
     #[test]
     fn appearance_round_trips() {
         let appearance = Appearance {
+            language: crate::i18n::Language::Japanese,
             style: StyleChoice::Gnome,
             scheme: SchemeChoice::Light,
             accent: Some(0x3fa34d),
@@ -1657,7 +1671,7 @@ mod tests {
     #[test]
     fn palettes_meet_wcag_aa() {
         let fonts = test_fonts();
-        let accents = std::iter::once(None).chain(ACCENTS.iter().map(|(_, c)| Some(*c)));
+        let accents = std::iter::once(None).chain(accents().into_iter().map(|(_, c)| Some(c)));
         for style in STYLES {
             for dark in [false, true] {
                 for accent in accents.clone() {

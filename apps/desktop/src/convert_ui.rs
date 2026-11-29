@@ -5,6 +5,7 @@
 //! time with little CPU.
 
 use super::*;
+use crate::i18n::{tr, trf};
 use anyhow::Context as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -46,9 +47,9 @@ impl Profile {
             Self::Hevc => "HEVC MP4",
             Self::Vp9 => "VP9 WebM",
             Self::ProRes => "ProRes MOV",
-            Self::Aac => "AAC audio",
-            Self::Mp3 => "MP3 audio",
-            Self::Flac => "FLAC audio",
+            Self::Aac => tr("AAC audio"),
+            Self::Mp3 => tr("MP3 audio"),
+            Self::Flac => tr("FLAC audio"),
         }
     }
 
@@ -157,7 +158,7 @@ impl ConvertJob {
                 .map_err(|error| format!("{error:#}"));
                 *thread_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
             })
-            .context("Start the conversion")?;
+            .context(tr("Start the conversion"))?;
         Ok(Self {
             output,
             progress,
@@ -200,7 +201,7 @@ impl Flick {
     pub(super) fn choose_convert_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.convert_input() else {
             self.error = Some(
-                "Videos from another Flick can't be converted directly. Keep a copy on this computer first."
+                tr("Videos from another Flick can't be converted directly. Keep a copy on this computer first.")
                     .into(),
             );
             cx.notify();
@@ -229,7 +230,7 @@ impl Flick {
             };
             let _ = this.update(cx, |this, cx| {
                 if this.path.as_deref() == Some(output.as_path()) {
-                    this.error = Some("Choose another file; this one is playing.".into());
+                    this.error = Some(tr("Choose another file; this one is playing.").into());
                 } else {
                     match ConvertJob::start(input, output, profile) {
                         Ok(job) => this.convert = Some(job),
@@ -259,8 +260,13 @@ impl Flick {
         let seconds = job.started.elapsed().as_secs_f64();
         self.convert = None;
         match outcome {
-            Ok(()) => self.show_status(format!("Saved {name} in {seconds:.0} s")),
-            Err(error) if error.contains("cancelled") => self.show_status("Conversion cancelled"),
+            Ok(()) => self.show_status(trf(
+                "Saved {0} in {1} s",
+                &[&name, &format_args!("{:.0}", seconds)],
+            )),
+            Err(error) if error.contains("cancelled") => {
+                self.show_status(tr("Conversion cancelled"))
+            }
             Err(error) => self.error = Some(error),
         }
         true
@@ -287,7 +293,7 @@ impl Flick {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .child(format!("Converting to {name}")),
+                        .child(trf("Converting to {0}", &[&name])),
                 )
                 .child(
                     div()
@@ -314,7 +320,7 @@ impl Flick {
                         .child(self.button(
                             "convert-cancel",
                             Some("x"),
-                            "Cancel",
+                            tr("Cancel"),
                             false,
                             cx,
                             |this, _, cx| {
@@ -348,7 +354,7 @@ impl Flick {
                     .pb_1()
                     .text_size(t.font(11.))
                     .text_color(t.muted)
-                    .child("Format"),
+                    .child(tr("Format")),
             )
             .child(profiles)
             .child(
@@ -358,15 +364,15 @@ impl Flick {
                     .text_size(t.font(12.))
                     .text_color(t.muted)
                     .child(if cfg!(target_os = "macos") {
-                        "H.264, HEVC, and ProRes use this Mac's hardware encoder."
+                        tr("H.264, HEVC, and ProRes use this Mac's hardware encoder.")
                     } else {
-                        "Converting runs in the background while you watch."
+                        tr("Converting runs in the background while you watch.")
                     }),
             );
         panel = panel.child(h_flex().px_1().pt_1().child(self.button(
             "convert-save",
             Some("download"),
-            "Save As…",
+            tr("Save As…"),
             true,
             cx,
             |this, window, cx| this.choose_convert_output(window, cx),
@@ -382,7 +388,7 @@ impl Flick {
                 .pb_1()
                 .text_size(t.font(11.))
                 .text_color(t.muted)
-                .child("Stream on this network"),
+                .child(tr("Stream on this network")),
         );
         match &self.stream_out {
             Some(stream) => {
@@ -406,7 +412,7 @@ impl Flick {
                             .child(self.button(
                                 "stream-copy",
                                 Some("copy"),
-                                "Copy Link",
+                                tr("Copy Link"),
                                 false,
                                 cx,
                                 move |_, _, cx| {
@@ -418,12 +424,12 @@ impl Flick {
                             .child(self.button(
                                 "stream-stop",
                                 Some("x"),
-                                "Stop",
+                                tr("Stop"),
                                 false,
                                 cx,
                                 |this, _, cx| {
                                     this.stream_out = None;
-                                    this.show_status("Stopped streaming");
+                                    this.show_status(tr("Stopped streaming"));
                                     cx.notify();
                                 },
                             )),
@@ -436,19 +442,21 @@ impl Flick {
                         .pb_1()
                         .text_size(t.font(12.))
                         .text_color(t.muted)
-                        .child("A link VLC, a browser, or a TV on this network can play."),
+                        .child(tr(
+                            "A link VLC, a browser, or a TV on this network can play.",
+                        )),
                 )
                 .child(h_flex().px_1().child(self.button(
                     "stream-start",
                     Some("share-2"),
-                    "Start Streaming",
+                    tr("Start Streaming"),
                     false,
                     cx,
                     move |this, _, cx| {
                         match crate::stream_out::StreamOut::start(&path) {
                             Ok(stream) => {
                                 this.stream_out = Some(stream);
-                                this.show_status("Streaming; copy the link to another device");
+                                this.show_status(tr("Streaming; copy the link to another device"));
                             }
                             Err(error) => this.error = Some(format!("{error:#}")),
                         }

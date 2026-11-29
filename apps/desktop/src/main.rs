@@ -8,6 +8,7 @@ mod cli;
 mod global_keys;
 #[cfg(target_os = "macos")]
 mod gpu_present;
+mod i18n;
 mod input;
 mod library_files;
 mod live_text;

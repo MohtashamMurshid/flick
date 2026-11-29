@@ -14,6 +14,7 @@
 //!   macOS names them.
 
 use super::*;
+use crate::i18n::{tr, trf};
 use std::path::Path;
 
 /// What kind of disc a folder or image is.
@@ -134,11 +135,13 @@ pub fn archive_entries(archive: &Path) -> anyhow::Result<Vec<String>> {
         .arg("-tf")
         .arg(archive)
         .output()
-        .with_context(|| format!("Run {tool} to list the archive"))?;
+        .with_context(|| trf("Run {0} to list the archive", &[&tool]))?;
     anyhow::ensure!(
         output.status.success(),
-        "Could not read the archive: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
+        trf(
+            "Could not read the archive: {0}",
+            &[&(String::from_utf8_lossy(&output.stderr).trim())]
+        )
     );
     let base = archive.to_string_lossy();
     let mut entries: Vec<String> = String::from_utf8_lossy(&output.stdout)
@@ -180,6 +183,15 @@ pub fn capture_devices_cached() -> Vec<String> {
             *cache = Some((Instant::now(), devices.clone()));
             devices
         }
+    }
+}
+
+/// The name sent to FFmpeg differs from the screen label in the interface.
+pub fn capture_device_label(device: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(index) = device.strip_prefix("Capture screen ") {
+        trf("Capture screen {0}", &[&index]).into()
+    } else {
+        device.into()
     }
 }
 
@@ -254,7 +266,7 @@ impl Flick {
             files: true,
             directories: true,
             multiple: false,
-            prompt: Some("Open Disc".into()),
+            prompt: Some(tr("Open Disc").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
@@ -279,7 +291,10 @@ impl Flick {
                 if let Some(player) = &self.player
                     && let Err(error) = player.set_optional_property("bluray-device", device)
                 {
-                    self.error = Some(format!("This libmpv can't play Blu-ray discs. {error:#}"));
+                    self.error = Some(trf(
+                        "This libmpv can't play Blu-ray discs. {0}",
+                        &[&format_args!("{:#}", error)],
+                    ));
                     cx.notify();
                     return;
                 }
@@ -304,8 +319,9 @@ impl Flick {
                 self.import_paths(vec![folder], window, cx);
             }
             None => {
-                self.error = Some(format!(
-                    "{name} is not a Blu-ray, DVD, or audio CD, nor a disc image."
+                self.error = Some(trf(
+                    "{0} is not a Blu-ray, DVD, or audio CD, nor a disc image.",
+                    &[&name],
                 ));
                 cx.notify();
             }
@@ -337,7 +353,7 @@ impl Flick {
                     }
                 }
                 Ok(_) => {
-                    this.error = Some("There are no videos or songs in this archive.".into());
+                    this.error = Some(tr("There are no videos or songs in this archive.").into());
                     cx.notify();
                 }
                 Err(error) => {
@@ -358,7 +374,7 @@ impl Flick {
     ) {
         self.open_titled_stream(
             format!("av://avfoundation:{device}"),
-            device,
+            capture_device_label(&device).into_owned(),
             player_ui::Origin::Pointer,
             window,
             cx,

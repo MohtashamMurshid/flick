@@ -8,6 +8,7 @@ use super::{
     chrome_ui::{group, row, section_title},
     *,
 };
+use crate::i18n::{tr, trf};
 use crate::player_prefs::Corner;
 use gpui::AnyElement;
 
@@ -199,7 +200,7 @@ impl Flick {
                     self.video_overlays.logo_count
                 ));
                 if let Err(error) = std::fs::write(&file, &bytes) {
-                    self.error = Some(format!("Could not prepare the logo. {error}"));
+                    self.error = Some(trf("Could not prepare the logo. {0}", &[&error]));
                     return;
                 }
                 self.video_overlays.replace_logo_file(Some(file.clone()));
@@ -223,7 +224,12 @@ impl Flick {
                     cx,
                 );
             }
-            Err(error) => self.error = Some(format!("Could not read the logo image. {error:#}")),
+            Err(error) => {
+                self.error = Some(trf(
+                    "Could not read the logo image. {0}",
+                    &[&format_args!("{:#}", error)],
+                ))
+            }
         }
     }
 
@@ -239,8 +245,8 @@ impl Flick {
             row(
                 &t,
                 Some("captions"),
-                "Text over the video",
-                Some("$t is the title, $T the time, $D the duration, $H the clock".into()),
+                tr("Text over the video"),
+                Some(tr("$t is the title, $T the time, $D the duration, $H the clock").into()),
                 div()
                     .w(px(280.))
                     .child(self.text_field(&self.preference_fields.marquee, cx)),
@@ -251,7 +257,7 @@ impl Flick {
             row(
                 &t,
                 None,
-                "Text position",
+                tr("Text position"),
                 None,
                 self.segmented(
                     "marquee-corner",
@@ -268,14 +274,14 @@ impl Flick {
                 || path.display().to_string(),
                 |name| name.to_string_lossy().into_owned(),
             ),
-            None => "An image over every video, such as a channel logo".to_owned(),
+            None => tr("An image over every video, such as a channel logo").to_owned(),
         };
         let mut logo_buttons = h_flex().gap_2();
         if player.logo.is_some() {
             logo_buttons = logo_buttons.child(self.button(
                 "logo-remove",
                 Some("x"),
-                "Remove",
+                tr("Remove"),
                 false,
                 cx,
                 |this, _, cx| this.set_player(|p| p.logo = None, cx),
@@ -284,7 +290,7 @@ impl Flick {
         logo_buttons = logo_buttons.child(self.button(
             "logo-choose",
             Some("folder-open"),
-            "Choose…",
+            tr("Choose…"),
             false,
             cx,
             |this, window, cx| this.choose_logo(window, cx),
@@ -293,7 +299,7 @@ impl Flick {
             row(
                 &t,
                 Some("palette"),
-                "Logo",
+                tr("Logo"),
                 Some(logo_detail.into()),
                 logo_buttons,
             )
@@ -304,7 +310,7 @@ impl Flick {
                 row(
                     &t,
                     None,
-                    "Logo position",
+                    tr("Logo position"),
                     None,
                     self.segmented(
                         "logo-corner",
@@ -320,7 +326,7 @@ impl Flick {
                 row(
                     &t,
                     None,
-                    "Logo opacity",
+                    tr("Logo opacity"),
                     None,
                     self.segmented(
                         "logo-opacity",
@@ -334,7 +340,7 @@ impl Flick {
             );
         }
         v_flex()
-            .child(section_title(&t, "Overlays"))
+            .child(section_title(&t, tr("Overlays")))
             .child(group(&t, rows))
     }
 
@@ -344,7 +350,7 @@ impl Flick {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose a logo image".into()),
+            prompt: Some(tr("Choose a logo image").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await

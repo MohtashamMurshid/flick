@@ -1751,7 +1751,7 @@ impl Flick {
         let t = cx.theme();
         let on_select = Rc::new(on_select);
         let count = options.len();
-        let mut row = segmented_frame(t, h_flex().flex_none());
+        let mut row = segmented_frame(t, h_flex().flex_wrap());
         for (index, (value, label)) in options.iter().copied().enumerate() {
             let on = value == selected;
             let on_select = on_select.clone();
@@ -2291,12 +2291,10 @@ pub(super) fn row(
         .child(
             v_flex()
                 .flex_1()
-                .min_w(px(0.))
+                .min_w(px(100.))
                 .gap_0p5()
                 .child(
                     div()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
                         .when_some(title_weight, |d, weight| d.font_weight(weight))
                         .child(title.into()),
                 )
@@ -2305,8 +2303,6 @@ pub(super) fn row(
                         div()
                             .text_size(t.font(detail_size))
                             .text_color(t.muted)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
                             .child(detail),
                     )
                 }),
@@ -2574,7 +2570,7 @@ fn resize_edge(
 mod tests {
     use super::{SwitchSlide, button_look, switch_frame, switch_look};
     use crate::theme::{
-        ACCENTS, Fonts, HIGH_TEXT_CONTRAST, Style, TEXT_CONTRAST, Theme, composite, contrast_ratio,
+        Fonts, HIGH_TEXT_CONTRAST, Style, TEXT_CONTRAST, Theme, accents, composite, contrast_ratio,
     };
     use std::time::{Duration, Instant};
 
@@ -2591,7 +2587,7 @@ mod tests {
     /// Every style, scheme, accent, and contrast setting.
     fn themes() -> Vec<(String, Theme, f32)> {
         let fonts = Fonts::for_tests();
-        let accents = std::iter::once(None).chain(ACCENTS.iter().map(|(_, c)| Some(*c)));
+        let accents = std::iter::once(None).chain(accents().into_iter().map(|(_, c)| Some(c)));
         let mut themes = Vec::new();
         for style in STYLES {
             for dark in [false, true] {

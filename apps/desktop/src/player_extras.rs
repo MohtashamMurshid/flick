@@ -13,6 +13,7 @@
 //!   output between files.
 
 use super::*;
+use crate::i18n::{tr, trf};
 
 pub use crate::store::Bookmark;
 
@@ -52,7 +53,7 @@ pub fn remaining(duration: Duration) -> String {
     } else if seconds >= 60 {
         format!("{} min", seconds.div_ceil(60))
     } else {
-        format!("{seconds} s")
+        trf("{0} s", &[&seconds])
     }
 }
 
@@ -65,18 +66,18 @@ impl Flick {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            self.show_status(format!("Saved {name} in Flick Recordings"));
+            self.show_status(trf("Saved {0} in Flick Recordings", &[&name]));
             return;
         }
         if self.source().is_none() || !self.file_loaded {
             return;
         }
         let Some(folder) = recordings_folder() else {
-            self.error = Some("There is no Movies folder to record into.".into());
+            self.error = Some(tr("There is no Movies folder to record into.").into());
             return;
         };
         if let Err(error) = std::fs::create_dir_all(&folder) {
-            self.error = Some(format!("Could not make {}. {error}", folder.display()));
+            self.error = Some(trf("Could not make {0}. {1}", &[&folder.display(), &error]));
             return;
         }
         let title = self.source().map(Source::title).unwrap_or_default();
@@ -85,13 +86,13 @@ impl Flick {
             p.exists()
         });
         let Some(target) = path.to_str() else {
-            self.error = Some("The recording's path is not valid text.".into());
+            self.error = Some(tr("The recording's path is not valid text.").into());
             return;
         };
         self.property("stream-record", target, cx);
         if self.error.is_none() {
             self.recording = Some(path);
-            self.show_status("Recording; press again to stop");
+            self.show_status(tr("Recording; press again to stop"));
         }
     }
 
@@ -107,13 +108,13 @@ impl Flick {
     pub(super) fn set_sleep(&mut self, sleep: Option<Sleep>) {
         self.sleep = sleep;
         let text = match sleep {
-            None => "Sleep timer off".to_owned(),
-            Some(Sleep::At(at)) => format!(
-                "Sleeping in {}",
-                remaining(at.saturating_duration_since(Instant::now()))
+            None => tr("Sleep timer off").to_owned(),
+            Some(Sleep::At(at)) => trf(
+                "Sleeping in {0}",
+                &[&remaining(at.saturating_duration_since(Instant::now()))],
             ),
-            Some(Sleep::EndOfVideo) => "Sleeping at the end of this video".into(),
-            Some(Sleep::EndOfQueue) => "Sleeping at the end of the queue".into(),
+            Some(Sleep::EndOfVideo) => tr("Sleeping at the end of this video").into(),
+            Some(Sleep::EndOfQueue) => tr("Sleeping at the end of the queue").into(),
         };
         self.show_status(text);
     }
@@ -136,7 +137,7 @@ impl Flick {
             SleepAction::Pause => {
                 self.up_next = None;
                 self.property("pause", "yes", cx);
-                self.show_status("Paused by the sleep timer");
+                self.show_status(tr("Paused by the sleep timer"));
             }
             SleepAction::Quit => {
                 self.persist();
@@ -226,17 +227,17 @@ impl Flick {
             .filter(|title| !title.is_empty());
         let name = match chapter {
             Some(chapter) => format!("{chapter} · {}", format_time(time)),
-            None => format!("Bookmark at {}", format_time(time)),
+            None => trf("Bookmark at {0}", &[&format_time(time)]),
         };
         let list = self.store.data.bookmarks.entry(key).or_default();
         if list.iter().any(|mark| (mark.time - time).abs() < 0.5) {
-            self.show_status("There is a bookmark here already");
+            self.show_status(tr("There is a bookmark here already"));
             return;
         }
         list.push(Bookmark { time, name });
         list.sort_by(|a, b| a.time.total_cmp(&b.time));
         self.persist();
-        self.show_status(format!("Bookmarked {}", format_time(time)));
+        self.show_status(trf("Bookmarked {0}", &[&format_time(time)]));
     }
 
     pub(super) fn remove_bookmark(&mut self, index: usize) {
@@ -271,20 +272,20 @@ impl Flick {
                 .child(text)
         };
         let state = match self.sleep {
-            None => "Off".to_owned(),
-            Some(Sleep::At(at)) => format!(
-                "In {}",
-                remaining(at.saturating_duration_since(Instant::now()))
+            None => tr("Off").to_owned(),
+            Some(Sleep::At(at)) => trf(
+                "In {0}",
+                &[&remaining(at.saturating_duration_since(Instant::now()))],
             ),
-            Some(Sleep::EndOfVideo) => "At the end of this video".into(),
-            Some(Sleep::EndOfQueue) => "At the end of the queue".into(),
+            Some(Sleep::EndOfVideo) => tr("At the end of this video").into(),
+            Some(Sleep::EndOfQueue) => tr("At the end of the queue").into(),
         };
         let mut times = div().px_1().pb_1().flex().flex_wrap().gap_1();
         for minutes in SLEEP_MINUTES {
             times = times.child(self.button(
                 ("sleep-minutes", minutes as usize),
                 None,
-                format!("{minutes} min"),
+                trf("{0} min", &[&minutes]),
                 false,
                 cx,
                 move |this, _, cx| {
@@ -297,8 +298,8 @@ impl Flick {
         }
         let mut ends = div().px_1().pb_1().flex().flex_wrap().gap_1();
         for (index, (label, sleep)) in [
-            ("End of this video", Sleep::EndOfVideo),
-            ("End of the queue", Sleep::EndOfQueue),
+            (tr("End of this video"), Sleep::EndOfVideo),
+            (tr("End of the queue"), Sleep::EndOfQueue),
         ]
         .into_iter()
         .enumerate()
@@ -317,8 +318,8 @@ impl Flick {
         }
         let mut actions = div().px_1().pb_1().flex().flex_wrap().gap_1();
         for (index, (label, action)) in [
-            ("Pause", SleepAction::Pause),
-            ("Quit Flick", SleepAction::Quit),
+            (tr("Pause"), SleepAction::Pause),
+            (tr("Quit Flick"), SleepAction::Quit),
         ]
         .into_iter()
         .enumerate()
@@ -337,17 +338,17 @@ impl Flick {
         }
         panel = panel
             .child(div().px_2().py_1().child(state))
-            .child(heading("After"))
+            .child(heading(tr("After")))
             .child(times)
-            .child(heading("Or at"))
+            .child(heading(tr("Or at")))
             .child(ends)
-            .child(heading("Then"))
+            .child(heading(tr("Then")))
             .child(actions);
         if self.sleep.is_some() {
             panel = panel.child(h_flex().px_1().pt_1().child(self.button(
                 "sleep-off",
                 Some("x"),
-                "Turn Off",
+                tr("Turn Off"),
                 false,
                 cx,
                 |this, _, cx| {
@@ -373,7 +374,7 @@ impl Flick {
                     .px_2()
                     .pb_2()
                     .text_color(t.muted)
-                    .child("No bookmarks in this video yet."),
+                    .child(tr("No bookmarks in this video yet.")),
             );
         }
         for (index, bookmark) in bookmarks.into_iter().enumerate() {
@@ -402,7 +403,7 @@ impl Flick {
                     .child(self.icon_button(
                         ("bookmark-remove", index),
                         "x",
-                        "Remove this bookmark",
+                        tr("Remove this bookmark"),
                         cx,
                         move |this, _, cx| {
                             this.remove_bookmark(index);
@@ -414,7 +415,10 @@ impl Flick {
         panel.child(h_flex().px_1().pt_1().child(self.button(
             "bookmark-add",
             Some("plus"),
-            format!("Add Bookmark at {}", format_time(self.snapshot.position)),
+            trf(
+                "Add Bookmark at {0}",
+                &[&format_time(self.snapshot.position)],
+            ),
             false,
             cx,
             |this, _, cx| {

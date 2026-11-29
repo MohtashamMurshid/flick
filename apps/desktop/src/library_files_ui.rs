@@ -1,5 +1,6 @@
 //! UI half of library file monitoring and confirmed Move to Trash.
 use super::*;
+use crate::i18n::{tr, trf};
 use crate::library_files::{
     Change, FileGenerations, LibraryFiles, ObservationGenerations, TrackedFile, TrashTicket,
 };
@@ -364,7 +365,7 @@ impl Flick {
             if self.library_files_state.generations.get(&dialog.path) != Some(result.generation)
                 || dialog.generation != result.generation
             {
-                dialog.phase = DeletePhase::Failed("This library item changed while it was being checked. Close this dialog and open Delete again.".into());
+                dialog.phase = DeletePhase::Failed(tr("This library item changed while it was being checked. Close this dialog and open Delete again.").into());
             } else {
                 dialog.phase = match result.result {
                     Ok(ticket) => DeletePhase::Confirm(ticket),
@@ -396,7 +397,7 @@ impl Flick {
         }
         let Some(worker) = self.library_files_state.worker.clone() else {
             self.error = Some(
-                "File monitoring could not start. Your file was kept; restart Flick and retry."
+                tr("File monitoring could not start. Your file was kept; restart Flick and retry.")
                     .into(),
             );
             cx.notify();
@@ -594,7 +595,7 @@ impl Flick {
             || self.store.data.video(&ticket.path).is_none()
         {
             if let Some(dialog) = &mut self.library_files_state.dialog {
-                dialog.phase = DeletePhase::Failed("The library changed. Close this dialog and open Delete again before moving this file.".into());
+                dialog.phase = DeletePhase::Failed(tr("The library changed. Close this dialog and open Delete again before moving this file.").into());
             }
             cx.notify();
             return;
@@ -606,7 +607,7 @@ impl Flick {
         // Removing an owner MUST keep files; only ticket.path goes to Trash.
         if !self.transfers_known && !self.can_open_before_transfers(&ticket.path) {
             if let Some(dialog) = &mut self.library_files_state.dialog {
-                dialog.phase = DeletePhase::Failed("Downloads are unavailable or still being checked. Retry downloads before deleting this file.".into());
+                dialog.phase = DeletePhase::Failed(tr("Downloads are unavailable or still being checked. Retry downloads before deleting this file.").into());
             }
             cx.notify();
             return;
@@ -622,7 +623,7 @@ impl Flick {
                 && matches!(download.state, flick_torrent::TransferState::Checking)
         }) {
             if let Some(dialog) = &mut self.library_files_state.dialog {
-                dialog.phase = DeletePhase::Failed("Wait until file checking finishes, then retry Delete. Your file and its transfer were kept.".into());
+                dialog.phase = DeletePhase::Failed(tr("Wait until file checking finishes, then retry Delete. Your file and its transfer were kept.").into());
             }
             cx.notify();
             return;
@@ -632,7 +633,7 @@ impl Flick {
                 && matches!(download.state, flick_torrent::TransferState::Error)
         }) {
             if let Some(dialog) = &mut self.library_files_state.dialog {
-                dialog.phase = DeletePhase::Failed("Resume this transfer in Downloads so its files can be verified, then retry Delete. Your file and its transfer were kept.".into());
+                dialog.phase = DeletePhase::Failed(tr("Resume this transfer in Downloads so its files can be verified, then retry Delete. Your file and its transfer were kept.").into());
             }
             cx.notify();
             return;
@@ -661,8 +662,9 @@ impl Flick {
         }
         if let Err(error) = self.store.queue_save() {
             if let Some(dialog) = &mut self.library_files_state.dialog {
-                dialog.phase = DeletePhase::Failed(format!(
-                    "Could not save file verification state. Your file was kept: {error}"
+                dialog.phase = DeletePhase::Failed(trf(
+                    "Could not save file verification state. Your file was kept: {0}",
+                    &[&error],
                 ));
             }
             cx.notify();
@@ -684,7 +686,10 @@ impl Flick {
                     .spawn(async move { barrier.wait() })
                     .await
                     .map_err(|error| {
-                        format!("Could not save verification state. Your file was kept: {error}")
+                        trf(
+                            "Could not save verification state. Your file was kept: {0}",
+                            &[&error],
+                        )
                     })?;
                 let releases = this
                     .update_in(cx, |this, _, _| {
@@ -695,26 +700,25 @@ impl Flick {
                                 .as_ref()
                                 .is_some_and(|dialog| dialog.request == request)
                         {
-                            return Err("The library changed. Your file was kept.".to_owned());
+                            return Err(tr("The library changed. Your file was kept.").to_owned());
                         }
                         Ok(owners
                             .into_iter()
                             .map(|id| this.services.release_for_deletion(id))
                             .collect::<Vec<_>>())
                     })
-                    .map_err(|_| "The window closed. Your file was kept.".to_owned())??;
+                    .map_err(|_| tr("The window closed. Your file was kept.").to_owned())??;
                 if let Some(playback) = playback {
-                    await_release(playback, "Playback").await?;
+                    await_release(playback, tr("Playback")).await?;
                 }
                 for release in releases {
-                    await_release(release, "The transfer").await?;
+                    await_release(release, tr("The transfer")).await?;
                 }
                 // The worker checks the latest synchronously published model
                 // epoch and filesystem identity immediately before OS Trash.
-                worker
-                    .trash(ticket.clone())
-                    .await
-                    .map_err(|_| "The filesystem worker stopped. Your file was kept.".to_owned())?
+                worker.trash(ticket.clone()).await.map_err(|_| {
+                    tr("The filesystem worker stopped. Your file was kept.").to_owned()
+                })?
             }
             .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -741,7 +745,7 @@ impl Flick {
                             }
                         }
                         this.library_files_state.dialog = None;
-                        this.show_status("Moved to Trash");
+                        this.show_status(tr("Moved to Trash"));
                     }
                     Err(error) => {
                         if let Some(dialog) = &mut this.library_files_state.dialog {
@@ -801,9 +805,9 @@ impl Flick {
     pub(super) fn library_delete_view(&self) -> Option<LibraryDeleteView> {
         let dialog = self.library_files_state.dialog.as_ref()?;
         let message = match &dialog.phase {
-            DeletePhase::Checking => "Checking this file…".to_owned(),
-            DeletePhase::Confirm(_) => "Move this video file to your system Trash? You can restore it there. Its library entry and viewing history will be removed. A transfer using this file will stop; other files will be kept.".to_owned(),
-            DeletePhase::Working => "Releasing playback and transfers, then moving this file to Trash…".to_owned(),
+            DeletePhase::Checking => tr("Checking this file…").to_owned(),
+            DeletePhase::Confirm(_) => tr("Move this video file to your system Trash? You can restore it there. Its library entry and viewing history will be removed. A transfer using this file will stop; other files will be kept.").to_owned(),
+            DeletePhase::Working => tr("Releasing playback and transfers, then moving this file to Trash…").to_owned(),
             DeletePhase::Failed(error) => error.clone(),
         };
         Some(LibraryDeleteView {
@@ -833,9 +837,9 @@ impl Flick {
             actions = actions.child(self.dialog_button(
                 "library-delete-close",
                 if view.confirm || view.checking {
-                    "Cancel"
+                    tr("Cancel")
                 } else {
-                    "Close"
+                    tr("Close")
                 },
                 false,
                 motion,
@@ -850,7 +854,7 @@ impl Flick {
         if view.confirm {
             actions = actions.child(self.dialog_button(
                 "library-delete-confirm",
-                "Move to Trash",
+                tr("Move to Trash"),
                 true,
                 motion,
                 cx,
@@ -861,9 +865,9 @@ impl Flick {
             t,
             "library-delete-overlay",
             if view.working {
-                "Moving to Trash"
+                tr("Moving to Trash")
             } else {
-                "Delete File"
+                tr("Delete File")
             },
             vec![
                 div()
@@ -892,9 +896,15 @@ async fn await_release(receiver: Release, owner: &str) -> Result<(), String> {
     receiver
         .await
         .map_err(|_| {
-            format!("{owner} stopped before acknowledging file release. Your file was kept.")
+            trf(
+                "{0} stopped before acknowledging file release. Your file was kept.",
+                &[&owner],
+            )
         })?
         .map_err(|error| {
-            format!("{owner} could not release this file. Your file was kept. {error}")
+            trf(
+                "{0} could not release this file. Your file was kept. {1}",
+                &[&owner, &error],
+            )
         })
 }

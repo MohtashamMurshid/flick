@@ -4,11 +4,16 @@ use super::{
     chrome_ui::{flat_placeholder, notice, spinner, thumbnail, video_glass},
     *,
 };
+use crate::i18n::{tr, trf};
 use crate::model::file_title;
 use crate::motion;
 use crate::playback::{EndReason, Track};
-use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_LIMIT, EQ_PRESETS, EQ_STEP};
-use crate::video_adjust::{ASPECTS, CROPS, Color, Deinterlace, Effect, Zoom};
+use crate::player_prefs::{
+    ControlsChoice, EQ_BANDS, EQ_LIMIT, EQ_PRESETS, EQ_STEP, eq_preset_label,
+};
+use crate::video_adjust::{
+    ASPECTS, CROPS, Color, Deinterlace, Effect, Zoom, aspect_label, crop_label,
+};
 use gpui::{AnyElement, FontWeight, Point, Rgba, linear_color_stop, linear_gradient, point};
 
 /// Fraction of the video's duration at `time`, for timeline markers.
@@ -261,11 +266,11 @@ impl Origin {
 pub(super) fn ended_early(reason: EndReason) -> Option<String> {
     let reason = match reason {
         EndReason::Error => return None,
-        EndReason::Eof => "The video ended before anything could be shown.",
+        EndReason::Eof => tr("The video ended before anything could be shown."),
         EndReason::Redirect => {
-            "This is a playlist, not a single video. Open one of its videos instead."
+            tr("This is a playlist, not a single video. Open one of its videos instead.")
         }
-        EndReason::Stop | EndReason::Quit => "Playback stopped before the video opened.",
+        EndReason::Stop | EndReason::Quit => tr("Playback stopped before the video opened."),
     };
     Some(reason.into())
 }
@@ -585,7 +590,7 @@ pub(super) fn buffering_pill(t: &Theme, id: &'static str, size: f32) -> Div {
         .text_size(t.font(size))
         .font_weight(FontWeight::SEMIBOLD)
         .child(spinner(t, id, size, rgb(ON_VIDEO)))
-        .child("Buffering…")
+        .child(tr("Buffering…"))
 }
 
 /// Height from the window bottom covered by the playback controls.
@@ -716,7 +721,7 @@ impl Flick {
                                 .child(self.icon_button(
                                     "dismiss-error",
                                     "x",
-                                    "Dismiss",
+                                    tr("Dismiss"),
                                     cx,
                                     |this, w, cx| this.handle(Control::DismissError, w, cx),
                                 )),
@@ -968,12 +973,12 @@ impl Flick {
                             div()
                                 .text_size(t.font(20.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Playing in picture in picture"),
+                                .child(tr("Playing in picture in picture")),
                         )
                         .child(self.button(
                             "pip-return",
                             Some("maximize"),
-                            "Show Here",
+                            tr("Show Here"),
                             true,
                             cx,
                             |this, _, cx| this.close_pip(true, cx),
@@ -1021,7 +1026,7 @@ impl Flick {
                 .child(text)
         };
         let back = |id: &'static str, primary: bool| {
-            self.button(id, None, "Back", primary, cx, |this, window, cx| {
+            self.button(id, None, tr("Back"), primary, cx, |this, window, cx| {
                 this.handle(Control::Library, window, cx)
             })
         };
@@ -1038,7 +1043,7 @@ impl Flick {
             self.button(
                 OPEN_CARD_CONTROLS[1],
                 None,
-                "Try Again",
+                tr("Try Again"),
                 true,
                 cx,
                 |this, window, cx| this.retry_open(window, cx),
@@ -1054,9 +1059,9 @@ impl Flick {
                 column()
                     .child(spinner(&t, "retry-spinner", 40., rgba(0xffffffb3)))
                     .child(heading(if title.is_empty() {
-                        "Retrying…".into()
+                        tr("Retrying…").into()
                     } else {
-                        format!("Retrying {title}…")
+                        trf("Retrying {0}…", &[&title])
                     }))
                     .when(!self.retry_reason.is_empty(), |d| {
                         d.child(reason_line(self.retry_reason.clone()))
@@ -1073,9 +1078,9 @@ impl Flick {
                 let card = column()
                     .child(spinner(&t, "opening-spinner", 28., rgba(0xffffffb3)))
                     .child(heading(if title.is_empty() {
-                        "Opening…".into()
+                        tr("Opening…").into()
                     } else {
-                        format!("Opening {title}…")
+                        trf("Opening {0}…", &[&title])
                     }))
                     .child(back(OPEN_CARD_CONTROLS[0], false));
                 // Keyed on the wait, not on request counters that also move
@@ -1096,9 +1101,9 @@ impl Flick {
                 column()
                     .child(icon("circle-alert", 40., rgba(0xffffffb3)))
                     .child(heading(if title.is_empty() {
-                        "Unable to open video".into()
+                        tr("Unable to open video").into()
                     } else {
-                        format!("Unable to open {title}")
+                        trf("Unable to open {0}", &[&title])
                     }))
                     .child(reason_line(reason.clone()))
                     .child(
@@ -1225,23 +1230,35 @@ impl Flick {
         let cast_available = self.file_loaded && self.source().is_some();
         let labels = self.store.data.appearance.show_labels;
         let back = if labels {
-            self.overlay_label_button("player-back", "arrow-left", "Library", Control::Library, cx)
+            self.overlay_label_button(
+                "player-back",
+                "arrow-left",
+                tr("Library"),
+                Control::Library,
+                cx,
+            )
         } else {
             self.overlay_button(
                 "player-back",
                 "arrow-left",
-                "Back to Library",
+                tr("Back to Library"),
                 Control::Library,
                 cx,
             )
         };
         let keys = if labels {
-            self.overlay_label_button("player-keys", "keyboard", "Shortcuts", Control::Keys, cx)
+            self.overlay_label_button(
+                "player-keys",
+                "keyboard",
+                tr("Shortcuts"),
+                Control::Keys,
+                cx,
+            )
         } else {
             self.overlay_button(
                 "player-keys",
                 "keyboard",
-                "Keyboard shortcuts (?)",
+                tr("Keyboard shortcuts (?)"),
                 Control::Keys,
                 cx,
             )
@@ -1249,14 +1266,14 @@ impl Flick {
         let info = self.overlay_button(
             "player-info",
             "info",
-            "Media information (I)",
+            tr("Media information (I)"),
             Control::Info,
             cx,
         );
         let queue = self.overlay_button(
             "player-queue",
             "list",
-            "Queue and chapters",
+            tr("Queue and chapters"),
             Control::Queue,
             cx,
         );
@@ -1274,7 +1291,13 @@ impl Flick {
                 .size_full(),
             )
             .when(cast_available, |d| {
-                d.child(self.overlay_button("player-cast", "monitor", "Play on", Control::Cast, cx))
+                d.child(self.overlay_button(
+                    "player-cast",
+                    "monitor",
+                    tr("Play on"),
+                    Control::Cast,
+                    cx,
+                ))
             })
             .child(queue)
             .child(info)
@@ -1293,7 +1316,7 @@ impl Flick {
                         .text_size(t.font(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(div().size(px(8.)).rounded_full().bg(rgb(0xff3b30)))
-                        .child("REC"),
+                        .child(tr("REC")),
                 )
             })
             .when(self.sleep.is_some(), |d| {
@@ -1383,7 +1406,7 @@ impl Flick {
                                 div()
                                     .flex_none()
                                     .text_color(rgba(0xffffffb3))
-                                    .child("Library"),
+                                    .child(tr("Library")),
                             )
                             .child(
                                 div()
@@ -1416,9 +1439,9 @@ impl Flick {
         let style = self.controls_style(cx);
         let playing = self.playing();
         let (name, tip) = if playing {
-            ("pause", "Pause (Space)")
+            ("pause", tr("Pause (Space)"))
         } else {
-            ("play", "Play (Space)")
+            ("play", tr("Play (Space)"))
         };
         // Size, fill, icon color, hover fill, and corner radius (`None` is
         // round).
@@ -1787,7 +1810,7 @@ impl Flick {
             )
             .when(!self.hud_inert.get(), |d| {
                 d.cursor_pointer()
-                    .tooltip(|_, cx| cx.new(|_| Hint("Volume".into())).into())
+                    .tooltip(|_, cx| cx.new(|_| Hint(tr("Volume").into())).into())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
@@ -1832,7 +1855,7 @@ impl Flick {
             .when(!self.hud_inert.get(), |d| {
                 d.cursor_pointer()
                     .hover(move |s| s.bg(hover))
-                    .tooltip(|_, cx| cx.new(|_| Hint("Playback speed".into())).into())
+                    .tooltip(|_, cx| cx.new(|_| Hint(tr("Playback speed").into())).into())
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         this.overlays.clicked(event);
                         this.handle(Control::Speed, window, cx)
@@ -1842,7 +1865,7 @@ impl Flick {
         self.focusable(
             el,
             &"speed".into(),
-            Some("Playback speed".into()),
+            Some(tr("Playback speed").into()),
             t.radius,
             (0., 0.),
             cx,
@@ -1882,9 +1905,9 @@ impl Flick {
                 "volume-2"
             },
             if self.snapshot.muted {
-                "Unmute (M)"
+                tr("Unmute (M)")
             } else {
-                "Mute (M)"
+                tr("Mute (M)")
             },
             Control::Mute,
             cx,
@@ -1899,33 +1922,42 @@ impl Flick {
         let back = self.bar_button(
             "back",
             back_icon,
-            format!("Back {step} seconds (←)"),
+            trf("Back {0} seconds (←)", &[&step]),
             Control::Back,
             cx,
         );
         let forward = self.bar_button(
             "forward",
             forward_icon,
-            format!("Forward {step} seconds (→)"),
+            trf("Forward {0} seconds (→)", &[&step]),
             Control::Forward,
             cx,
         );
         let tracks = self.bar_button(
             "tracks",
             "captions",
-            "Audio & subtitles",
+            tr("Audio & subtitles"),
             Control::Tracks,
             cx,
         );
-        let video = self.bar_button("video", "sliders", "Video adjustments", Control::Video, cx);
+        let video = self.bar_button(
+            "video",
+            "sliders",
+            tr("Video adjustments"),
+            Control::Video,
+            cx,
+        );
         // Saves the frame as the Screenshot shortcut does, unless Settings ›
         // Screenshots hides it.
         let screenshot = self.store.data.player.screenshot_button.then(|| {
             let binding = self.store.data.shortcuts.binding(Shortcut::Screenshot);
             let tip = if binding.is_empty() {
-                "Save a screenshot".to_owned()
+                tr("Save a screenshot").to_owned()
             } else {
-                format!("Save a screenshot ({})", crate::shortcuts::display(binding))
+                trf(
+                    "Save a screenshot ({0})",
+                    &[&crate::shortcuts::display(binding)],
+                )
             };
             self.bar_button(
                 "screenshot",
@@ -1938,7 +1970,7 @@ impl Flick {
         let pip = self.bar_button(
             "pip",
             "picture-in-picture",
-            "Picture in picture (P)",
+            tr("Picture in picture (P)"),
             Control::Pip,
             cx,
         );
@@ -1946,9 +1978,9 @@ impl Flick {
             "fullscreen",
             if fullscreen { "minimize" } else { "maximize" },
             if fullscreen {
-                "Exit fullscreen (F)"
+                tr("Exit fullscreen (F)")
             } else {
-                "Fullscreen (F)"
+                tr("Fullscreen (F)")
             },
             Control::Fullscreen,
             cx,
@@ -2072,7 +2104,7 @@ impl Flick {
                                                 div()
                                                     .text_size(t.font(12.))
                                                     .text_color(rgba(0xffffffb3))
-                                                    .child("Now playing"),
+                                                    .child(tr("Now playing")),
                                             ),
                                     ),
                             )
@@ -2326,7 +2358,7 @@ impl Flick {
                     div()
                         .text_size(t.font(12.))
                         .text_color(t.muted)
-                        .child(format!("Up next in {left:.0} s")),
+                        .child(trf("Up next in {0} s", &[&format_args!("{:.0}", left)])),
                 )
                 .child(
                     div()
@@ -2342,7 +2374,7 @@ impl Flick {
                         .child(self.button(
                             "up-next-cancel",
                             None,
-                            "Cancel",
+                            tr("Cancel"),
                             false,
                             cx,
                             |this, _, cx| {
@@ -2353,7 +2385,7 @@ impl Flick {
                         .child(self.button(
                             "up-next-play",
                             Some("play"),
-                            "Play Now",
+                            tr("Play Now"),
                             true,
                             cx,
                             move |this, w, cx| {
@@ -2376,7 +2408,7 @@ impl Flick {
                 .child(self.button(
                     "subtitle-search",
                     Some("search"),
-                    "Search",
+                    tr("Search"),
                     true,
                     cx,
                     |this, _, cx| this.search_subtitles(cx),
@@ -2390,7 +2422,7 @@ impl Flick {
                 .child(text)
         };
         match &search.results {
-            None if search.searching => view = view.child(note("Searching…".into(), t.muted)),
+            None if search.searching => view = view.child(note(tr("Searching…").into(), t.muted)),
             None => {}
             Some(Err(error)) => {
                 view = view.child(note(error.clone(), t.danger));
@@ -2398,7 +2430,7 @@ impl Flick {
                     view = view.child(self.button(
                         "subtitle-settings",
                         Some("palette"),
-                        "Open Settings",
+                        tr("Open Settings"),
                         false,
                         cx,
                         |this, w, cx| this.show_page(Page::Settings, w, cx),
@@ -2407,7 +2439,7 @@ impl Flick {
             }
             Some(Ok(results)) if results.is_empty() => {
                 view = view.child(note(
-                    "No subtitles found. Try another title or language.".into(),
+                    tr("No subtitles found. Try another title or language.").into(),
                     t.muted,
                 ));
             }
@@ -2418,7 +2450,7 @@ impl Flick {
                     let choice = result.clone();
                     let mut detail = vec![result.language.to_uppercase()];
                     if result.hash_match {
-                        detail.push("Exact match".into());
+                        detail.push(tr("Exact match").into());
                     }
                     if result.hearing_impaired {
                         detail.push("SDH".into());
@@ -2450,7 +2482,7 @@ impl Flick {
                                     t.muted
                                 })
                                 .child(if downloading {
-                                    "Downloading…".to_owned()
+                                    tr("Downloading…").to_owned()
                                 } else {
                                     detail.join(" · ")
                                 }),
@@ -2466,7 +2498,7 @@ impl Flick {
                 .child(self.button(
                     "subtitle-back",
                     Some("arrow-left"),
-                    "Back",
+                    tr("Back"),
                     false,
                     cx,
                     |this, _, cx| {
@@ -2478,7 +2510,7 @@ impl Flick {
                     div()
                         .text_size(t.font(11.))
                         .text_color(t.muted)
-                        .child("From OpenSubtitles.com"),
+                        .child(tr("From OpenSubtitles.com")),
                 ),
         )
     }
@@ -2490,7 +2522,7 @@ impl Flick {
         let (delay, label, property, earlier, later) = if subtitles {
             (
                 self.snapshot.sub_delay,
-                "Subtitle delay",
+                tr("Subtitle delay"),
                 "sub-delay",
                 Shortcut::SubtitleDelayDown,
                 Shortcut::SubtitleDelayUp,
@@ -2498,7 +2530,7 @@ impl Flick {
         } else {
             (
                 self.snapshot.audio_delay,
-                "Audio delay",
+                tr("Audio delay"),
                 "audio-delay",
                 Shortcut::AudioDelayDown,
                 Shortcut::AudioDelayUp,
@@ -2508,11 +2540,10 @@ impl Flick {
             .gap_1()
             .px_2()
             .py_1()
-            .child(
-                div()
-                    .flex_1()
-                    .child(format!("{label} {:+.0} ms", delay * 1000.)),
-            )
+            .child(div().flex_1().child(trf(
+                "{0} {1} ms",
+                &[&label, &format_args!("{:+.0}", delay * 1000.)],
+            )))
             .child(self.icon_button(
                 (property, 0usize),
                 "minus",
@@ -2531,7 +2562,7 @@ impl Flick {
                 d.child(self.icon_button(
                     (property, 2usize),
                     "rotate-ccw",
-                    format!("Reset {}", label.to_lowercase()),
+                    trf("Reset {0}", &[&label.to_lowercase()]),
                     cx,
                     move |this, _, cx| this.property(property, "0", cx),
                 ))
@@ -2556,14 +2587,14 @@ impl Flick {
             .child(self.icon_button(
                 ("color-less", index),
                 "minus",
-                format!("Less {}", name.to_lowercase()),
+                trf("Less {0}", &[&name.to_lowercase()]),
                 cx,
                 move |this, _, cx| this.adjust_video(|v| v.step_color(color, -1), cx),
             ))
             .child(self.icon_button(
                 ("color-more", index),
                 "plus",
-                format!("More {}", name.to_lowercase()),
+                trf("More {0}", &[&name.to_lowercase()]),
                 cx,
                 move |this, _, cx| this.adjust_video(|v| v.step_color(color, 1), cx),
             ))
@@ -2574,18 +2605,18 @@ impl Flick {
         let menu = self.menu?;
         let t = cx.theme().clone();
         let title = match menu {
-            Menu::Tracks => "Audio & subtitles",
-            Menu::Speed => "Speed",
-            Menu::Info => "Media information",
-            Menu::Queue => "Queue",
-            Menu::Equalizer => "Equalizer",
-            Menu::Video => "Video",
-            Menu::Keys => "Keyboard shortcuts",
-            Menu::FindSubtitles => "Find subtitles",
-            Menu::AudioEffects => "Audio effects",
-            Menu::SleepTimer => "Sleep timer",
-            Menu::Bookmarks => "Bookmarks",
-            Menu::Convert => "Convert / Save",
+            Menu::Tracks => tr("Audio & subtitles"),
+            Menu::Speed => tr("Speed"),
+            Menu::Info => tr("Media information"),
+            Menu::Queue => tr("Queue"),
+            Menu::Equalizer => tr("Equalizer"),
+            Menu::Video => tr("Video"),
+            Menu::Keys => tr("Keyboard shortcuts"),
+            Menu::FindSubtitles => tr("Find subtitles"),
+            Menu::AudioEffects => tr("Audio effects"),
+            Menu::SleepTimer => tr("Sleep timer"),
+            Menu::Bookmarks => tr("Bookmarks"),
+            Menu::Convert => tr("Convert / Save"),
             Menu::Cast => return Some(self.cast_panel(cx)),
         };
         let option = |id: SharedString, label: String, selected: bool| {
@@ -2634,13 +2665,13 @@ impl Flick {
                             .pb_1()
                             .text_size(t.font(11.))
                             .text_color(t.muted)
-                            .child("Quality"),
+                            .child(tr("Quality")),
                     );
                     for quality in self.quality_choices() {
                         panel = panel.child(
                             option(
                                 format!("quality-{quality}").into(),
-                                quality.label().into(),
+                                crate::remote_quality::quality_label(quality).into(),
                                 quality == current,
                             )
                             .on_click(cx.listener(
@@ -2652,7 +2683,7 @@ impl Flick {
                 // A remote transcode carries one audio stream; the others
                 // are asked of the server, which reloads like a tier switch.
                 let (server_audio, current_audio) = self.remote_audio_choices();
-                for (kind, title) in [("audio", "Audio"), ("sub", "Subtitles")] {
+                for (kind, title) in [("audio", tr("Audio")), ("sub", tr("Subtitles"))] {
                     panel = panel.child(
                         div()
                             .px_2()
@@ -2712,7 +2743,7 @@ impl Flick {
                                     .pb_1()
                                     .text_size(t.font(11.))
                                     .text_color(t.muted)
-                                    .child("Output"),
+                                    .child(tr("Output")),
                             );
                             for (index, device) in devices.into_iter().enumerate() {
                                 let name = device.name.clone();
@@ -2744,14 +2775,14 @@ impl Flick {
                             };
                             let label = match state {
                                 Some(remote_library_ui::SubtitleLoad::Loading) => {
-                                    format!("{label} · Loading…")
+                                    trf("{0} · Loading…", &[&label])
                                 }
                                 Some(remote_library_ui::SubtitleLoad::Failed) => {
-                                    format!("{label} · Failed, try again")
+                                    trf("{0} · Failed, try again", &[&label])
                                 }
                                 // Once added it is a track listed above.
                                 Some(remote_library_ui::SubtitleLoad::Loaded) => continue,
-                                None => format!("{label} · On server"),
+                                None => trf("{0} · On server", &[&label]),
                             };
                             panel =
                                 panel.child(option(id.into(), label, false).on_click(cx.listener(
@@ -2764,15 +2795,16 @@ impl Flick {
                             .tracks
                             .iter()
                             .any(|t| t.kind == "sub" && t.selected && Some(t.id) != secondary);
-                        panel = panel.child(option("subs-off".into(), "Off".into(), off).on_click(
-                            cx.listener(|this, _, _, cx| this.property("sid", "no", cx)),
-                        ));
+                        panel =
+                            panel.child(option("subs-off".into(), tr("Off").into(), off).on_click(
+                                cx.listener(|this, _, _, cx| this.property("sid", "no", cx)),
+                            ));
                         panel = panel.child(self.delay_row(true, cx));
                         // The subtitle file's own frame rate, for files
                         // timed for another release of the video.
                         let mut rates = div().px_1().pb_1().flex().flex_wrap().gap_1();
                         for (index, (label, fps)) in [
-                            ("As video", 0.),
+                            (tr("As video"), 0.),
                             ("23.976", 23.976),
                             ("24", 24.),
                             ("25", 25.),
@@ -2802,7 +2834,7 @@ impl Flick {
                                     .pb_1()
                                     .text_size(t.font(11.))
                                     .text_color(t.muted)
-                                    .child("Subtitle frame rate"),
+                                    .child(tr("Subtitle frame rate")),
                             )
                             .child(rates);
                         // A second track shown with the first, as IINA does.
@@ -2821,7 +2853,7 @@ impl Flick {
                                     .pb_1()
                                     .text_size(t.font(11.))
                                     .text_color(t.muted)
-                                    .child("Second subtitles"),
+                                    .child(tr("Second subtitles")),
                             );
                             for track in subs {
                                 let id = track.id.to_string();
@@ -2839,10 +2871,14 @@ impl Flick {
                                 );
                             }
                             panel = panel.child(
-                                option("secondary-off".into(), "Off".into(), secondary.is_none())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.property("secondary-sid", "no", cx)
-                                    })),
+                                option(
+                                    "secondary-off".into(),
+                                    tr("Off").into(),
+                                    secondary.is_none(),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| this.property("secondary-sid", "no", cx),
+                                )),
                             );
                         }
                     }
@@ -2861,7 +2897,7 @@ impl Flick {
                         .child(self.button(
                             "load-subtitle",
                             Some("captions"),
-                            "Load Subtitles…",
+                            tr("Load Subtitles…"),
                             false,
                             cx,
                             |this, w, cx| this.handle(Control::Subtitle, w, cx),
@@ -2869,7 +2905,7 @@ impl Flick {
                         .child(self.button(
                             "load-audio",
                             Some("audio-lines"),
-                            "Load Audio…",
+                            tr("Load Audio…"),
                             false,
                             cx,
                             |this, w, cx| this.handle(Control::AudioFile, w, cx),
@@ -2877,7 +2913,7 @@ impl Flick {
                         .child(self.button(
                             "find-subtitles",
                             Some("search"),
-                            "Find Online…",
+                            tr("Find Online…"),
                             false,
                             cx,
                             |this, w, cx| this.find_subtitles(w, cx),
@@ -2885,7 +2921,7 @@ impl Flick {
                         .child(self.button(
                             "open-equalizer",
                             Some("sliders"),
-                            "Equalizer…",
+                            tr("Equalizer…"),
                             false,
                             cx,
                             |this, w, cx| this.handle(Control::Equalizer, w, cx),
@@ -2893,7 +2929,7 @@ impl Flick {
                         .child(self.button(
                             "open-audio-effects",
                             Some("audio-lines"),
-                            "Effects…",
+                            tr("Effects…"),
                             self.store.data.player.audio_effects_on(),
                             cx,
                             |this, _, cx| {
@@ -2922,10 +2958,10 @@ impl Flick {
                     let current = chapters
                         .iter()
                         .rposition(|chapter| chapter.time <= position + 0.25);
-                    panel = panel.child(heading("Chapters"));
+                    panel = panel.child(heading(tr("Chapters")));
                     for (index, chapter) in chapters.into_iter().enumerate() {
                         let title = if chapter.title.is_empty() {
-                            format!("Chapter {}", index + 1)
+                            trf("Chapter {0}", &[&(index + 1)])
                         } else {
                             chapter.title
                         };
@@ -2947,7 +2983,7 @@ impl Flick {
                 let items = self.queue.items().to_vec();
                 let playing = self.queue.current();
                 if !items.is_empty() {
-                    panel = panel.child(heading("Queue"));
+                    panel = panel.child(heading(tr("Queue")));
                 }
                 let count = items.len();
                 for (index, item) in items.into_iter().enumerate().take(200) {
@@ -2969,7 +3005,7 @@ impl Flick {
                                 row.child(self.icon_button(
                                     ("queue-up", index),
                                     "chevron-up",
-                                    "Move up",
+                                    tr("Move up"),
                                     cx,
                                     move |this, _, cx| {
                                         this.queue.move_item(index, -1);
@@ -2981,7 +3017,7 @@ impl Flick {
                                 row.child(self.icon_button(
                                     ("queue-down", index),
                                     "chevron-down",
-                                    "Move down",
+                                    tr("Move down"),
                                     cx,
                                     move |this, _, cx| {
                                         this.queue.move_item(index, 1);
@@ -2992,7 +3028,7 @@ impl Flick {
                             .child(self.icon_button(
                                 ("queue-remove", index),
                                 "x",
-                                "Remove from the queue",
+                                tr("Remove from the queue"),
                                 cx,
                                 move |this, _, cx| {
                                     this.queue.remove(index);
@@ -3008,7 +3044,7 @@ impl Flick {
                         .child(
                             option(
                                 "queue-shuffle".into(),
-                                "Shuffle".into(),
+                                tr("Shuffle").into(),
                                 self.queue.shuffled(),
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -3021,7 +3057,7 @@ impl Flick {
                         .child(
                             option(
                                 "queue-repeat".into(),
-                                "Repeat all".into(),
+                                tr("Repeat all").into(),
                                 self.queue.repeat,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -3032,11 +3068,10 @@ impl Flick {
                 }
                 if count > 0 {
                     panel = panel.child(
-                        option("save-playlist".into(), "Save Playlist…".into(), false).on_click(
-                            cx.listener(|this, _, window, cx| {
+                        option("save-playlist".into(), tr("Save Playlist…").into(), false)
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_playlist(window, cx);
-                            }),
-                        ),
+                            })),
                     );
                 }
                 if count == 0 && self.snapshot.chapters.is_empty() {
@@ -3045,7 +3080,7 @@ impl Flick {
                             .px_2()
                             .pb_2()
                             .text_color(t.muted)
-                            .child("Nothing is queued."),
+                            .child(tr("Nothing is queued.")),
                     );
                 }
             }
@@ -3057,10 +3092,11 @@ impl Flick {
                             .px_2()
                             .pb_2()
                             .text_color(t.muted)
-                            .child("Reading the video…"),
+                            .child(tr("Reading the video…")),
                     );
                 }
                 for (label, value) in rows {
+                    let (label, value) = media_row(label, value);
                     panel = panel.child(
                         v_flex()
                             .px_2()
@@ -3082,7 +3118,7 @@ impl Flick {
                     presets = presets.child(self.button(
                         ("eq-preset", index),
                         None,
-                        name,
+                        eq_preset_label(name),
                         preferences.equalizer == gains,
                         cx,
                         move |this, _, cx| this.set_player(|p| p.equalizer = gains, cx),
@@ -3105,7 +3141,7 @@ impl Flick {
                         saved = saved.child(self.icon_button(
                             ("eq-delete", index),
                             "x",
-                            format!("Delete {name}"),
+                            trf("Delete {0}", &[&name]),
                             cx,
                             move |this, _, cx| {
                                 let name = name.clone();
@@ -3123,20 +3159,20 @@ impl Flick {
                     saved = saved.child(self.button(
                         "eq-save",
                         Some("plus"),
-                        "Save as Preset",
+                        tr("Save as Preset"),
                         false,
                         cx,
                         |this, _, cx| {
                             let taken = &this.store.data.player.eq_presets;
                             let name = (1..)
-                                .map(|n| format!("My Preset {n}"))
+                                .map(|n| trf("My Preset {0}", &[&n]))
                                 .find(|name| !taken.contains_key(name))
                                 .unwrap_or_default();
                             let mut error = None;
                             this.set_player(|p| error = p.save_equalizer_preset(&name).err(), cx);
                             match error {
                                 Some(error) => this.error = Some(error),
-                                None => this.show_status(format!("Saved as {name}")),
+                                None => this.show_status(trf("Saved as {0}", &[&name])),
                             }
                         },
                     ));
@@ -3147,11 +3183,15 @@ impl Flick {
                         .gap_1()
                         .px_2()
                         .py_0p5()
-                        .child(div().flex_1().child(format!("Preamp  {preamp:+} dB")))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(trf("Preamp  {0} dB", &[&format_args!("{:+}", preamp)])),
+                        )
                         .child(self.icon_button(
                             "eq-preamp-less",
                             "minus",
-                            "Lower the preamp",
+                            tr("Lower the preamp"),
                             cx,
                             |this, _, cx| {
                                 this.set_player(
@@ -3163,7 +3203,7 @@ impl Flick {
                         .child(self.icon_button(
                             "eq-preamp-more",
                             "plus",
-                            "Raise the preamp",
+                            tr("Raise the preamp"),
                             cx,
                             |this, _, cx| {
                                 this.set_player(
@@ -3176,27 +3216,32 @@ impl Flick {
                 for (band, frequency) in EQ_BANDS.into_iter().enumerate() {
                     let gain = preferences.equalizer[band];
                     let label = if frequency >= 1000 {
-                        format!("{} kHz", frequency / 1000)
+                        trf("{0} kHz", &[&(frequency / 1000)])
                     } else {
-                        format!("{frequency} Hz")
+                        trf("{0} Hz", &[&frequency])
                     };
                     panel = panel.child(
                         h_flex()
                             .gap_1()
                             .px_2()
                             .py_0p5()
-                            .child(div().flex_1().child(format!("{label}  {gain:+} dB")))
+                            .child(
+                                div().flex_1().child(trf(
+                                    "{0}  {1} dB",
+                                    &[&label, &format_args!("{:+}", gain)],
+                                )),
+                            )
                             .child(self.icon_button(
                                 ("eq-less", band),
                                 "minus",
-                                format!("Lower {label}"),
+                                trf("Lower {0}", &[&label]),
                                 cx,
                                 move |this, _, cx| this.set_player(|p| p.step_band(band, -1), cx),
                             ))
                             .child(self.icon_button(
                                 ("eq-more", band),
                                 "plus",
-                                format!("Raise {label}"),
+                                trf("Raise {0}", &[&label]),
                                 cx,
                                 move |this, _, cx| this.set_player(|p| p.step_band(band, 1), cx),
                             )),
@@ -3205,7 +3250,7 @@ impl Flick {
                 panel = panel.child(h_flex().pt_1().child(self.button(
                     "equalizer-back",
                     Some("arrow-left"),
-                    "Back",
+                    tr("Back"),
                     false,
                     cx,
                     |this, _, cx| {
@@ -3230,30 +3275,33 @@ impl Flick {
                 };
                 type Toggle = fn(&mut crate::player_prefs::PlayerPreferences) -> &mut bool;
                 let toggles: [(&'static str, &'static str, bool, Toggle); 5] = [
-                    ("fx-compressor", "Compressor", preferences.compressor, |p| {
-                        &mut p.compressor
-                    }),
+                    (
+                        "fx-compressor",
+                        tr("Compressor"),
+                        preferences.compressor,
+                        |p| &mut p.compressor,
+                    ),
                     (
                         "fx-normalize",
-                        "Volume normalizer",
+                        tr("Volume normalizer"),
                         preferences.normalize,
                         |p| &mut p.normalize,
                     ),
                     (
                         "fx-widen",
-                        "Stereo widener",
+                        tr("Stereo widener"),
                         preferences.stereo_widen,
                         |p| &mut p.stereo_widen,
                     ),
                     (
                         "fx-headphones",
-                        "Headphone crossfeed",
+                        tr("Headphone crossfeed"),
                         preferences.headphones,
                         |p| &mut p.headphones,
                     ),
                     (
                         "fx-spatializer",
-                        "Spatializer (room)",
+                        tr("Spatializer (room)"),
                         preferences.spatializer,
                         |p| &mut p.spatializer,
                     ),
@@ -3297,14 +3345,14 @@ impl Flick {
                     ));
                 }
                 panel = panel
-                    .child(heading("Stereo"))
+                    .child(heading(tr("Stereo")))
                     .child(modes)
-                    .child(heading("Sound without a picture shows"))
+                    .child(heading(tr("Sound without a picture shows")))
                     .child(visuals)
                     .child(h_flex().pt_1().child(self.button(
                         "audio-effects-back",
                         Some("arrow-left"),
-                        "Back",
+                        tr("Back"),
                         false,
                         cx,
                         |this, _, cx| {
@@ -3316,45 +3364,49 @@ impl Flick {
             Menu::Speed => {
                 let pitch = self.store.data.player.pitch;
                 let keep = self.store.data.player.pitch_correction;
-                panel = panel
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .px_2()
-                            .py_1()
-                            .child(div().flex_1().child(format!("Pitch {pitch:+} semitones")))
-                            .child(self.icon_button(
-                                "pitch-down",
-                                "minus",
-                                Shortcut::PitchDown.label(),
-                                cx,
-                                |this, w, cx| this.shortcut(Shortcut::PitchDown, w, cx),
-                            ))
-                            .child(self.icon_button(
-                                "pitch-up",
-                                "plus",
-                                Shortcut::PitchUp.label(),
-                                cx,
-                                |this, w, cx| this.shortcut(Shortcut::PitchUp, w, cx),
-                            )),
-                    )
-                    .child(
-                        option(
-                            "keep-pitch".into(),
-                            "Keep pitch at other speeds".into(),
-                            keep,
+                panel =
+                    panel
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .px_2()
+                                .py_1()
+                                .child(div().flex_1().child(trf(
+                                    "Pitch {0} semitones",
+                                    &[&format_args!("{:+}", pitch)],
+                                )))
+                                .child(self.icon_button(
+                                    "pitch-down",
+                                    "minus",
+                                    Shortcut::PitchDown.label(),
+                                    cx,
+                                    |this, w, cx| this.shortcut(Shortcut::PitchDown, w, cx),
+                                ))
+                                .child(self.icon_button(
+                                    "pitch-up",
+                                    "plus",
+                                    Shortcut::PitchUp.label(),
+                                    cx,
+                                    |this, w, cx| this.shortcut(Shortcut::PitchUp, w, cx),
+                                )),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_player(|p| p.pitch_correction = !p.pitch_correction, cx)
-                        })),
-                    );
+                        .child(
+                            option(
+                                "keep-pitch".into(),
+                                tr("Keep pitch at other speeds").into(),
+                                keep,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_player(|p| p.pitch_correction = !p.pitch_correction, cx)
+                            })),
+                        );
                 let current = self.snapshot.speed;
                 for (index, speed) in super::SPEEDS.into_iter().enumerate() {
                     panel = panel.child(
                         option(
                             format!("speed-{index}").into(),
                             if speed == 1. {
-                                "Normal".to_owned()
+                                tr("Normal").to_owned()
                             } else {
                                 format!("{speed}×")
                             },
@@ -3380,22 +3432,22 @@ impl Flick {
                         .child(text)
                 };
                 let mut aspects = div().px_1().pb_1().flex().flex_wrap().gap_1();
-                for (index, (label, _)) in ASPECTS.iter().enumerate() {
+                for index in 0..ASPECTS.len() {
                     aspects = aspects.child(self.button(
                         ("aspect", index),
                         None,
-                        *label,
+                        aspect_label(index),
                         adjust.aspect == index,
                         cx,
                         move |this, _, cx| this.adjust_video(|v| v.aspect = index, cx),
                     ));
                 }
                 let mut crops = div().px_1().pb_1().flex().flex_wrap().gap_1();
-                for (index, (label, _)) in CROPS.iter().enumerate() {
+                for index in 0..CROPS.len() {
                     crops = crops.child(self.button(
                         ("crop", index),
                         None,
-                        *label,
+                        crop_label(index),
                         adjust.crop == index,
                         cx,
                         move |this, _, cx| this.adjust_video(|v| v.crop = index, cx),
@@ -3463,61 +3515,65 @@ impl Flick {
                         move |this, _, cx| this.adjust_video(|v| v.toggle_effect(effect), cx),
                     ));
                 }
-                panel = panel
-                    .child(heading("Aspect ratio"))
-                    .child(aspects)
-                    .child(heading("Crop"))
-                    .child(crops)
-                    .child(heading("Orientation"))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .px_2()
-                            .py_1()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(format!("Rotation {}°", adjust.rotation)),
+                panel =
+                    panel
+                        .child(heading(tr("Aspect ratio")))
+                        .child(aspects)
+                        .child(heading(tr("Crop")))
+                        .child(crops)
+                        .child(heading(tr("Orientation")))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .px_2()
+                                .py_1()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(trf("Rotation {0}°", &[&adjust.rotation])),
+                                )
+                                .child(self.button(
+                                    "video-rotate",
+                                    None,
+                                    tr("Rotate 90°"),
+                                    false,
+                                    cx,
+                                    |this, _, cx| this.adjust_video(|v| v.rotate(), cx),
+                                )),
+                        )
+                        .child(
+                            option(
+                                "video-flip".into(),
+                                tr("Flip upside down").into(),
+                                adjust.flip,
                             )
-                            .child(self.button(
-                                "video-rotate",
-                                None,
-                                "Rotate 90°",
-                                false,
-                                cx,
-                                |this, _, cx| this.adjust_video(|v| v.rotate(), cx),
-                            )),
-                    )
-                    .child(
-                        option("video-flip".into(), "Flip upside down".into(), adjust.flip)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.adjust_video(|v| v.flip = !v.flip, cx)
                             })),
-                    )
-                    .child(
-                        option("video-mirror".into(), "Mirror".into(), adjust.mirror).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.adjust_video(|v| v.mirror = !v.mirror, cx)
-                            }),
-                        ),
-                    )
-                    .child(heading("Zoom"))
-                    .child(zooms)
-                    .child(
-                        option(
-                            "video-360".into(),
-                            "360° view (drag to look around)".into(),
-                            adjust.view360.is_some(),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.adjust_video(|v| v.toggle_view360(), cx)
-                        })),
-                    )
-                    .child(heading("Deinterlace"))
-                    .child(deinterlacing)
-                    .child(heading("Effects"))
-                    .child(effects)
-                    .child(heading("Picture"));
+                        .child(
+                            option("video-mirror".into(), tr("Mirror").into(), adjust.mirror)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.adjust_video(|v| v.mirror = !v.mirror, cx)
+                                })),
+                        )
+                        .child(heading(tr("Zoom")))
+                        .child(zooms)
+                        .child(
+                            option(
+                                "video-360".into(),
+                                tr("360° view (drag to look around)").into(),
+                                adjust.view360.is_some(),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_video(|v| v.toggle_view360(), cx)
+                            })),
+                        )
+                        .child(heading(tr("Deinterlace")))
+                        .child(deinterlacing)
+                        .child(heading(tr("Effects")))
+                        .child(effects)
+                        .child(heading(tr("Picture")));
                 for (index, color) in Color::ALL.into_iter().enumerate() {
                     panel = panel.child(self.color_row(index, color, cx));
                 }
@@ -3533,7 +3589,7 @@ impl Flick {
                             .child(self.button(
                                 "video-reset",
                                 Some("rotate-ccw"),
-                                "Reset All",
+                                tr("Reset All"),
                                 false,
                                 cx,
                                 |this, _, cx| this.adjust_video(|v| *v = Default::default(), cx),
@@ -3552,7 +3608,7 @@ impl Flick {
                             shortcut.label(),
                         )
                     })
-                    .chain([("0 – 9".to_owned(), "Jump to 0–90%")]);
+                    .chain([("0 – 9".to_owned(), tr("Jump to 0–90%"))]);
                 for (key, action) in rows {
                     panel = panel.child(
                         h_flex()
@@ -3570,12 +3626,46 @@ impl Flick {
                         .pt_2()
                         .text_size(t.font(11.))
                         .text_color(t.muted)
-                        .child("Change these in Keyboard Shortcuts."),
+                        .child(tr("Change these in Keyboard Shortcuts.")),
                 );
             }
         }
         Some(panel.into_any_element())
     }
+}
+
+/// Localize the media rows above the player backends, which use stable names.
+fn media_row(label: &'static str, value: String) -> (&'static str, String) {
+    let localized = match label {
+        "Container" => tr("Container"),
+        "Video" => tr("Video"),
+        "Color" => tr("Color"),
+        "Decoder" => tr("Decoder"),
+        "Audio" => tr("Audio"),
+        "Dropped frames" => tr("Dropped frames"),
+        "Buffered" => tr("Buffered"),
+        "A/V sync" => tr("A/V sync"),
+        _ => label,
+    };
+    let value = match (label, value.as_str()) {
+        ("Decoder", "Software") => tr("Software").to_owned(),
+        ("Decoder", value) => value
+            .strip_prefix("Hardware (")
+            .and_then(|value| value.strip_suffix(')'))
+            .map_or_else(
+                || value.to_owned(),
+                |decoder| trf("Hardware ({0})", &[&decoder]),
+            ),
+        ("Dropped frames", value) => value
+            .strip_suffix(" in decoding")
+            .and_then(|value| value.split_once(" at output, "))
+            .map_or_else(
+                || value.to_owned(),
+                |(output, decoder)| trf("{0} at output, {1} in decoding", &[&output, &decoder]),
+            ),
+        _ => value,
+    };
+    (localized, value)
 }
 
 /// A track's title, its language, or its number.
@@ -3585,7 +3675,7 @@ pub(super) fn track_label(track: &crate::playback::Track) -> String {
     } else if !track.language.is_empty() {
         track.language.clone()
     } else {
-        format!("Track {}", track.id)
+        trf("Track {0}", &[&track.id])
     }
 }
 

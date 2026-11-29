@@ -4,6 +4,7 @@
 //! as it is, through `flick-cast`'s media server, behind an unguessable
 //! link, until streaming stops.
 
+use crate::i18n::tr;
 use anyhow::{Context, Result};
 use std::path::Path;
 
@@ -19,13 +20,13 @@ impl StreamOut {
         let addresses = crate::web_remote::addresses();
         let first = *addresses
             .first()
-            .context("This computer has no network address to stream from")?;
+            .context(tr("This computer has no network address to stream from"))?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name("flick-stream-out")
             .enable_all()
             .build()
-            .context("Start the stream's runtime")?;
+            .context(tr("Start the stream's runtime"))?;
         let (server, served) = runtime.block_on(async {
             let server = flick_cast::MediaServer::start(0).await?;
             let served = server.serve_file(path, first).await?;

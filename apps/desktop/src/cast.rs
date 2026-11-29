@@ -1,6 +1,7 @@
 //! Discovery and playback on a TV. The desktop only sends commands and reads
 //! events. Receiver connections and media servers live on the worker thread.
 
+use crate::i18n::tr;
 mod media;
 mod state;
 
@@ -77,14 +78,14 @@ impl Device {
                 let url = &transport.control_url;
                 tokio::net::lookup_host((
                     url.host_str()
-                        .context("Missing renderer host")?
+                        .context(tr("Missing renderer host"))?
                         .trim_matches(['[', ']']),
                     url.port_or_known_default()
-                        .context("Missing renderer port")?,
+                        .context(tr("Missing renderer port"))?,
                 ))
                 .await?
                 .min_by_key(|addr| addr.is_ipv6())
-                .context("No address for UPnP renderer")
+                .context(tr("No address for UPnP renderer"))
             }
         }
     }
@@ -229,7 +230,7 @@ async fn discover_devices() -> Result<Vec<Device>, String> {
         tracing::debug!(%error, "DLNA discovery failed");
     }
     if cast.is_err() && dlna.is_err() {
-        return Err("Can't search for TVs on this network.".into());
+        return Err(tr("Can't search for TVs on this network.").into());
     }
     let mut devices = dlna.unwrap_or_default();
     devices.extend(cast.unwrap_or_default().into_iter().map(Device::Cast));
@@ -312,7 +313,7 @@ impl Connection {
         match self {
             Self::Cast { session, media_id } => {
                 let next = session.status().await?;
-                ensure!(next.connected, "Receiver disconnected");
+                ensure!(next.connected, tr("Receiver disconnected"));
                 let Some(media) = next.media else {
                     return Ok(false);
                 };
@@ -323,7 +324,7 @@ impl Connection {
                 if media.player_state == PlayerState::Idle {
                     ensure!(
                         media.idle_reason.as_deref() != Some("ERROR"),
-                        "Receiver could not play the video"
+                        tr("Receiver could not play the video")
                     );
                     if media.idle_reason.as_deref() == Some("FINISHED") && status.duration > 0. {
                         status.position = status.duration;
@@ -366,7 +367,7 @@ impl Connection {
                 let transport = transport?;
                 ensure!(
                     transport.status.as_deref() != Some("ERROR_OCCURRED"),
-                    "Renderer could not play the video"
+                    tr("Renderer could not play the video")
                 );
                 let position = position?;
                 if position.track_uri.is_some_and(|track| track != *url) {
@@ -406,7 +407,7 @@ impl Connection {
                 let stopped = if own_media {
                     tokio::time::timeout(STOP_TIME, session.stop())
                         .await
-                        .context("Timed out stopping Cast playback")
+                        .context(tr("Timed out stopping Cast playback"))
                         .and_then(|result| result)
                 } else {
                     Ok(())
@@ -452,14 +453,14 @@ impl Active {
             Device::Cast(device) => {
                 let session = CastSession::connect(&device)
                     .await
-                    .context("Can't connect to the TV.")?;
+                    .context(tr("Can't connect to the TV."))?;
                 let loaded = session
                     .load(load)
                     .await
-                    .context("The TV couldn't open this video.")?;
+                    .context(tr("The TV couldn't open this video."))?;
                 ensure!(
                     loaded.player_state != PlayerState::Idle,
-                    "The TV couldn't open this video."
+                    tr("The TV couldn't open this video.")
                 );
                 update_cast_playback(&mut playback, &loaded);
                 Connection::Cast {
@@ -484,7 +485,7 @@ impl Active {
                         poster.as_ref(),
                     )
                     .await
-                    .context("The TV couldn't open this video.")?;
+                    .context(tr("The TV couldn't open this video."))?;
                 let connection = Connection::Dlna {
                     client,
                     transport,
@@ -515,12 +516,12 @@ async fn start_dlna(connection: &Connection, time: f64) -> Result<()> {
     connection
         .control(Control::Pause(false))
         .await
-        .context("The TV couldn't play this video.")?;
+        .context(tr("The TV couldn't play this video."))?;
     if time >= 0.5 {
         connection
             .control(Control::Seek(time))
             .await
-            .context("The TV couldn't seek to the current position.")?;
+            .context(tr("The TV couldn't seek to the current position."))?;
     }
     Ok(())
 }
@@ -631,7 +632,7 @@ async fn run(mut commands: commands::UnboundedReceiver<Command>, events: Sender<
                             current.event(
                                 &events,
                                 SessionEvent::Failed(
-                                    "Couldn't stop playback on the TV.".into(),
+                                    tr("Couldn't stop playback on the TV.").into(),
                                     Some(current.playback),
                                 ),
                             );
@@ -655,7 +656,7 @@ async fn poll(current: &mut Active, events: &Sender<Event>) -> bool {
         current.connection.sample(&mut current.playback),
     )
     .await
-    .context("TV status timed out")
+    .context(tr("TV status timed out"))
     .and_then(|result| result);
     match result {
         Ok(true) => {
@@ -673,7 +674,7 @@ async fn poll(current: &mut Active, events: &Sender<Event>) -> bool {
             current.event(
                 events,
                 SessionEvent::Failed(
-                    "Playback on the TV stopped responding.".into(),
+                    tr("Playback on the TV stopped responding.").into(),
                     Some(current.playback),
                 ),
             );
@@ -689,7 +690,7 @@ async fn apply_control(current: &mut Active, control: Control, events: &Sender<E
         current.event(
             events,
             SessionEvent::Failed(
-                "The TV couldn't complete the playback command.".into(),
+                tr("The TV couldn't complete the playback command.").into(),
                 Some(current.playback),
             ),
         );

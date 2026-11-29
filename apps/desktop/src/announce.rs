@@ -4,6 +4,7 @@
 //! what the screen shows as it changes: what is playing, pausing, the
 //! volume, status messages, and errors.
 
+use crate::i18n::{tr, trf};
 use std::time::{Duration, Instant};
 
 /// How long the volume must settle before it is spoken, so holding a key
@@ -53,9 +54,16 @@ impl Announcer {
         if now.title != last.title
             && let Some(title) = &now.title
         {
-            said.push(format!("Playing {title}"));
+            said.push(trf("Playing {0}", &[&title]));
         } else if now.title.is_some() && now.paused != last.paused {
-            said.push(if now.paused { "Paused" } else { "Playing" }.to_owned());
+            said.push(
+                if now.paused {
+                    tr("Paused")
+                } else {
+                    tr("Playing")
+                }
+                .to_owned(),
+            );
         }
         if now.title.is_some() && now.title == last.title && now.volume != last.volume {
             self.volume_changed = Some(Instant::now());
@@ -66,8 +74,8 @@ impl Announcer {
         {
             self.volume_changed = None;
             said.push(match now.volume {
-                Some(volume) => format!("Volume {volume}%"),
-                None => "Muted".to_owned(),
+                Some(volume) => trf("Volume {0}%", &[&volume]),
+                None => tr("Muted").to_owned(),
             });
         }
         if now.status != last.status
