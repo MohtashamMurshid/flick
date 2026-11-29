@@ -6,7 +6,7 @@
 //! in-app server is `crate::remote_serve`.
 
 use super::{
-    chrome_ui::{flat_placeholder, notice, row, section_title, spinner, thumbnail},
+    chrome_ui::{flat_placeholder, notice, poster_frame, row, section_title, spinner, thumbnail},
     library_ui::{GridStep, card_grid, columns},
     *,
 };
@@ -1787,14 +1787,24 @@ impl Flick {
             .keyboard_focused(&id, cx)
             .then(|| self.focused_card.clone());
         let poster = match self.remote.poster(card.server, card.video) {
-            Some(image) => div()
-                .flex_none()
-                .w(px(width))
-                .h(px(height))
-                .rounded(px(t.card_radius))
-                .overflow_hidden()
-                .bg(rgb(0x000000))
-                .child(img(image).size_full().object_fit(ObjectFit::Cover)),
+            // The placeholder's fill under the image, never black.
+            Some(image) => {
+                let flat = flat_placeholder(t);
+                let placeholder: Rc<str> = card.title.into();
+                let radius = t.card_radius;
+                poster_frame(card.title, width, height, radius, flat).child(
+                    img(image)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        // The frame's rounding does not clip its image.
+                        .rounded(px(radius))
+                        .object_fit(ObjectFit::Cover)
+                        .with_fallback(move || {
+                            thumbnail(&placeholder, width, height, radius, flat).into_any_element()
+                        }),
+                )
+            }
             None => thumbnail(
                 card.title,
                 width,
@@ -2332,7 +2342,7 @@ impl Flick {
             self.property("pause", "yes", cx);
         }
         self.view = View::Library;
-        self.page = Page::Downloads;
+        self.set_page(Page::Downloads);
     }
 
     /// Resolves a torrent on a machine: this Mac through the services

@@ -489,6 +489,20 @@ pub struct Fonts {
 
 impl Global for Fonts {}
 
+#[cfg(test)]
+impl Fonts {
+    /// Fonts for tests that build themes without a window.
+    pub fn for_tests() -> Self {
+        Self {
+            mac: "Inter".into(),
+            windows: "Inter".into(),
+            gnome: "Inter".into(),
+            posthog: "Inter".into(),
+            mono: "Geist Mono".into(),
+        }
+    }
+}
+
 impl Fonts {
     /// Native styles use the platform UI font. Other styles use the closest
     /// installed family and fall back to the bundled Inter.
