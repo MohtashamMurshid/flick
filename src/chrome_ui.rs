@@ -38,7 +38,9 @@ pub(super) fn draws_window_controls(window: &Window) -> bool {
 /// Pressed and selected fill for toggles.
 pub(super) fn pressed(t: &Theme) -> Rgba {
     match t.style {
-        Style::Mac if !t.dark => rgb(0xffffff),
+        // macOS 27 darkens the chosen segment instead of raising it.
+        Style::Mac if t.dark => rgba(0xffffff30),
+        Style::Mac => rgba(0x00000030),
         // The company styles raise the chosen segment onto the card color.
         Style::Cloudflare | Style::PostHog => t.surface,
         Style::Linear if t.dark => rgb(0x28282c),
@@ -51,6 +53,54 @@ pub(super) fn pressed(t: &Theme) -> Rgba {
     }
 }
 
+/// macOS 27's Liquid Glass on toolbar items, the toolbar search field, and
+/// menus: a fill a step off the toolbar inside a darker edge. GPUI 0.2.2
+/// cannot blur what lies behind an element, so the fill is opaque.
+pub(super) struct Glass {
+    pub fill: Rgba,
+    pub edge: Rgba,
+}
+
+pub(super) fn glass(t: &Theme) -> Glass {
+    let (fill, edge) = if t.dark {
+        (rgb(0x313131), rgb(0x1c1c1c))
+    } else {
+        (rgb(0xf3f3f3), rgb(0xd6d6d6))
+    };
+    Glass {
+        fill,
+        // High contrast keeps the raised border, which meets 3:1.
+        edge: if t.high_contrast { t.border } else { edge },
+    }
+}
+
+/// Height of a macOS 27 toolbar glass capsule, including its edge.
+pub(super) const GLASS_HEIGHT: f32 = 38.;
+
+/// macOS 27's Liquid Glass over video: a dark, translucent fill with a
+/// bright rim, inside a darkened edge drawn as a 1 pt ring.
+pub(super) fn video_glass<E: Styled>(el: E) -> E {
+    el.bg(rgba(0x1e1e1ec7))
+        .border_1()
+        .border_color(rgba(0xffffff2e))
+        .shadow(vec![
+            shadow(rgba(0x00000066), 0., 0., 1.),
+            shadow(rgba(0x00000040), 8., 24., 0.),
+        ])
+}
+
+/// A row of toolbar items on one glass capsule.
+pub(super) fn glass_group(t: &Theme) -> Div {
+    let glass = glass(t);
+    h_flex()
+        .flex_none()
+        .h(px(GLASS_HEIGHT))
+        .rounded_full()
+        .bg(glass.fill)
+        .border_1()
+        .border_color(glass.edge)
+}
+
 /// How a text button looks in each style.
 pub(super) struct ButtonLook {
     pub fg: Rgba,
@@ -61,7 +111,7 @@ pub(super) struct ButtonLook {
     weight: Option<FontWeight>,
 }
 
-fn shadow(color: Rgba, y: f32, blur: f32, spread: f32) -> BoxShadow {
+pub(super) fn shadow(color: Rgba, y: f32, blur: f32, spread: f32) -> BoxShadow {
     BoxShadow {
         color: color.into(),
         offset: point(px(0.), px(y)),
@@ -86,10 +136,8 @@ pub(super) fn button_look(t: &Theme, primary: bool) -> ButtonLook {
             weight: Some(FontWeight::BOLD),
             ..plain(t.on_accent, fill, fill_hover)
         },
-        (Style::Mac, false) => ButtonLook {
-            shadows: vec![shadow(rgba(0x0000000d), 1., 2., 0.)],
-            ..plain(t.text, t.control, t.control_hover)
-        },
+        // macOS 27's push buttons are flat, with no bezel shadow.
+        (Style::Mac, false) => plain(t.text, t.control, t.control_hover),
         (Style::Windows, false) => ButtonLook {
             border: Some((t.border, None)),
             ..plain(t.text, t.control, t.control_hover)
@@ -219,7 +267,8 @@ pub(super) fn button_frame(t: &Theme, el: Stateful<Div>, look: &ButtonLook) -> S
 /// The corner radius of one segment, for its focus ring.
 pub(super) fn segment_radius(t: &Theme) -> f32 {
     match t.style {
-        Style::Mac | Style::Linear => 5.,
+        Style::Linear => 5.,
+        Style::Mac => 6.,
         Style::Windows | Style::Vercel => 4.,
         Style::Gnome => 8.,
         Style::Cloudflare | Style::PostHog => 6.,
@@ -229,7 +278,8 @@ pub(super) fn segment_radius(t: &Theme) -> f32 {
 /// The row that holds a segmented control's segments.
 pub(super) fn segmented_frame(t: &Theme, row: Div) -> Div {
     match t.style {
-        Style::Mac => row.p(px(2.)).gap(px(2.)).rounded(px(7.)).bg(t.control),
+        // macOS 27: segments fill the control's full height.
+        Style::Mac => row.rounded(px(6.)).bg(t.control),
         Style::Windows => row.gap_1(),
         Style::Gnome => row.gap(px(1.)),
         // Kumo's segmented Tabs list: recessed, rounded-lg, a hairline ring.
@@ -275,11 +325,10 @@ pub(super) fn segmented_item(
     let (text, muted) = (t.text, t.muted);
     match t.style {
         Style::Mac => item
-            .h(px(22.))
+            .h(px(24.))
             .px_3()
-            .rounded(px(5.))
-            .text_size(t.font(12.))
-            .when(on, |d| d.bg(pressed(t)).shadow_xs()),
+            .rounded(px(6.))
+            .when(on, |d| d.bg(pressed(t))),
         Style::Windows => item
             .relative()
             .h(px(34.))
@@ -370,6 +419,8 @@ struct SwitchLook {
     knob_shadow: bool,
     radius: Option<f32>,
     knob_radius: Option<f32>,
+    /// A knob wider than it is tall, or `None` for a round knob.
+    knob_width: Option<f32>,
 }
 
 fn switch_look(t: &Theme, on: bool) -> SwitchLook {
@@ -381,12 +432,18 @@ fn switch_look(t: &Theme, on: bool) -> SwitchLook {
         knob_shadow,
         radius: None,
         knob_radius: None,
+        knob_width: None,
     };
     match (t.style, on) {
         (Style::Windows, true) => pill(t.accent, None, t.on_accent, false),
         (Style::Windows, false) => pill(rgba(0x00000000), Some(t.muted), t.muted, false),
-        (Style::Mac | Style::Gnome, true) => pill(t.accent, None, white, true),
-        (Style::Mac | Style::Gnome, false) => pill(t.control_hover, None, white, true),
+        // macOS 27's switch knob is a 32x20 capsule.
+        (Style::Mac, on) => SwitchLook {
+            knob_width: Some(32.),
+            ..pill(if on { t.accent } else { t.inset }, None, white, true)
+        },
+        (Style::Gnome, true) => pill(t.accent, None, white, true),
+        (Style::Gnome, false) => pill(t.control_hover, None, white, true),
         // Kumo: a rounded-rectangle track with a ring, and a rounded knob.
         (Style::Cloudflare, on) => SwitchLook {
             track: match (on, t.dark) {
@@ -406,6 +463,7 @@ fn switch_look(t: &Theme, on: bool) -> SwitchLook {
             knob_shadow: true,
             radius: Some(6.),
             knob_radius: Some(4.),
+            knob_width: None,
         },
         // Geist's Toggle: gray-400 off, blue on, behind a white thumb.
         (Style::Vercel, on) => pill(
@@ -456,11 +514,12 @@ fn switch_look(t: &Theme, on: bool) -> SwitchLook {
 /// A slider's track, fill, and knob at `fraction` of the range.
 fn slider_track(t: &Theme, fraction: f32) -> Div {
     let white = rgb(0xffffff);
-    // A thin track with a fill and a round knob.
+    // A thin track with a fill and a knob, `(width, height)`, that is round
+    // unless it is wider than it is tall.
     let thin = |height: f32,
                 track: Rgba,
                 fill: Rgba,
-                knob: f32,
+                (knob_w, knob_h): (f32, f32),
                 knob_fill: Rgba,
                 ring: Option<(Rgba, f32)>| {
         div()
@@ -473,10 +532,11 @@ fn slider_track(t: &Theme, fraction: f32) -> Div {
             .child(
                 div()
                     .absolute()
-                    .top(px(height / 2. - knob / 2.))
+                    .top(px(height / 2. - knob_h / 2.))
                     .left(relative(fraction))
-                    .ml(px(-knob / 2.))
-                    .size(px(knob))
+                    .ml(px(-knob_w / 2.))
+                    .w(px(knob_w))
+                    .h(px(knob_h))
                     .rounded_full()
                     .bg(knob_fill)
                     .when_some(ring, |d, (color, width)| {
@@ -486,11 +546,13 @@ fn slider_track(t: &Theme, fraction: f32) -> Div {
             )
     };
     match t.style {
-        Style::Mac | Style::Windows | Style::Gnome => thin(
+        // macOS 27: a 6 pt track under a 20x16 capsule knob.
+        Style::Mac => thin(6., t.inset, t.accent, (20., 16.), white, None),
+        Style::Windows | Style::Gnome => thin(
             4.,
             t.control_hover,
             t.accent,
-            16.,
+            (16., 16.),
             white,
             Some((t.border, 1.)),
         ),
@@ -528,10 +590,24 @@ fn slider_track(t: &Theme, fraction: f32) -> Div {
                     ),
             ),
         // Geist: a gray track and gray-1000 range under a white thumb.
-        Style::Vercel => thin(4., t.inset, t.accent, 16., white, Some((t.border, 1.))),
-        Style::Linear => thin(4., t.inset, t.accent, 12., white, None),
+        Style::Vercel => thin(
+            4.,
+            t.inset,
+            t.accent,
+            (16., 16.),
+            white,
+            Some((t.border, 1.)),
+        ),
+        Style::Linear => thin(4., t.inset, t.accent, (12., 12.), white, None),
         // Lemon UI's seekbar thumb: the accent with a surface-colored ring.
-        Style::PostHog => thin(4., t.border, t.accent, 15., t.accent, Some((t.surface, 2.))),
+        Style::PostHog => thin(
+            4.,
+            t.border,
+            t.accent,
+            (15., 15.),
+            t.accent,
+            Some((t.surface, 2.)),
+        ),
     }
 }
 
@@ -636,6 +712,8 @@ impl Flick {
                     .absolute()
                     .inset_0()
                     .size_full()
+                    // The container's rounding does not clip its image.
+                    .rounded(px(radius))
                     .object_fit(ObjectFit::Cover)
                     .with_fallback(move || {
                         thumbnail(&fallback, width, height, radius, flat).into_any_element()
@@ -833,10 +911,11 @@ impl Flick {
         let id = id.into();
         let tooltip = tooltip.into();
         let hover = hover.into();
-        let radius = if t.style == Style::Gnome {
-            8.
-        } else {
-            t.radius
+        let radius = match t.style {
+            Style::Gnome => 8.,
+            // Liquid Glass rounds borderless buttons fully.
+            Style::Mac => size / 2.,
+            _ => t.radius,
         };
         let pad_y = hit_padding(size);
         let group = SharedString::from(format!("icon-button-{id}"));
@@ -872,6 +951,61 @@ impl Flick {
                     .child(icon(name, (size * 0.53).round(), fg)),
             );
         self.focusable(el, &id, Some(tooltip), radius, (0., -pad_y), cx)
+    }
+
+    /// A macOS 27 toolbar item on a [`glass_group`]: an icon with a tooltip,
+    /// or an icon and its label when "Show button labels" is on.
+    pub(super) fn glass_item(
+        &self,
+        id: impl Into<ElementId>,
+        name: &'static str,
+        label: &'static str,
+        show_label: bool,
+        cx: &Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let t = cx.theme();
+        let id = id.into();
+        // Inside the capsule's 1 pt edge.
+        let height = GLASS_HEIGHT - 2.;
+        let hover = t.control_hover;
+        let label = t.case(label);
+        let hint = label.clone();
+        let el = h_flex()
+            .id(id.clone())
+            .relative()
+            .flex_none()
+            .justify_center()
+            .gap_1p5()
+            .h(px(height))
+            .rounded_full()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.control_pressed = true),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                on_click(this, window, cx);
+            }))
+            .child(icon(name, 18., t.text))
+            .map(|d| {
+                if show_label {
+                    d.px_3().child(label.clone())
+                } else {
+                    d.w(px(40.))
+                        .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
+                }
+            });
+        self.focusable(
+            el,
+            &id,
+            (!show_label).then_some(label),
+            height / 2.,
+            (0., 0.),
+            cx,
+        )
     }
 
     /// Makes an element behave like a native title bar: drag to move and
@@ -970,17 +1104,18 @@ impl Flick {
                     )
                     .into_any_element()
             }
+            // macOS 27's 14 pt traffic lights, 23 pt apart.
             Style::Mac => {
                 let light = |area, id, color: u32| {
                     control(area, id)
-                        .size(px(12.))
+                        .size(px(14.))
                         .rounded_full()
                         .bg(rgb(color))
                         .border_1()
                         .border_color(rgba(0x00000033))
                 };
                 h_flex()
-                    .gap_2()
+                    .gap(px(9.))
                     .child(light(WindowControlArea::Close, "window-close", 0xff5f57))
                     .child(light(WindowControlArea::Min, "window-minimize", 0xfebc2e))
                     .child(light(WindowControlArea::Max, "window-maximize", 0x28c840))
@@ -1097,9 +1232,13 @@ impl Flick {
             .child(self.search_input.clone());
         let field = field.h(px(t.spec.field));
         match t.style {
+            // macOS 27's toolbar search field: a glass capsule.
             Style::Mac => field
-                .rounded(px(8.))
-                .bg(t.control)
+                .px_3()
+                .rounded_full()
+                .bg(glass(t).fill)
+                .border_1()
+                .border_color(glass(t).edge)
                 .when(focused, |d| d.border_2().border_color(t.accent_tint(0.6)))
                 .child(search_icon)
                 .child(input)
@@ -1197,10 +1336,11 @@ impl Flick {
     /// one such as a magnet link or a path.
     pub(super) fn text_field(&self, input: &Entity<TextInput>, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        let height = if t.style.is_company() {
-            t.spec.field
-        } else {
-            28.
+        // macOS 27's text fields are 24 pt, on the text background.
+        let (height, fill) = match t.style {
+            Style::Mac => (24., if t.dark { rgb(0x181818) } else { rgb(0xffffff) }),
+            style if style.is_company() => (t.spec.field, t.control),
+            _ => (28., t.control),
         };
         div()
             .flex()
@@ -1209,7 +1349,7 @@ impl Flick {
             .h(px(height))
             .px(px(if t.style.is_company() { 10. } else { 8. }))
             .rounded(px(t.radius))
-            .bg(t.control)
+            .bg(fill)
             .border_1()
             .border_color(t.border)
             .text_size(t.font(t.text_size - 1.))
@@ -1252,6 +1392,16 @@ impl Flick {
                     on_select(this, value, window, cx);
                 }));
             let item = self.focusable(item, &item_id, None, segment_radius(t), (0., 0.), cx);
+            // macOS divides two unselected segments with a short line.
+            if t.style == Style::Mac && index > 0 && !on && options[index - 1].0 != selected {
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(12.))
+                        .bg(Rgba { a: 0.22, ..t.text }),
+                );
+            }
             row = row.child(segmented_item(t, item, on, true, index, count).child(t.case(label)));
         }
         row
@@ -1268,6 +1418,7 @@ impl Flick {
         let t = cx.theme();
         let look = switch_look(t, on);
         let (width, height, knob) = t.spec.switch;
+        let knob_width = look.knob_width.unwrap_or(knob);
         let inset = (height - knob) / 2.;
         // The company styles' rings sit inside the track, so the knob keeps
         // the same gap on both sides.
@@ -1299,8 +1450,13 @@ impl Flick {
             }))
             .child(
                 div()
-                    .ml(px(if on { width - knob - inset } else { inset } - edge))
-                    .size(px(knob))
+                    .ml(px(if on {
+                        width - knob_width - inset
+                    } else {
+                        inset
+                    } - edge))
+                    .w(px(knob_width))
+                    .h(px(knob))
                     .rounded(px(look.knob_radius.unwrap_or(knob / 2.)))
                     .bg(look.knob)
                     .when(look.knob_shadow, |d| d.shadow_sm()),
@@ -1581,6 +1737,20 @@ pub(super) fn dialog(
             )
             .children(body)
             .child(actions.mt_1()),
+        // macOS 27 alerts share the window's corner radius and glass edge.
+        Style::Mac => panel
+            .rounded(px(t.window_radius))
+            .border_color(glass(t).edge)
+            .p_5()
+            .gap_4()
+            .child(
+                div()
+                    .text_size(t.font(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .children(body)
+            .child(actions),
         _ => panel
             .p_5()
             .gap_4()
@@ -1626,7 +1796,11 @@ pub(super) fn group(t: &Theme, rows: Vec<AnyElement>) -> Div {
             .overflow_hidden()
     };
     list = match t.style {
-        Style::Mac => card(list, 10.),
+        // macOS 27's grouped forms are a borderless 12 pt fill.
+        Style::Mac => list
+            .rounded(px(t.card_radius))
+            .bg(t.surface)
+            .overflow_hidden(),
         Style::Windows => list.gap_1(),
         Style::Gnome => card(list, 12.).shadow_xs(),
         Style::Cloudflare => card(list, 8.).shadow_xs(),
@@ -1646,6 +1820,12 @@ pub(super) fn group(t: &Theme, rows: Vec<AnyElement>) -> Div {
                 .bg(t.surface)
                 .border_1()
                 .border_color(t.border)
+                .child(row),
+            // Dividers start and end at the rows' text, as in macOS forms.
+            Style::Mac => cell
+                .when(index > 0, |d| {
+                    d.child(div().mx(px(t.spec.row.0)).h(px(1.)).bg(divider))
+                })
                 .child(row),
             _ => cell
                 .when(index > 0, |d| d.border_t_1().border_color(divider))
@@ -1743,7 +1923,7 @@ pub(super) fn notice(t: &Theme, error: bool, text: impl Into<SharedString>) -> D
     let tone = if error { t.danger } else { t.accent };
     let tint = |alpha: f32| Rgba { a: alpha, ..tone };
     let (tint, border, radius, icon_color) = match t.style {
-        Style::Mac => (tint(if error { 0.14 } else { 0.12 }), t.border, 8., tone),
+        Style::Mac => (tint(if error { 0.14 } else { 0.12 }), t.border, 12., tone),
         Style::Windows => (tint(if error { 0.14 } else { 0.12 }), t.border, 6., tone),
         Style::Gnome => (tint(if error { 0.14 } else { 0.12 }), t.border, 12., tone),
         // Kumo's info banner is blue-tinted and borderless.
@@ -1848,6 +2028,8 @@ pub(super) fn popover(t: &Theme) -> Div {
             .when(t.dark, |d| d.border_color(rgba(0xffffff14)))
             .shadow_lg(),
         Style::PostHog => panel.p_1().shadow_md(),
+        // macOS 27's menus: 14 pt glass with a darkened edge, 5 pt inset.
+        Style::Mac => panel.p(px(5.)).border_color(glass(t).edge).shadow_lg(),
         _ => panel.p_1().shadow_lg(),
     }
 }
@@ -1866,6 +2048,12 @@ pub(super) fn menu_item(t: &Theme, item: Stateful<Div>) -> Stateful<Div> {
             .rounded(px(5.))
             .text_size(t.font(13.)),
         Style::PostHog => item.gap_1p5().px_1p5().h(px(30.)).rounded(px(6.)),
+        // 24 pt rows, rounded to sit concentric in the menu's corners.
+        Style::Mac => item
+            .gap_2()
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(t.spec.menu_radius - 5.)),
         _ => item.gap_2().px_2().py_1p5().rounded(px(t.radius)),
     }
 }

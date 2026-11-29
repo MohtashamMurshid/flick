@@ -1,7 +1,7 @@
 //! Playback view: the video surface with style-specific overlay controls.
 
 use super::{
-    chrome_ui::{flat_placeholder, notice, thumbnail},
+    chrome_ui::{flat_placeholder, notice, thumbnail, video_glass},
     *,
 };
 use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_PRESETS};
@@ -479,14 +479,17 @@ impl Flick {
                 .child(title.clone())
         };
         let bar = match t.style {
-            Style::Mac => bar
-                .px_3()
-                .child(div().w(px(self.traffic_light_space())))
-                .when_some(controls, |d, c| d.child(div().mr_2().child(c)))
-                .child(centered_title(FontWeight::SEMIBOLD))
-                .child(back)
-                .child(div().flex_1())
-                .child(keys),
+            // macOS 27 sets the buttons over video on glass.
+            Style::Mac => {
+                let on_glass = |el: Div| video_glass(el.flex_none().p(px(2.)).rounded_full());
+                bar.px_3()
+                    .child(div().w(px(self.traffic_light_space())))
+                    .when_some(controls, |d, c| d.child(div().mr_2().child(c)))
+                    .child(centered_title(FontWeight::SEMIBOLD))
+                    .child(on_glass(div().child(back)))
+                    .child(div().flex_1())
+                    .child(on_glass(keys))
+            }
             Style::Windows => bar
                 .pl(px(8. + self.traffic_light_space()))
                 .child(back)
@@ -1062,11 +1065,8 @@ impl Flick {
                         .pt_2()
                         .pb_3()
                         .gap_1()
-                        .rounded(px(18.))
-                        .bg(rgba(0x1c1c1ec7))
-                        .border_1()
-                        .border_color(rgba(0xffffff1f))
-                        .shadow_lg()
+                        .rounded(px(24.))
+                        .map(video_glass)
                         .text_color(rgb(ON_VIDEO))
                         .on_mouse_down(MouseButton::Left, swallow)
                         .child(
@@ -1699,7 +1699,6 @@ impl Flick {
             .w(px(300.))
             .max_h(px(380.))
             .overflow_y_scroll()
-            .when(!t.style.is_company(), |d| d.rounded(px(t.card_radius)))
             .text_size(t.font(13.))
             .child(
                 div()

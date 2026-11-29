@@ -217,6 +217,15 @@ fn finite_clamp(value: f32, (min, max): (f32, f32), fallback: f32) -> f32 {
 
 /// The design an interface follows.
 ///
+/// The macOS style follows macOS 27's Liquid Glass. Apple's macOS page
+/// lists the changes from macOS 26: uniform toolbars, edge-to-edge
+/// sidebars, colored sidebar icons, one window corner radius for every app,
+/// and glass with a darkened edge. Apple publishes no sizes, so sizes and
+/// colors were measured on 2026-11-29 from a reference AppKit window drawn
+/// by macOS 27.2. It had a source-list sidebar, a unified toolbar,
+/// standard controls, a grouped SwiftUI form, and an `NSMenu`. Desktop
+/// tinting warmed its grays, and those grays are neutral here.
+///
 /// The company styles come from each company's published sources, read on
 /// 2026-11-29:
 /// - Cloudflare: Kumo, Cloudflare's component library (github.com/cloudflare/kumo):
@@ -568,15 +577,20 @@ pub struct Spec {
 impl Spec {
     pub fn of(style: Style) -> Self {
         match style {
+            // macOS 27: 24 pt regular controls with 6 pt corners, a 54x24
+            // switch (its 32x20 capsule knob is in `switch_look`), 16 pt
+            // checkboxes, 24 pt sidebar rows inset 10 pt, grouped-form rows
+            // 10 pt in from the edge, and 14 pt menu corners. The toolbar
+            // search field is a 38 pt glass capsule.
             Style::Mac => Self {
-                button: (26., 10.),
+                button: (24., 12.),
                 icon_button: 28.,
-                field: 28.,
-                switch: (34., 20., 16.),
-                checkbox: (14., 4.),
-                nav: (28., 7., 8., 16.),
-                row: (12., 9., 44.),
-                menu_radius: 9.,
+                field: 38.,
+                switch: (54., 24., 20.),
+                checkbox: (16., 5.),
+                nav: (24., 8., 8., 16.),
+                row: (10., 8., 38.),
+                menu_radius: 14.,
                 page_title: 0.,
             },
             Style::Windows => Self {
@@ -789,16 +803,20 @@ impl Theme {
 
     fn platform(style: Style, dark: bool) -> Self {
         let mut theme = match (style, dark) {
+            // macOS 27, measured (see `Style`). In dark mode the uniform
+            // toolbar is a step lighter than the page and the edge-to-edge
+            // sidebar sits between them. In light mode both the toolbar and
+            // the page are white.
             (Style::Mac, true) => Self {
-                window: rgb(0x1e1e20),
-                chrome: rgb(0x1e1e20),
-                sidebar: rgb(0x2b2a30),
-                surface: rgba(0xffffff0d),
-                popover: rgb(0x2c2c2e),
-                control: rgba(0xffffff1a),
-                control_hover: rgba(0xffffff26),
-                selection: rgba(0xffffff1a),
-                border: rgba(0xffffff17),
+                window: rgb(0x232323),
+                chrome: rgb(0x2b2b2b),
+                sidebar: rgb(0x282828),
+                surface: rgba(0xffffff09),
+                popover: rgb(0x2c2c2c),
+                control: rgba(0xffffff14),
+                control_hover: rgba(0xffffff1f),
+                selection: rgba(0xffffff12),
+                border: rgba(0xffffff14),
                 text: rgb(0xf5f5f7),
                 muted: rgb(0x98989f),
                 accent: rgb(0x0a84ff),
@@ -808,13 +826,13 @@ impl Theme {
             (Style::Mac, false) => Self {
                 window: rgb(0xffffff),
                 chrome: rgb(0xffffff),
-                sidebar: rgb(0xeeedf2),
+                sidebar: rgb(0xf3f3f3),
                 surface: rgba(0x00000008),
-                popover: rgb(0xf6f6f6),
-                control: rgba(0x0000000d),
-                control_hover: rgba(0x00000017),
-                selection: rgba(0x00000012),
-                border: rgba(0x00000017),
+                popover: rgb(0xfdfdfd),
+                control: rgba(0x00000013),
+                control_hover: rgba(0x0000001f),
+                selection: rgba(0x00000010),
+                border: rgba(0x0000001a),
                 text: rgb(0x1d1d1f),
                 muted: rgb(0x6e6e73),
                 accent: rgb(0x007aff),
@@ -887,7 +905,13 @@ impl Theme {
             },
             _ => return Self::company(style, dark),
         };
-        theme.inset = theme.control;
+        theme.inset = match (style, dark) {
+            // macOS 27's slider tracks, switches when off, and checkboxes
+            // are a step darker than its buttons.
+            (Style::Mac, true) => rgba(0xffffff18),
+            (Style::Mac, false) => rgba(0x0000001a),
+            _ => theme.control,
+        };
         theme.hairline = theme.border;
         theme
     }
@@ -1180,7 +1204,9 @@ impl Theme {
 
     fn base(style: Style, dark: bool) -> Self {
         let (radius, card_radius, window_radius, titlebar_height, sidebar_width) = match style {
-            Style::Mac => (6., 9., 12., 52., 208.),
+            // macOS 27: 6 pt control corners, 12 pt grouped forms, and the
+            // 20 pt window corners every app shares.
+            Style::Mac => (6., 12., 20., 52., 208.),
             Style::Windows => (4., 8., 8., 40., 232.),
             Style::Gnome => (6., 12., 12., 46., 220.),
             // Kumo: rounded-lg controls and cards, a 48 px breadcrumb bar,
@@ -1573,14 +1599,32 @@ mod tests {
         assert!(Style::Cloudflare.sentence_case() && !Style::Linear.sentence_case());
     }
 
-    /// The platform styles' sizes are the ones their controls used before
-    /// they moved into [`Spec`].
+    /// The macOS style uses the sizes measured on macOS 27. Windows and
+    /// GNOME keep the sizes their controls used before they moved into
+    /// [`Spec`].
     #[test]
     fn platform_specs_are_unchanged() {
         let mac = Spec::of(Style::Mac);
         assert_eq!(
-            (mac.button, mac.switch, mac.nav),
-            ((26., 10.), (34., 20., 16.), (28., 7., 8., 16.))
+            (
+                mac.button,
+                mac.switch,
+                mac.nav,
+                mac.checkbox,
+                mac.menu_radius
+            ),
+            (
+                (24., 12.),
+                (54., 24., 20.),
+                (24., 8., 8., 16.),
+                (16., 5.),
+                14.
+            )
+        );
+        let mac = Theme::new(Style::Mac, false, None, &test_fonts());
+        assert_eq!(
+            (mac.radius, mac.card_radius, mac.window_radius),
+            (6., 12., 20.)
         );
         let windows = Spec::of(Style::Windows);
         assert_eq!(
