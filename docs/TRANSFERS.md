@@ -23,8 +23,8 @@ Verified torrent videos are bound to `(infohash, file index)` in viewing setting
 The diagnostic requires no GPUI, Metal, display, audio device, or libmpv:
 
 ```sh
-cargo run --locked --no-default-features --bin flick-transfer -- --help
-cargo test --locked --no-default-features --all-targets
+cargo run --locked --bin flick-transfer -- --help
+cargo test --locked --workspace --exclude flick --all-targets
 ```
 
 The repository pins Rust 1.99.0 so ordinary `cargo` commands use the same compiler as validation and CI, even when the machine's global `stable` alias is older.
@@ -40,7 +40,7 @@ bash scripts/make-test-video.sh /tmp/flick-transfer-video.mp4 --with-subtitles
 In one terminal, seed it. The explicit listener is a BitTorrent TCP socket. The output is a JSON object with the magnet, infohash, and listener. The command refuses to overwrite an existing `.torrent` file. Keep it running to supply the video:
 
 ```sh
-cargo run --locked --no-default-features --bin flick-transfer -- \
+cargo run --locked --bin flick-transfer -- \
   --state-dir /tmp/flick-seed-state \
   --download-dir /tmp/flick-seed-downloads \
   --listen 127.0.0.1:45831 \
@@ -51,7 +51,7 @@ cargo run --locked --no-default-features --bin flick-transfer -- \
 In another terminal, inspect the files without starting a download:
 
 ```sh
-cargo run --locked --no-default-features --bin flick-transfer -- \
+cargo run --locked --bin flick-transfer -- \
   --state-dir /tmp/flick-receiver-state \
   --download-dir /tmp/flick-receiver-downloads \
   inspect /tmp/flick-transfer-video.torrent
@@ -60,14 +60,14 @@ cargo run --locked --no-default-features --bin flick-transfer -- \
 Download and verify file index 0, with a 60-second deadline:
 
 ```sh
-cargo run --locked --no-default-features --bin flick-transfer -- \
+cargo run --locked --bin flick-transfer -- \
   --state-dir /tmp/flick-receiver-state \
   --download-dir /tmp/flick-receiver-downloads \
   download /tmp/flick-transfer-video.torrent \
   --file 0 --peer 127.0.0.1:45831 --timeout-seconds 60
 ```
 
-The successful result lists the absolute downloaded file path. Open that path in Flick using the existing Open action or `cargo run --locked -- /absolute/path/to/video.mp4`.
+The successful result lists the absolute downloaded file path. Open that path in Flick using the existing Open action or `cargo run --locked --package flick -- /absolute/path/to/video.mp4`.
 
 Inspect and download also accept an HTTPS torrent URL, a magnet, or a 40-character v1 infohash. Resolving a magnet needs a reachable peer with its metadata. Repeat `--file INDEX` to select several files; omit it to select all. Repeat `--peer ADDRESS` for multiple explicit peers. When resuming a local-only transfer, supply the peer again because the pinned engine does not persist initial peer addresses.
 
@@ -98,7 +98,7 @@ The desktop allows five minutes to find peers with torrent metadata. Its “Find
 The diagnostic accepts `--transport tcp-only` or `--transport tcp-and-utp`. Public sessions default to TCP plus uTP after the [recorded Sintel comparison](VALIDATION.md#public-discovery-and-listener-comparison-on-2026-10-24); local sessions default to TCP. In librqbit 9.0.1 the uTP listener socket also enables outgoing uTP; TCP remains enabled. To measure a legal public torrent, use fresh directories for each run and pass its magnet to `benchmark`:
 
 ```sh
-cargo run --locked --no-default-features --bin flick-transfer -- \
+cargo run --locked --bin flick-transfer -- \
   --state-dir /tmp/flick-public-tcp-1/state \
   --download-dir /tmp/flick-public-tcp-1/downloads \
   --public --transport tcp-only \

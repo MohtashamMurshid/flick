@@ -9,7 +9,7 @@ use super::{
     *,
 };
 use crate::store::Sort;
-use flick::library::format_bytes;
+use flick_core::library::format_bytes;
 use gpui::{
     AnyElement, Asset, AssetLogger, FontWeight, ImageAssetLoader, ImageCache, Resource, Rgba,
     ScrollHandle, ScrollStrategy, UniformListScrollHandle, anchored, deferred, point, uniform_list,
@@ -60,7 +60,7 @@ struct VideoQuery {
 struct EpisodeQuery {
     revision: u64,
     key: String,
-    episodes: Rc<[(flick::library::Episode, PathBuf)]>,
+    episodes: Rc<[(flick_core::library::Episode, PathBuf)]>,
     paths: Rc<[PathBuf]>,
 }
 
@@ -157,7 +157,11 @@ impl LibraryUiState {
         });
         paths
     }
-    fn show_unwatched(&self, data: &crate::store::Settings, show: &flick::library::Show) -> usize {
+    fn show_unwatched(
+        &self,
+        data: &crate::store::Settings,
+        show: &flick_core::library::Show,
+    ) -> usize {
         let revision = data.revision();
         let mut stats = self.show_stats.borrow_mut();
         if !stats
@@ -364,7 +368,7 @@ fn video_id(section: &'static str, path: &std::path::Path) -> ElementId {
     ElementId::from((section, gpui::hash(&path)))
 }
 
-fn show_id(show: &flick::library::Show) -> ElementId {
+fn show_id(show: &flick_core::library::Show) -> ElementId {
     ElementId::from((
         "show",
         gpui::hash(
@@ -457,7 +461,7 @@ fn validate_library_files(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
     let mut videos = Vec::with_capacity(paths.len());
     let mut errors = Vec::new();
     for path in paths {
-        match flick::library::canonical_video(&path) {
+        match flick_core::library::canonical_video(&path) {
             Ok(path) => videos.push(path),
             Err(error) => errors.push(format!("Could not add {}: {error:#}", path.display())),
         }
@@ -961,13 +965,13 @@ impl Flick {
                         {
                             torrents.push(path);
                         } else if path.is_dir() {
-                            match flick::library::scan_folder(&path) {
+                            match flick_core::library::scan_folder(&path) {
                                 Ok(found) => videos.extend(found),
                                 Err(error) => errors
                                     .push(format!("Could not add {}: {error:#}", path.display())),
                             }
                         } else {
-                            match flick::library::canonical_video(&path) {
+                            match flick_core::library::canonical_video(&path) {
                                 Ok(path) => videos.push(path),
                                 Err(error) => errors
                                     .push(format!("Could not add {}: {error:#}", path.display())),
@@ -1103,7 +1107,7 @@ impl Flick {
             && !self.quitting
             && let Some(path) = torrents.into_iter().next()
         {
-            self.resolve(flick::torrent::TorrentInput::File(path), cx);
+            self.resolve(flick_torrent::TorrentInput::File(path), cx);
             if self.resolving || self.remote_ui.save_to.remote_torrent.is_some() {
                 not_started -= 1;
             }
@@ -1135,7 +1139,7 @@ impl Flick {
             if !self.transfers_known
                 || self.downloads.iter().any(|download| {
                     &download.infohash == id
-                        && matches!(download.state, flick::torrent::TransferState::Checking)
+                        && matches!(download.state, flick_torrent::TransferState::Checking)
                 })
             {
                 self.error = Some(
@@ -1147,7 +1151,7 @@ impl Flick {
             if !delete_files
                 && self.downloads.iter().any(|download| {
                     &download.infohash == id
-                        && matches!(download.state, flick::torrent::TransferState::Error)
+                        && matches!(download.state, flick_torrent::TransferState::Error)
                 })
             {
                 self.error = Some(
@@ -1168,8 +1172,8 @@ impl Flick {
                         || file.verified_bytes != file.length
                         || matches!(
                             download.state,
-                            flick::torrent::TransferState::Checking
-                                | flick::torrent::TransferState::Error
+                            flick_torrent::TransferState::Checking
+                                | flick_torrent::TransferState::Error
                         )
                     {
                         self.store
@@ -1227,7 +1231,7 @@ impl Flick {
         if is_torrent_link(&query) {
             // Its files open on Downloads; the menu would cover them.
             self.search_menu = false;
-            self.resolve(flick::torrent::TorrentInput::Magnet(query), cx);
+            self.resolve(flick_torrent::TorrentInput::Magnet(query), cx);
             return;
         }
         // The search menu says how many characters an online search needs.
@@ -1249,7 +1253,7 @@ impl Flick {
 
     /// Resolves a torrent on the Save to choice for torrents: this Mac or
     /// a paired server.
-    pub(super) fn resolve(&mut self, input: flick::torrent::TorrentInput, cx: &mut Context<Self>) {
+    pub(super) fn resolve(&mut self, input: flick_torrent::TorrentInput, cx: &mut Context<Self>) {
         if self.resolving {
             return;
         }
@@ -1262,7 +1266,7 @@ impl Flick {
     /// Resolves a torrent with this Mac's transfer session.
     pub(super) fn resolve_locally(
         &mut self,
-        input: flick::torrent::TorrentInput,
+        input: flick_torrent::TorrentInput,
         cx: &mut Context<Self>,
     ) {
         if self.resolving {
@@ -1340,7 +1344,7 @@ impl Flick {
                             self.selected_files = torrent
                                 .files
                                 .iter()
-                                .filter(|f| flick::library::is_video(&f.relative_path))
+                                .filter(|f| flick_core::library::is_video(&f.relative_path))
                                 .map(|f| f.index)
                                 .collect();
                             if self.selected_files.is_empty() {
@@ -1413,8 +1417,8 @@ impl Flick {
                     for download in &downloads {
                         if matches!(
                             download.state,
-                            flick::torrent::TransferState::Checking
-                                | flick::torrent::TransferState::Error
+                            flick_torrent::TransferState::Checking
+                                | flick_torrent::TransferState::Error
                         ) {
                             continue;
                         }
@@ -1572,7 +1576,7 @@ impl Flick {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { flick::library::scan_folder(&path) })
+                .spawn(async move { flick_core::library::scan_folder(&path) })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 let outcome = match result {
@@ -2079,8 +2083,8 @@ impl Flick {
             .filter(|d| {
                 matches!(
                     d.state,
-                    flick::torrent::TransferState::Downloading
-                        | flick::torrent::TransferState::Checking
+                    flick_torrent::TransferState::Downloading
+                        | flick_torrent::TransferState::Checking
                 )
             })
             .count()
@@ -3056,7 +3060,7 @@ impl Flick {
     /// Whether the search text is a link to download rather than words.
     fn query_is_link(&self) -> bool {
         let query = self.query.trim();
-        is_torrent_link(query) || flick::fetch::web_link(query).is_some()
+        is_torrent_link(query) || flick_fetch::web_link(query).is_some()
     }
 
     /// The search words as the page filters and their empty states both
@@ -3078,12 +3082,12 @@ impl Flick {
                 "Magnet link · See its files before downloading".into(),
             )));
         }
-        Some(match flick::fetch::web_link(query)? {
-            Ok(link @ flick::fetch::WebLink::Archive(_)) => Ok((
+        Some(match flick_fetch::web_link(query)? {
+            Ok(link @ flick_fetch::WebLink::Archive(_)) => Ok((
                 format!("Download from {}", link.site()),
                 "Choose files first".into(),
             )),
-            Ok(link @ flick::fetch::WebLink::Page(_)) => Ok((
+            Ok(link @ flick_fetch::WebLink::Page(_)) => Ok((
                 format!("Download video from {}", link.site()),
                 query.to_owned(),
             )),
@@ -4647,7 +4651,7 @@ impl Flick {
         &self,
         index: usize,
         (cols, count): (usize, usize),
-        show: &flick::library::Show,
+        show: &flick_core::library::Show,
         width: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -5249,11 +5253,11 @@ impl Flick {
                 let all_paused = self
                     .downloads
                     .iter()
-                    .all(|d| d.state == flick::torrent::TransferState::Paused)
+                    .all(|d| d.state == flick_torrent::TransferState::Paused)
                     && machines.iter().all(|m| {
                         m.transfers
                             .iter()
-                            .all(|row| row.phase == flick::remote::protocol::TransferPhase::Paused)
+                            .all(|row| row.phase == flick_remote::protocol::TransferPhase::Paused)
                     });
                 page = page.child(
                     h_flex()
@@ -5326,10 +5330,10 @@ impl Flick {
 
     fn transfer_row(
         &self,
-        download: &flick::torrent::TransferSnapshot,
+        download: &flick_torrent::TransferSnapshot,
         cx: &Context<Self>,
     ) -> AnyElement {
-        use flick::torrent::TransferState;
+        use flick_torrent::TransferState;
         let id = download.infohash.clone();
         let paused = matches!(download.state, TransferState::Paused | TransferState::Error);
         let playable = download.files.iter().find(|file| {
@@ -5339,7 +5343,7 @@ impl Flick {
                     download.state,
                     TransferState::Checking | TransferState::Error
                 )
-                && flick::library::is_video(&file.path)
+                && flick_core::library::is_video(&file.path)
         });
         let mut actions = h_flex().flex_wrap().gap_2();
         if let Some(file) = playable {
@@ -5367,7 +5371,7 @@ impl Flick {
                 && file.selected
                 && file.verified_bytes < file.length
                 && download.state == TransferState::Downloading
-                && flick::library::is_video(&file.path)
+                && flick_core::library::is_video(&file.path)
         });
         if let Some(file) = streamable {
             let path = file.path.clone();
@@ -5827,7 +5831,7 @@ impl Flick {
         )
     }
 
-    fn torrent_sheet(&self, torrent: &flick::torrent::ResolvedTorrent, cx: &Context<Self>) -> Div {
+    fn torrent_sheet(&self, torrent: &flick_torrent::ResolvedTorrent, cx: &Context<Self>) -> Div {
         let t = cx.theme().clone();
         let total = torrent.files.iter().map(|file| file.length).sum::<u64>();
         let mut rows = self.torrent_save_to(cx).into_iter().collect::<Vec<_>>();
@@ -5997,7 +6001,7 @@ fn submitted(sent: Result<(), String>) -> (bool, Option<String>) {
 fn search_menu_online<'a>(
     query: &str,
     searching: bool,
-    results: Option<&'a flick::catalog::SearchResults>,
+    results: Option<&'a flick_torrent::catalog::SearchResults>,
     error: Option<&str>,
 ) -> Option<Online<'a>> {
     if query.chars().count() < MIN_ONLINE_QUERY {
@@ -6155,7 +6159,7 @@ pub(super) fn card_grid(cards: Vec<AnyElement>, cols: usize, gap: f32) -> Div {
 }
 
 /// Where an online result comes from and how it downloads.
-pub(super) fn result_detail(result: &flick::catalog::SearchResult) -> String {
+pub(super) fn result_detail(result: &flick_torrent::catalog::SearchResult) -> String {
     if result.archive_id.is_some() {
         format!(
             "{} · Downloads over HTTPS · choose files first",
@@ -6406,8 +6410,8 @@ pub(super) struct RowFigures {
 }
 
 impl RowFigures {
-    pub(super) fn local(download: &flick::torrent::TransferSnapshot) -> Self {
-        use flick::torrent::TransferState;
+    pub(super) fn local(download: &flick_torrent::TransferSnapshot) -> Self {
+        use flick_torrent::TransferState;
         Self {
             name: download.name.clone(),
             state: match download.state {
@@ -6429,8 +6433,8 @@ impl RowFigures {
         }
     }
 
-    pub(super) fn remote(row: &flick::remote::protocol::TransferRow) -> Self {
-        use flick::remote::protocol::TransferPhase;
+    pub(super) fn remote(row: &flick_remote::protocol::TransferRow) -> Self {
+        use flick_remote::protocol::TransferPhase;
         Self {
             name: row.name.clone(),
             state: match row.phase {
@@ -7145,7 +7149,7 @@ mod tests {
 
     #[test]
     fn the_search_menu_shows_one_online_state_at_a_time() {
-        use flick::catalog::SearchResults;
+        use flick_torrent::catalog::SearchResults;
         let empty = SearchResults {
             items: Vec::new(),
             unavailable: Vec::new(),

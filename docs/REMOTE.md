@@ -16,7 +16,7 @@
 You need Rust (the repository pins 1.99.0 in `rust-toolchain.toml`). No Xcode, GPUI, libmpv, or FFmpeg is needed:
 
 ```sh
-cargo build --locked --release --no-default-features --bin flick-serve
+cargo build --locked --release --package flick-serve
 ./target/release/flick-serve --help
 ```
 
@@ -168,7 +168,7 @@ Treat the string like a password. To revoke every paired Flick, run `flick-serve
 `scripts/install-flick-serve.sh` installs a launchd agent for the current user from [packaging/macos/com.flick.serve.plist](../packaging/macos/com.flick.serve.plist):
 
 ```sh
-cargo build --locked --release --no-default-features --bin flick-serve
+cargo build --locked --release --package flick-serve
 scripts/install-flick-serve.sh                                     # serves --library
 scripts/install-flick-serve.sh -- --folder /Volumes/Media/Films     # or folders
 scripts/install-flick-serve.sh -- --folder "$HOME/Movies" --allow-downloads \
@@ -212,7 +212,7 @@ If your media is on an external drive, macOS may ask the first time whether `fli
 Installed on the Mac mini (macOS 27.2, Tailscale address `100.98.200.69`) with:
 
 ```sh
-cargo build --locked --release --no-default-features --bin flick-serve
+cargo build --locked --release --package flick-serve
 scripts/install-flick-serve.sh -- --folder "$HOME/Movies/flick-test" --allow-downloads \
   --download-dir "$HOME/Movies/flick-test/downloads" --share-root "$HOME/Movies/flick-test" --links
 ```
@@ -263,7 +263,7 @@ Do not put the token in a URL; only the `Authorization` header is accepted.
 
 ## HTTP interface
 
-All paths are under `/v1` and need the bearer token, except `hello` and `pair`. Every error is JSON, `{"message": "…"}`. The types are in `apps/desktop/src/remote/protocol.rs`.
+All paths are under `/v1` and need the bearer token, except `hello` and `pair`. Every error is JSON, `{"message": "…"}`. The types are in `crates/flick-remote/src/protocol.rs`.
 
 Without the token, rate-limited to 30 requests a minute per address and route (`429` with `Retry-After` beyond that):
 

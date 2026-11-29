@@ -117,9 +117,9 @@ pub(super) enum Online<'a> {
     /// Not searched for this text yet: offer to.
     Offer,
     /// Running. Results that have arrived are listed above the spinner.
-    Searching(&'a [flick::catalog::SearchResult]),
+    Searching(&'a [flick_torrent::catalog::SearchResult]),
     /// Finished with results.
-    Found(&'a [flick::catalog::SearchResult]),
+    Found(&'a [flick_torrent::catalog::SearchResult]),
     /// Finished, and nothing was found.
     NoResults,
     /// Failed, or every source that answered was unavailable: say why and
@@ -133,7 +133,7 @@ pub(super) enum Online<'a> {
 pub(super) fn online_state<'a>(
     searched: bool,
     searching: bool,
-    results: Option<&'a flick::catalog::SearchResults>,
+    results: Option<&'a flick_torrent::catalog::SearchResults>,
     error: Option<&str>,
 ) -> Online<'a> {
     if !searched {
@@ -228,7 +228,7 @@ impl Flick {
     fn palette_online(&self, query: &str) -> Option<Online<'_>> {
         if query.chars().count() < 3
             || is_torrent_link(query)
-            || flick::fetch::web_link(query).is_some()
+            || flick_fetch::web_link(query).is_some()
         {
             return None;
         }
@@ -258,8 +258,8 @@ impl Flick {
             items.extend(self.download_to_items(Sheet::Torrent));
             return items;
         }
-        if let Some(link) = flick::fetch::web_link(&query) {
-            let page = matches!(link, Ok(flick::fetch::WebLink::Page(_)));
+        if let Some(link) = flick_fetch::web_link(&query) {
+            let page = matches!(link, Ok(flick_fetch::WebLink::Page(_)));
             if let Ok(link) = &link {
                 items.push(Item {
                     section: "Play",
@@ -272,7 +272,7 @@ impl Flick {
                 });
             }
             let (title, detail) = match link {
-                Ok(link @ flick::fetch::WebLink::Archive(_)) => (
+                Ok(link @ flick_fetch::WebLink::Archive(_)) => (
                     format!("Download from {}", link.site()),
                     "Choose files first".to_owned(),
                 ),
@@ -655,7 +655,7 @@ impl Flick {
                 }
             }
             Action::Link if is_torrent_link(&query) => {
-                self.resolve(flick::torrent::TorrentInput::Magnet(query), cx)
+                self.resolve(flick_torrent::TorrentInput::Magnet(query), cx)
             }
             Action::Link => {
                 self.search_link(&query, cx);
@@ -669,7 +669,7 @@ impl Flick {
                 };
                 self.remote.remember_destination(sheet, Some(server));
                 if sheet == Sheet::Torrent {
-                    self.resolve(flick::torrent::TorrentInput::Magnet(query), cx)
+                    self.resolve(flick_torrent::TorrentInput::Magnet(query), cx)
                 } else {
                     self.search_link(&query, cx);
                 }
@@ -1010,7 +1010,7 @@ fn palette_choice(click: Option<&ClickEvent>) -> player_ui::Origin {
 mod tests {
     use super::*;
     use crate::motion::{LOADING_DELAY, LOADING_MIN};
-    use flick::catalog::{SearchResult, SearchResults};
+    use flick_torrent::catalog::{SearchResult, SearchResults};
     use gpui::{KeyboardClickEvent, MouseClickEvent};
 
     #[test]

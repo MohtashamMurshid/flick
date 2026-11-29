@@ -122,7 +122,7 @@ impl Flick {
                 (window.viewport_size(), window.scale_factor())
             })
             .ok()?;
-        Some(flick::presentation::target_size(
+        Some(flick_core::presentation::target_size(
             f32::from(bounds.width),
             f32::from(bounds.height),
             scale,

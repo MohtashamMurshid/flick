@@ -35,7 +35,7 @@ use crate::{
     video_frame_ui::VideoFrameView,
 };
 use chrome_ui::{h_flex, v_flex};
-use flick::remote::protocol::Quality;
+use flick_remote::protocol::Quality;
 use gpui::{
     AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity,
     ExternalPaths, FocusHandle, Focusable, KeyDownEvent, MouseButton, ObjectFit, PathPromptOptions,
@@ -196,7 +196,7 @@ enum Menu {
 struct SubtitleSearch {
     generation: u64,
     searching: bool,
-    results: Option<Result<Vec<flick::subtitles::SubtitleResult>, String>>,
+    results: Option<Result<Vec<flick_fetch::subtitles::SubtitleResult>, String>>,
     /// The file being downloaded.
     downloading: Option<u64>,
 }
@@ -429,13 +429,13 @@ pub struct Flick {
     query: String,
     search_generation: u64,
     searching: bool,
-    search_results: Option<flick::catalog::SearchResults>,
+    search_results: Option<flick_torrent::catalog::SearchResults>,
     services: Services,
-    downloads: Vec<flick::torrent::TransferSnapshot>,
+    downloads: Vec<flick_torrent::TransferSnapshot>,
     delete_transfer: Option<String>,
     checking_share: Option<PathBuf>,
     resolving: bool,
-    pending_torrent: Option<flick::torrent::ResolvedTorrent>,
+    pending_torrent: Option<flick_torrent::ResolvedTorrent>,
     selected_files: HashSet<usize>,
     download_folder: PathBuf,
     shared_magnet: Option<String>,
@@ -1203,13 +1203,13 @@ impl Flick {
             .extension()
             .is_some_and(|v| v.eq_ignore_ascii_case("torrent"))
         {
-            self.resolve(flick::torrent::TorrentInput::File(path), cx);
+            self.resolve(flick_torrent::TorrentInput::File(path), cx);
             return;
         }
         if let Some(value) = path.to_str()
             && value.starts_with("magnet:")
         {
-            self.resolve(flick::torrent::TorrentInput::Magnet(value.to_owned()), cx);
+            self.resolve(flick_torrent::TorrentInput::Magnet(value.to_owned()), cx);
             return;
         }
         self.open_generation = self.open_generation.wrapping_add(1);
@@ -1342,7 +1342,7 @@ impl Flick {
         }
         // Opens still on their way, local or remote, must not replace this.
         self.open_generation = self.open_generation.wrapping_add(1);
-        let title = match flick::fetch::web_link(&url) {
+        let title = match flick_fetch::web_link(&url) {
             Some(Ok(link)) => format!("{} video", link.site()),
             _ => url.clone(),
         };
@@ -1351,7 +1351,7 @@ impl Flick {
             return;
         };
         set_network_profile(player, None);
-        if let Ok(tools) = flick::fetch::ytdlp::Tools::discover()
+        if let Ok(tools) = flick_fetch::ytdlp::Tools::discover()
             && let Some(path) = tools.ytdlp.to_str()
         {
             let _ =
@@ -1450,7 +1450,7 @@ impl Flick {
     /// libmpv's own tracks are listed instead.
     pub(crate) fn remote_audio_choices(
         &self,
-    ) -> (Vec<flick::remote::protocol::AudioTrack>, Option<u32>) {
+    ) -> (Vec<flick_remote::protocol::AudioTrack>, Option<u32>) {
         let Some(remote) = self.remote_source() else {
             return (Vec::new(), None);
         };
@@ -2283,7 +2283,7 @@ impl Flick {
                     file.selected
                         && file.path == path
                         && (file.verified_bytes < file.length
-                            || matches!(download.state, flick::torrent::TransferState::Checking))
+                            || matches!(download.state, flick_torrent::TransferState::Checking))
                 })
                 .map(|file| (download.infohash.clone(), file.index))
         })
@@ -2299,8 +2299,8 @@ impl Flick {
                         || file.verified_bytes < file.length
                         || matches!(
                             download.state,
-                            flick::torrent::TransferState::Checking
-                                | flick::torrent::TransferState::Error
+                            flick_torrent::TransferState::Checking
+                                | flick_torrent::TransferState::Error
                         )
                 })
             })
@@ -2703,7 +2703,7 @@ impl Flick {
             let width = f32::from(bounds.size.width).max(1.);
             let height = f32::from(bounds.size.height).max(1.);
             pip_target.unwrap_or_else(|| {
-                flick::presentation::target_size(width, height, window.scale_factor())
+                flick_core::presentation::target_size(width, height, window.scale_factor())
             })
         } else {
             (0, 0)
@@ -3131,7 +3131,7 @@ impl Flick {
                         .flatten()
                         .flatten()
                         .map(|entry| entry.path())
-                        .filter(|path| flick::library::is_video(path) && path.is_file())
+                        .filter(|path| flick_core::library::is_video(path) && path.is_file())
                         .collect();
                     videos.sort_by(|a, b| crate::queue::natural_order(a, b));
                     videos
@@ -3183,7 +3183,7 @@ impl Flick {
     /// Opens the OpenSubtitles search with the video's title filled in.
     fn find_subtitles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.source().map(Source::title).unwrap_or_default();
-        let query = flick::subtitles::query_from_title(&title);
+        let query = flick_fetch::subtitles::query_from_title(&title);
         self.subtitle_query
             .update(cx, |field, cx| field.set_value(query, cx));
         self.menu = Some(Menu::FindSubtitles);
@@ -3244,7 +3244,7 @@ impl Flick {
 
     fn download_subtitle(
         &mut self,
-        result: flick::subtitles::SubtitleResult,
+        result: flick_fetch::subtitles::SubtitleResult,
         cx: &mut Context<Self>,
     ) {
         let fallback = thumbnail_cache()
@@ -4196,7 +4196,7 @@ mod tests {
             video_id: "v".into(),
             title: "Clip".into(),
             duration: 90.,
-            quality: flick::remote::protocol::Quality::Low720,
+            quality: flick_remote::protocol::Quality::Low720,
             base_url: "http://100.98.200.69:47117".into(),
             token: "t0ken".into(),
         };

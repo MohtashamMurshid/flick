@@ -1,7 +1,7 @@
 //! What the player is playing: a file on this machine, a video on a paired
 //! remote library streamed over HTTP, or a web video streamed from its link.
 
-use flick::remote::protocol::{self, AudioTrack, Quality};
+use flick_remote::protocol::{self, AudioTrack, Quality};
 use std::{
     fmt,
     path::{Path, PathBuf},

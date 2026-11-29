@@ -259,6 +259,46 @@ Tested on `fix-33b` (branched from `86e2423`), on the Mac mini. `main` then move
 - `apps/desktop/tests/playback_actor_backend` got its `EndFile` matches updated but wasn't run. It fails to build with the same 19 errors at `86e2423` (`crate::video_adjust`, `crate::theme`, `AudioDevice`, and others), unrelated to this change.
 - No interactive playback with audio. No release build, and no build with full Xcode.
 
+#### Merged with main after #31
+
+`main` gained #31, which split the shared code into crates. The code from this PR moved to the crate paths: `flick::catalog::` is now `flick_torrent::catalog::`, and `flick::fetch::` is now `flick_fetch::`, with the rest following #31's rewrites. After the merge, `cargo fmt --all -- --check`, clippy with `-D warnings` (the workspace with `runtime-shaders`, and `--no-default-features`), and `cargo test --locked --features runtime-shaders --workspace` passed.
+
+### Workspace crates, step 2 of 2, on 2026-11-29
+
+The shared code that never touches GPUI or libmpv is now in four crates, and `flick-serve` is its own app:
+- **`crates/flick-core`:** `library` and `presentation`.
+- **`crates/flick-fetch`:** link downloads, `subtitles`, and the `flick-fetch` diagnostic.
+- **`crates/flick-torrent`:** transfers, `catalog`, and the `flick-transfer` diagnostic.
+- **`crates/flick-remote`:** the protocol and server.
+- **`apps/serve`:** `flick-serve`. Its end-to-end tests moved there with it, because they start its binary (`CARGO_BIN_EXE_flick-serve`).
+
+The rest of the change:
+- **Dependencies and versions:** the root manifest lists every shared dependency version once in `[workspace.dependencies]`. Every crate inherits the workspace version, and `knope.toml` bumps all six `Cargo.lock` entries together.
+- **CI:** the job that skips the desktop app is now "Crates without desktop". It lints and tests everything but the desktop app (`--workspace --exclude flick`) and checks their dependency tree for GPUI. That replaces `--no-default-features`.
+- **Commands:** `cargo run` needs `--package flick` in the workspace. The README, CONTRIBUTING, TRANSFERS, REMOTE, and the serve installer say so.
+
+Tested on branch `t3/workspace-crates`, on top of `t3/monorepo-layout`, on the Mac mini:
+
+- **Rust checks**
+  - `cargo fmt --all -- --check` passed.
+  - `cargo clippy --locked --workspace --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --workspace --no-default-features --all-targets -- -D warnings` passed.
+  - Both test runs passed with the same totals as before the split:
+    - library unit tests: 141, now 7 in `flick-core`, 51 in `flick-fetch` (1 ignored), 62 in `flick-remote`, and 21 in `flick-torrent`
+    - desktop unit tests (`runtime-shaders` run): 342, 17 ignored
+    - integration tests: 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer
+- **Dependency isolation:** `cargo tree --workspace --exclude flick` contains no `gpui`, `blade-graphics`, `cocoa`, `metal`, or `winit`, and the desktop app's tree does contain `gpui`.
+- **Knope 0.24.0:** `knope --validate` passed. A dry run with a throwaway patch changeset would set the workspace version and the `flick`, `flick-core`, `flick-fetch`, `flick-remote`, `flick-serve`, and `flick-torrent` entries in `Cargo.lock` to 0.1.2.
+- **Lint:** actionlint 1.7.12 passed on the workflows. ShellCheck 0.11.0 passed on the scripts this change touches. `scripts/make-test-video.sh` has an SC2016 info note on `main` too, and CI doesn't check that file.
+- **Not done:** no release build or package was made from this layout. The `macos-package` job and `release.yml` build `--package flick` the same way they did in step 1.
+
+#### Merged with main after #35
+
+`main` gained #32 (the shorter README) and #35 (overlays and feedback). The README now matches `main`'s, which already says `cargo run --locked --package flick`. #35's new code was moved to the crate paths: `flick::catalog::` is now `flick_torrent::catalog::`, and `flick::fetch::` is now `flick_fetch::`. After the merge, `cargo fmt --all -- --check` passed. `cargo clippy --locked --all-targets -- -D warnings` passed for the workspace with `runtime-shaders`, and for `--workspace --exclude flick`. `cargo test --locked --features runtime-shaders --workspace` passed.
+
+#### Merged with main after #34
+
+`main` gained #34 (library, import, and Downloads states). The only code conflict was `fetch_ui.rs`'s imports, which now take both sides. After the merge, `cargo fmt --all -- --check`, clippy with `-D warnings` (the workspace with `runtime-shaders`, and `--workspace --exclude flick`), and `cargo test --locked --features runtime-shaders --workspace` passed.
+
 ### Library, import, and Downloads states on 2026-11-29
 
 Batch 3 of the motion and state work, stacked on the workspace layout (#29) and the motion foundation (#30). It fixes the council's library findings.

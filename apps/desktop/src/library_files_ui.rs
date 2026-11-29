@@ -605,7 +605,7 @@ impl Flick {
             .collect();
         if self.downloads.iter().any(|download| {
             owners.contains(&download.infohash)
-                && matches!(download.state, flick::torrent::TransferState::Checking)
+                && matches!(download.state, flick_torrent::TransferState::Checking)
         }) {
             if let Some(dialog) = &mut self.library_files_state.dialog {
                 dialog.phase = DeletePhase::Failed("Wait until file checking finishes, then retry Delete. Your file and its transfer were kept.".into());
@@ -615,7 +615,7 @@ impl Flick {
         }
         if self.downloads.iter().any(|download| {
             owners.contains(&download.infohash)
-                && matches!(download.state, flick::torrent::TransferState::Error)
+                && matches!(download.state, flick_torrent::TransferState::Error)
         }) {
             if let Some(dialog) = &mut self.library_files_state.dialog {
                 dialog.phase = DeletePhase::Failed("Resume this transfer in Downloads so its files can be verified, then retry Delete. Your file and its transfer were kept.".into());
@@ -633,7 +633,7 @@ impl Flick {
             for file in &download.files {
                 if matches!(
                     download.state,
-                    flick::torrent::TransferState::Checking | flick::torrent::TransferState::Error
+                    flick_torrent::TransferState::Checking | flick_torrent::TransferState::Error
                 ) || !file.selected
                     || file.verified_bytes != file.length
                 {

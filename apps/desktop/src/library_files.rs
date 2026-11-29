@@ -3,7 +3,7 @@
 //! A latest-model mailbox and bounded, coalesced event/result mailboxes keep a
 //! busy directory from growing queues. Native watches are nonrecursive. Only
 //! failed/unavailable watches get periodic polling; startup/focus are explicit.
-use flick::library::FileLocation;
+use flick_core::library::FileLocation;
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::{
     collections::{HashMap, HashSet, VecDeque},

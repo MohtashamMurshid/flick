@@ -7,7 +7,7 @@
 //! code into a pairing string, and a UDP magic packet to wake a machine.
 
 use anyhow::{Context, Result, bail};
-use flick::remote::protocol::{self, ErrorBody, Hello, PairReply, PairRequest, Pairing};
+use flick_remote::protocol::{self, ErrorBody, Hello, PairReply, PairRequest, Pairing};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -38,7 +38,7 @@ pub struct FoundFlick {
 }
 
 /// Where the Tailscale command line is looked for, in order (the same list
-/// as `flick::remote::bind`).
+/// as `flick_remote::bind`).
 const TAILSCALE_COMMANDS: [&str; 3] = [
     "tailscale",
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
@@ -867,7 +867,7 @@ mod tests {
         for peer in &peers {
             assert!(!peer.host.is_empty());
             assert!(!peer.host.contains('.'), "{}", peer.host);
-            assert!(flick::remote::bind::is_tailscale(peer.ip), "{}", peer.ip);
+            assert!(flick_remote::bind::is_tailscale(peer.ip), "{}", peer.ip);
         }
         let online = peers.iter().filter(|peer| peer.online).count();
         println!("{} peers, {online} online", peers.len());

@@ -59,7 +59,7 @@ Exactly one complete notarization set, or none, must be present. Partial or conf
 
 ## What the script does
 
-1. Runs `cargo build --locked --release` unless `--skip-build` is given.
+1. Runs `cargo build --locked --release --package flick` unless `--skip-build` is given.
 2. Copies `target/release/flick` to `Contents/MacOS/flick`.
 3. Starting from libmpv and the executable, reads `LC_LOAD_DYLIB`, `LC_LOAD_WEAK_DYLIB`, `LC_REEXPORT_DYLIB`, and `LC_RPATH` with `otool -l`. It resolves absolute, `@rpath/`, and `@loader_path/` install names and copies every library outside `/usr/lib` and `/System` into `Contents/Frameworks`. Each file is named after its install name, such as `libavcodec.61.dylib` and `libmpv.2.dylib`. Framework binaries, such as Python's from VapourSynth, get a `.dylib` suffix. The copies are flat: two different libraries with the same name stop the script.
 4. Rewrites install names with `install_name_tool`. Each library's id becomes `@rpath/NAME`, and each dependency on a bundled library becomes `@loader_path/NAME`, so no rpath is needed. Rpaths outside the OS are deleted. The executable links nothing outside the OS today; if it ever does, those references become `@executable_path/../Frameworks/NAME`. `dylibbundler` is not used.
@@ -107,7 +107,7 @@ Every binary is signed with the hardened runtime, which notarization requires. T
 
 ## Document types
 
-`Info.plist` declares Flick as an alternate viewer for every video type that `apps/desktop/src/library.rs` accepts and for `.torrent` files. Types with system identifiers use `LSItemContentTypes`. MKV, WebM, FLV, OGV, VOB, and the MPEG transport streams also have an extension list, because some macOS versions lack identifiers for them. The rank is `Alternate`, so Flick appears under Open With without taking over existing defaults.
+`Info.plist` declares Flick as an alternate viewer for every video type that `crates/flick-core/src/library.rs` accepts and for `.torrent` files. Types with system identifiers use `LSItemContentTypes`. MKV, WebM, FLV, OGV, VOB, and the MPEG transport streams also have an extension list, because some macOS versions lack identifiers for them. The rank is `Alternate`, so Flick appears under Open With without taking over existing defaults.
 
 Flick does not yet handle macOS's open-documents event. GPUI 0.2.2 delivers it through `App::on_open_urls`, which `apps/desktop/src/main.rs` does not register. Choosing Flick in Open With therefore launches it without opening the file. Paths given on the command line work. Handling this requires a change in `apps/desktop/src/main.rs`.
 
