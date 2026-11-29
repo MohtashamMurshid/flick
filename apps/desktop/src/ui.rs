@@ -108,7 +108,7 @@ enum View {
     Onboarding,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Home,
     Videos,
@@ -441,7 +441,10 @@ pub struct Flick {
     shared_magnet: Option<String>,
     /// Downloads from pasted web links.
     fetches: fetch_ui::Fetches,
-    importing: bool,
+    /// Adding videos to the library, and what the last import found.
+    import: library_ui::Import,
+    /// The switch the pointer last toggled, which slides its knob.
+    switch_slide: Option<chrome_ui::SwitchSlide>,
     /// Set when a control inside a title bar is pressed, so the title bar
     /// does not start a window move.
     control_pressed: bool,
@@ -799,7 +802,8 @@ impl Flick {
             download_folder,
             shared_magnet: None,
             fetches: Default::default(),
-            importing: false,
+            import: Default::default(),
+            switch_slide: None,
             control_pressed: false,
             titlebar_pressed: false,
             should_move: false,
@@ -1259,14 +1263,8 @@ impl Flick {
             if self.view == View::Player {
                 self.handle(Control::Library, window, cx);
             }
+            // The pending-open notice and the downloads notice say why.
             self.pending_open = Some(path);
-            if let crate::services::TransferAvailability::Unavailable { message, .. } =
-                &self.transfer_availability
-            {
-                self.error = Some(format!(
-                    "This video's download state is unavailable: {message}. Restore access to the download folder, then choose Retry downloads."
-                ));
-            }
             cx.notify();
             return;
         }
@@ -2909,7 +2907,7 @@ impl Flick {
             // Opening the library asks every paired server for its videos.
             self.remote.refresh(&self.store.data);
         }
-        self.page = page;
+        self.set_page(page);
         self.search_menu = false;
         self.close_menus();
         if page == Page::Downloads {
@@ -2926,7 +2924,7 @@ impl Flick {
         if cx.theme().style == crate::theme::Style::Gnome
             && !matches!(self.page, Page::Home | Page::Videos)
         {
-            self.page = Page::Home;
+            self.set_page(Page::Home);
         }
         self.search_menu = !self.query.trim().is_empty();
         self.search_open = true;

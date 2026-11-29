@@ -178,13 +178,15 @@ Everything above is evidence for `86e2423`. The council's round 2 (GPT Sol 6/10,
 - **Timeline hover** keeps the pointer's spot when the timeline's bounds change, measuring it again from the window position. It ends only when the pointer is off the timeline. `player_ui::PreviewRequests` forgets a cancelled request's time, drops its late answer, and shows an image only with the time it was decoded for.
 - **Deleting the playing file** returns focus to the window. Picture in picture settles its chrome and buffering fades when reduce motion is on.
 
-Tested on `fix-33b` (branched from `86e2423`), on the Mac mini. `main` then moved to `d327c78` (#35, overlays and feedback), and was merged in:
+Tested on `fix-33b` (branched from `86e2423`), on the Mac mini. `main` then moved twice, and both were merged in: to `d327c78` (#35, overlays and feedback), then `1a4efd7` (#34, library states).
 - **Conflicts:** in `chrome_ui.rs`, `library_ui.rs`, `palette_ui.rs`, `player_ui.rs`, `ui.rs`, and this file. The fixes kept their handlers, and #35's `overlays.clicked(event)` calls were kept beside them.
 - **Title-bar panels:** #35 shows hidden controls at once when a title-bar panel opens, through `controls_at_once`, keyed on the old fade's `controls_changes` counter. `set_controls_shown` now jumps `controls_fade` to shown for it instead, and the field is gone.
-- **After the merge:** formatting, both Clippy configurations, `cargo test --locked --features runtime-shaders --all-targets` (141 library, 390 desktop with 18 ignored, and every integration test), and the 13 real-libmpv tests passed.
-- **Captures:** all taken before the merge.
+- **#34's conflicts:** in `motion.rs` (its `SWITCH_SLIDE` beside the preview timings, and its public `Fade::running_at` beside `visible`) and this file.
+- **After the #35 merge:** formatting, both Clippy configurations, `cargo test --locked --features runtime-shaders --all-targets` (141 library, 390 desktop with 18 ignored, and every integration test), and the 13 real-libmpv tests passed.
+- **After the #34 merge:** formatting, both Clippy configurations, and the same `cargo test` (141 library, 415 desktop with 18 ignored, and every integration test), and the 13 real-libmpv tests passed again.
+- **Captures:** all taken before the merges.
 
-**Backend and unit checks** (before the merge)
+**Backend and unit checks** (before the merges)
 - `cargo fmt --all -- --check` passed. `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
 - `cargo test --locked --features runtime-shaders --all-targets` passed:
   - 141 library unit tests
@@ -256,6 +258,284 @@ Tested on `fix-33b` (branched from `86e2423`), on the Mac mini. `main` then move
 - No reduce-motion or light-scheme captures, and no capture of an audio-only or undecodable-video open in the app (the real-libmpv test covers the backend).
 - `apps/desktop/tests/playback_actor_backend` got its `EndFile` matches updated but wasn't run. It fails to build with the same 19 errors at `86e2423` (`crate::video_adjust`, `crate::theme`, `AudioDevice`, and others), unrelated to this change.
 - No interactive playback with audio. No release build, and no build with full Xcode.
+
+### Library, import, and Downloads states on 2026-11-29
+
+Batch 3 of the motion and state work, stacked on the workspace layout (#29) and the motion foundation (#30). It fixes the council's library findings.
+- **Posters:** a poster still loading shows its placeholder instead of black. GPUI's `img()` draws nothing for its first 200 ms. The frame now carries the placeholder's own fill, set one pixel in so it can't ring a loaded poster's anti-aliased edge. The image has an ID so `with_loading` works, and gets the placeholder for both `with_loading` and `with_fallback`. The remote card does the same. Its image is already decoded, so it needs only the fallback. Posters don't fade in on arrival. While posters are being extracted, every arrival would keep the root library view drawing at display rate.
+- **Empty states:** `empty_state` takes dynamic text, an icon slot that can hold a spinner without changing size, and a row of actions:
+  - an empty library: Add Folder… and Add Videos…
+  - a filter or search that matches nothing: Show All Videos, or Clear Search on Shows
+  - empty History: Browse All Videos, or Open Video… when the library is empty
+  - empty Downloads: Paste Link and Share Files…
+
+  Home hides "See All" when Recently Added is empty.
+- **Imports:** one `Import` state, idle, running, or nothing found, replaces the `importing` flag in `ui.rs`. It counts overlapping imports.
+  - The welcome screen stays up during an import into an empty library, and its drop area is the only status area. The spinner joins after `LOADING_DELAY` and stays at least `LOADING_MIN`.
+  - An import that found nothing says "No supported videos in *folder*" there, on the empty library page, or on empty Shows, with Choose Another Folder. On other pages it's a notice.
+  - A finished import calls `show_status("Added N videos")`, or "Already in your library". Batch 2 draws the status in the library.
+  - The import's notice, on every page that doesn't draw the import itself, waits for `LOADING_DELAY` and stays for `LOADING_MIN`, through `motion::Delayed`.
+  - Dropping only torrent files doesn't touch the import state.
+- **Downloads:** `DownloadsEmpty` picks the page's empty state:
+  - "Checking saved downloads…" with the spinner while transfers are checking, or ready with no list yet, after `LOADING_DELAY` and for at least `LOADING_MIN`
+  - the reason with **Retry** when they're unavailable. Other pages show the reason in a notice with Retry downloads.
+  - "No transfers yet" only once the list has arrived empty
+- **Link download rows:**
+  - Try Again keeps the row's place and its element key, and shows "Retrying…" until the new attempt passes its start. The attempt gets a new service ID, so a late event from the failed attempt can't touch it.
+  - Waits with no percentage show a static dashed track, one painted element, instead of an empty bar, through `motion::Delayed`: starting, processing, verifying, downloading with no known size, and a remote "Starting…" or "Processing…".
+  - Failed local, remote, and torrent rows show `circle-alert`.
+- **Switch:** a click slides the knob over `motion::SWITCH_SLIDE` (120 ms) with `ease_out`, from a `motion::Fade`, so a second click mid-slide turns back from where the knob is. One track takes its color from the same progress. It never animates when Settings opens, when toggled from the keyboard, or under reduce motion.
+- **Buttons:** `button_frame` has an instant `.active()` style for each of the seven styles:
+  - a step darker than hover on macOS, GNOME, and the company styles
+  - a step away from the label on Windows, with the label kept opaque
+  - Lemon UI's face pressed onto its frame on PostHog
+
+Outside this batch's files, in `ui.rs` only: the `Flick` struct's `importing` field became `import`, and a `switch_slide` field was added. In `page_body`'s notices: the import notice reads the new state, and the Downloads notice is derived from `transfer_availability`.
+
+Tested on branch `t3/polish-library-states` from `d36c8dc`, on the Mac mini:
+
+- **Checks**
+  - `cargo fmt --all -- --check` passed.
+  - `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+  - `cargo test --locked --features runtime-shaders --all-targets` passed: 141 library unit tests and 350 desktop unit tests (17 ignored), plus 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests.
+- **Five new unit tests:**
+  - an import's outcome: added, already there, nothing found by folder name, or quiet for errors and torrents
+  - overlapping imports
+  - Downloads' empty state for checking, ready without a list, ready, and unavailable
+  - link-download fractions for each stage
+  - a clicked switch's slide reversing and starting per switch
+
+  The remote fetch test now also covers the waits with no percentage.
+- **Captures:** a `runtime-shaders` debug build, using IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, a throwaway profile, and the temporary screenshot driver, which was removed before committing. Media were APFS clones of `~/Movies/flick-test/Flick Test 1080p.mp4` under worst-case names. Posters were a real frame, a corrupt file, and a 12000×6750 PNG that decodes slowly. Link downloads used a generated yt-dlp stand-in (`FLICK_YTDLP`) that only contacted a Ruby loopback server answering HTTP 500 on `127.0.0.1`; nothing reached the Internet. Seen in captures:
+  - **The welcome screen:**
+    - idle
+    - importing before the delay: the label with no spinner
+    - importing after the delay, with the spinner
+    - nothing found after a real `import_folder` of a folder with only a text file and a JPEG
+    - a real import of a two-clip folder, landing on Home with posters
+    - a 75-character folder name at 760×500, kept to one truncated line so the drop area keeps its height
+  - **Library pages:**
+    - All Videos with an empty library and with nothing found, at 760×500
+    - Shows empty, with Add Folder…
+    - History empty, with Browse All Videos
+    - "No videos match "zzz budapest"" with Show All Videos
+    - "Nothing in progress"
+  - **Posters:** loading showed the placeholder, never black. The corrupt file showed the placeholder. The huge PNG showed the placeholder, then the image with no colored ring at its edge after the inset fix.
+  - **Downloads:**
+    - checking, with the spinner
+    - unavailable, with the reason and Retry
+    - empty, with Paste Link and Share Files…, reached through a real ready list at startup
+  - **Link rows:**
+    - failed, with `circle-alert`, the reason, and Try Again
+    - waiting before the delay (plain track) and after it (dashed), for starting yt-dlp and for processing
+    - Try Again: the row stayed third with "Retrying…", first with the plain track, then dashed. Seen at 1100×740 in Mac dark and at 760×500 in Mac light.
+  - **The switch:**
+    - slowed 25× temporarily: the knob mid-slide over a fading track, at rest after
+    - a second toggle mid-slide turned back from where the knob was, with no jump
+    - under reduce motion, the knob was at its new place on the first frame
+  - **The import notice** in a library with videos: hidden before the delay, then shown.
+- **Styles and sizes captured:** Mac dark and light, Windows light, and Cloudflare dark; 1100×740 and 760×500; reduce motion on and off.
+- **Driver stand-ins** for clicks:
+  - `import_folder` for Add Folder…'s result
+  - `download_link_here` for a pasted link
+  - the same `retry_fetch` Try Again calls
+  - `set_appearance` for the style, reduce motion, and the autoplay switch, plus the click's `SwitchSlide::toggled`
+  - `show_page` for navigation
+
+  The driver also forced some states directly:
+  - `Import::Running` with a past start time
+  - `Import::NothingFound`
+  - `TransferAvailability::Checking` and `Unavailable`
+
+  A download folder with no permissions didn't make transfers unavailable, so the unavailable state was forced.
+- **Not done:**
+  - No real clicks reached the window, because the screen was locked. The `.active()` press styles weren't seen; they come from code only.
+  - Motion was seen only in still captures, not felt.
+  - The "Added N videos" status can't be seen in the library until batch 2 draws it there.
+  - The notice staying up for `LOADING_MIN` after the import ends wasn't seen conclusively: driver timing is ±150 ms. `motion::Delayed`'s own test covers it.
+  - The remote card poster wasn't captured; it would need a paired loopback server.
+  - No shipping build (full Xcode) and no interactive playback.
+  - In these captures, the shared spinner still draws the default icon set's "skip 10 s" glyph; batch 1 (#33) replaces it.
+
+#### Council round 1 fixes
+
+All three council reviewers blocked round 1 (GPT Sol 6/10, Claude Opus 6.5/10, Gemini 6/10). The fixes, on `fix-34` after merging `main` (#29, #30, #32):
+1. **Unavailable is said once.** Nothing writes the condition into `self.error` any more: not the availability event, not the pending-open path in `ui.rs`, and not the `Error` events the service also sends for a failed startup and for each command it turns away (`repeats_unavailable`). Downloads shows its own state. Other pages, the welcome screen included, show one notice with the reason and Retry downloads. The advice fits the failure: the reason always, and folder access only for a permissions error.
+2. **The local section with machines paired** comes from the same state: blank under the delay, "Checking saved downloads…" after it, nothing while unavailable, and "No transfers on this computer." when there are none.
+3. **Imports from other pages.** The notice is left out only where the page draws the import: Home and All Videos with an empty library, and empty Shows, which now shows the running import or "nothing found" instead of "No shows yet". History, Downloads, and Settings get the notice, then "No supported videos in *folder*" with Choose Another Folder….
+4. **"Nothing found" clears** when the store's revision moves (the library or recent list changed), when another page is chosen, and when it's seen from a page other than its own.
+5. **Timing.** A `Wait` in `library_ui.rs` wraps `motion::Delayed` and asks for one redraw when its answer next changes by time alone, instead of fixed `+20 ms` timers. It drives the import's spinner and notice (fed from `begin_import` and `finish_import` too), Downloads' restore and retry, and link rows. Retry stays in place as "Retrying…" until the retry settles. An import's notice keeps its minimum only where it was already showing, so an import from the welcome screen doesn't flash a notice over the videos it added.
+6. **Download bars.** Before the dashes, a bar keeps its last fraction, or is full for processing and verifying; a fresh start is blank, never 0%. A wait that ends while its dashes are held gets a redraw at the hold's end. The dashes are one `canvas` that paints across the real width.
+7. **The switch** draws one track whose color, ring, and knob come from the knob's progress, blended with premultiplied alpha so Windows' transparent off track doesn't darken. A keyboard toggle, or a toggle from anywhere other than this switch's click, clears the slide. `SWITCH_SLIDE` moved to `motion.rs`.
+8. **Pressed buttons** step away from their label (Windows, macOS, GNOME, Cloudflare, and Linear primaries), keep Geist's direction on Vercel when it stays legible, and back off toward the resting fill where a style's pressed fill would fall under the theme's target. That target is 4.5:1, or 7:1 under high contrast, where some secondary fills used to fall to about 3.7:1.
+9. **Search copy** reads the same trimmed `search_words()` as the filters.
+10. **Remote card poster** is clipped to the frame's rounded corners.
+11. **The welcome drop area** has a tooltip with the full text on its truncated line, vertical padding, and a minimum height that fits its tallest state at the default text size.
+
+Outside this PR's files, a few lines each: `motion.rs` gained only `SWITCH_SLIDE`; `ui.rs` derives `Debug, Eq` on `Page`, clears "nothing found" in `show_page`, and no longer writes the unavailable reason into `self.error` on a pending open; `theme.rs` has a test-only `Fonts::for_tests`. In `page_body`'s notices (#35's area): the downloads notice replaced the bare Retry button, the import notice gained "nothing found", the pending-open wording changed, and the welcome screen shows the downloads notice.
+
+Tested on `fix-34` on the Mac mini:
+- **Checks**
+  - `cargo fmt --all -- --check` passed.
+  - Both clippy configurations (`--features runtime-shaders` and `--no-default-features`, each with `--all-targets -- -D warnings`) passed.
+  - `cargo test --locked --features runtime-shaders --all-targets` passed: 141 library unit tests and 361 desktop unit tests (17 ignored), plus 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests. The merge of `main` alone passed the same checks first.
+- **Eleven new unit tests:**
+  - Downloads' states with machines paired
+  - a failed startup reported once
+  - imports started from other pages, including the ended import's notice
+  - "nothing found" clearing
+  - the unavailable wording
+  - `Wait` arming one redraw
+  - the bar fraction during and after a wait
+  - the switch track following the knob
+  - a switch reversing mid-slide
+  - a keyboard toggle mid-slide
+  - every style's pressed button keeping its label's contrast, across schemes, accents, and high contrast
+
+  The Downloads empty-state test now also covers Retry keeping the unavailable state, and the overlapping-imports test lost its spinner checks, which `Wait` replaced.
+- **Captures:** a `runtime-shaders` debug build with IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, throwaway profiles, and a temporary driver, removed before committing. The driver ran timed steps, captured from inside the app, and synthesized pointer events. Seen in captures:
+  - **Unavailable, for real:** the profile's `transfers` folder was `chmod 000`. Home showed one notice ("Downloads are unavailable. Could not establish saved transfer ownership: … Permission denied (os error 13). Check that Flick can read and write its download and data folders, then retry." with Retry downloads), and Downloads showed only its own state with Retry. No error banner was cleared to get there. An earlier capture that cleared it hid the service's duplicate `Error` event, which is why that event is now dropped.
+  - **Paired machine:** a loopback `flick-serve` on `127.0.0.1` with `--allow-downloads --local-transfers` and throwaway state, paired through the real `add_pairing`. "This Mac" read "No transfers on this computer." With the folder locked, the section had no line under one notice. With the folder restored, Retry read "Retrying…" in place, then the notice went and the line came back.
+  - **An import from empty Shows** of a real folder of about a million entries with no videos: "Adding videos from *folder*…" in place of "No shows yet" at 100 ms with no spinner, the spinner at 350 ms and 600 ms, then "No supported videos in *folder*" with Choose Another Folder…. From empty History: no notice at 100 ms, the notice at 350 ms, then the "nothing found" notice with Choose Another Folder…. Choosing Shows afterward showed "No shows yet" again.
+  - **The switch, Windows light, slowed 10×:** forward at about 160 ms and reversed at 120 ms then captured 40 ms later showed the knob at the same place over the same half-blue track. It then settled at on. A keyboard toggle mid-slide showed the result at rest.
+  - **Pressed primary, Windows light:** a synthesized mouse-down on Retry. At rest #005FB8, hover #2D7BC4, pressed #00529E, with an opaque white label, about 7.6:1. Released off the button, so no click.
+  - **The welcome drop area at 760×500:** at 150% text, "Choose Another Folder…" has about 15 px of padding above the dashed border. At 100%, the "nothing found" state is the minimum 120 px, the same as idle. Hovering the truncated line showed the full folder name in a tooltip.
+- **Styles captured:** Mac dark and light, and Windows light; 1100×740 and 760×500; text at 100% and 150%.
+- **Driver stand-ins** for clicks:
+  - `import_folder` for Add Folder…'s result
+  - `retry_transfers` for Retry
+  - `add_pairing` for a pasted pairing string
+  - `set_appearance` plus the click's `SwitchSlide::after_toggle` for the switch, with `keyboard` set for a key press
+  - `show_page` for navigation
+  - NSEvent `mouseMoved:`, `mouseDown:`, and `mouseUp:` for hover and press
+
+  No state was forced.
+- **Not done:**
+  - Nothing was clicked by a person, and motion was seen only in stills.
+  - Not captured, only tested: "Checking saved downloads…" with machines paired (restores here finish under the delay), the ended import's notice not flashing over new videos, and the stuck-dash redraw.
+  - The remote card poster wasn't captured.
+  - The welcome screen at 760×500 and 150% text overflows: its logo slides under the toolbar and the hint line is cut off. That predates this PR.
+  - Windows' primary hover fill gives white text about 4.4:1. That predates this PR and is outside these fixes.
+  - No shipping build (full Xcode) and no interactive playback.
+
+#### Council round 2 fixes
+
+Round 2: Claude Opus 8.5/10 (Approve), Gemini 7.5/10 (Block), GPT Sol 7/10 (Block). The fixes, on `fix-34b` from `7d7e3f4`; `main` hadn't moved since round 1's merge:
+1. **Rejected commands don't repeat "unavailable".** `Resolved(Err)` and `Shared(Err)` now go through the same check as `Error` (`event_banner`). A magnet or share that the failed service turns away comes back with the startup's exact message, which the unavailable state already shows with Retry.
+2. **A settled check replaces its indicator at once.** `downloads_view` holds the indicator for `LOADING_MIN` only before an empty answer. A failure shows its current reason with Retry right away. Transfers that come back show with no notice above them. Retry's label returns as soon as a retry settles, so a second retry can't start under "Retrying…".
+3. **Retry keeps one width.** Its label sits over zero-height copies of both labels, so the button is as wide as the wider of its label ("Retry" or "Retry downloads") and "Retrying…". The notice beside it doesn't rewrap. While retrying, it takes the frame's resting style with no hover or press style, dimmed to 60%, with no pointer cursor or click handler. It keeps its ID and focus handle.
+4. **The last import that finds nothing always says so,** on the page it finished on, whatever the library holds. Home and All Videos with videos get the notice with Choose Another Folder…. Shows with only movies draws it in place of "No shows yet" until the user leaves. `Import::finish_with` holds the rule; it doesn't use `show_status`.
+5. **Paired Home.** Home leaves the import to its notice unless it draws the empty library itself (`home_draws_empty`). With a paired server and no local videos it lists the remote libraries, so the notice shows the progress and the result.
+6. **Every page change ends "nothing found".** All seven places that set `self.page` now call `Flick::set_page`, which calls `change_page`. Besides `show_page`, they are GNOME's Find shortcut (`focus_search`) and the five places that open Downloads: for a magnet, for a share (while checking and when done), for a link download, and for a remote save. A unit test fails if any `ui` module assigns the page directly.
+7. **The welcome screen puts the import notice down.** The notice's frame (`import_notice_frame`) is now worked out before the welcome screen returns, and the welcome screen counts as drawing the import, so `import_notice_up` goes false there.
+8. **`Wait`'s clock.** `motion::Delayed::next_change` gives the next change from the delay's own start and shown instants, and `Wait` no longer keeps separate ones. A redraw that's already due waits `REDRAW_SLACK` (4 ms), never zero.
+9. **"This Mac" on paired Downloads** is left out when the unavailable notice is all it would head.
+10. **The last dash** gets `Corners::all(height / 2.).clamp_radii_for_quad_size(size)`. `dash_quads` lays out the dashes.
+
+Not changed: the remote poster's corners under `ObjectFit::Cover`, which match local posters on `main`.
+
+Outside this PR's files: `motion.rs` gained `Delayed::next_change`, placed between `visible` and `pending`, away from #33's `Delayed` changes. In `ui.rs`, `show_page` and `focus_search` call `set_page`. `remote_library_ui.rs`'s `show_downloads_for_remote` calls it too. In `page_body`'s notice area (#35's), the import notice's computation moved above the welcome screen's return.
+
+Tested on `fix-34b` on the Mac mini:
+- **Checks**
+  - `cargo fmt --all -- --check` passed.
+  - Both clippy configurations (`--features runtime-shaders` and `--no-default-features`, each with `--all-targets -- -D warnings`) passed.
+  - `cargo test --locked --features runtime-shaders --all-targets` passed: 141 library unit tests and 369 desktop unit tests (17 ignored), plus 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests.
+- **Eight new unit tests:**
+  - `Resolved` and `Shared` errors carrying the startup message raise no banner, while their own errors still do
+  - a settled failure or success replacing the indicator during its hold, while an empty answer still waits it out
+  - an import that finds nothing in a library with videos, on Home and on Shows with only movies, and one that isn't the last
+  - paired Home leaving the import to its notice
+  - "nothing found" ending on page changes that bypass `show_page`, plus the check for direct page assignments
+  - the welcome screen putting the notice down
+  - `Wait` redrawing after the delay's own change, and never with a zero timer
+  - the last dash's radii clamped to its own size
+
+  The paired-Downloads and import-page tests use the new `downloads_view` and `draws_import` signatures.
+- **Captures:** a `runtime-shaders` debug build with IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, a throwaway profile, and a temporary driver, removed before committing.
+  - **How unavailability was made real:** the profile's `transfers/explicit-shares.json` was a FIFO, which `TransferSession::start` reads with a blocking read. Writing garbage to it failed startup; writing the saved JSON let startup succeed. The driver wrote each one at a chosen moment, so a failure or a success could land after the indicator came up.
+  - **Fixtures:** the saved transfer came from a real share of an APFS clone of the test clip, with `FLICK_LOCAL_TRANSFERS=1`. The failed link row came from a `FLICK_YTDLP` stand-in that exits with an error without touching the network.
+
+  Seen in captures:
+  - **A retry failing during the hold:**
+    - **Downloads' empty state, 1100×740:** "Retrying…" (busy) with the old reason and the spinner at +350 ms. The failure was written at +518 ms. At +585 ms, with the hold still up, the page showed the new reason ("invalid type: integer `1`…"), the alert icon, and Retry.
+    - **The notice above a failed link row, 760×500:** at +451 ms, the new reason and Retry in place of "Retrying…".
+  - **A slow successful retry, Downloads:** "Retrying…" with the spinner at +340 ms, and the saved JSON written at +356 ms. At +422 ms, with the hold still up, the restored row ("Checking files… 2%") showed with no notice above it.
+  - **An empty import into a library with five videos:**
+    - Home showed "No supported videos in empty-folder" with Choose Another Folder… above Recently Added.
+    - Shows, with only movies, showed the same in place of "No shows yet".
+    - After going to All Videos and back, Shows showed "No shows yet".
+  - **Retry's width,** measured in pixels; it was the same at rest, retrying, and failed:
+    - Downloads' empty state: x 611–696
+    - the Downloads notice at 760×500: x 641–726, with the notice text wrapping the same
+    - Home's "Retry downloads" notice at 760×500: x 601–726
+- **Styles captured:** Mac dark, at 1100×740 and 760×500.
+- **Driver stand-ins** for clicks:
+  - `retry_transfers` for Retry
+  - `import_folder` for Add Folder…'s result
+  - `show_page` for navigation
+  - `send(ServiceCommand::Share)` for Share Files…'s result
+  - `download_link_here` for a pasted link
+  - `poll_services` just before a capture, standing in for the 500 ms library tick that would pick up the event anyway
+
+  The driver logged each capture's time since Retry and whether the indicator's hold was up. No state was forced.
+- **Not done:**
+  - Nobody clicked. The busy button's missing hover and press styles come from code only.
+  - Not captured, only unit tested: paired Home's import notice, "This Mac" with only the notice, the welcome flag, GNOME's Find clearing "nothing found", and the clamped last dash. No `Resolved` or `Shared` rejection was captured.
+  - "Nothing found" still lapses when the store's revision moves, and poster and metadata updates move it too. In a library still extracting posters, the notice can go early. This is reasoned from code and not changed here.
+  - The spinner still draws the "skip 10 s" glyph, which #33 replaces.
+  - No shipping build (full Xcode) and no interactive playback.
+
+#### Council round 3 fixes
+
+GPT Sol blocked round 3 on `2a5669d` at 8/10. Two of its findings are fixed here, on branch `t3/polish-library-states`, with `runtime-shaders`:
+- **A retry that worked with nothing to list.** It kept "Downloads are unavailable" and "Retrying…" with the old reason for the rest of the indicator's minimum, including above link or remote rows. `downloads_view` now holds the indicator only for a first check ("Checking saved downloads…"). A retry's indicator is the notice that was already up, so it goes the moment the retry works.
+- **A rejection queued before Retry.** A magnet or share sent while Downloads was unavailable is rejected with the startup reason. If Retry was pressed before that event arrived, the state already said Checking, so the rejection came through as a second banner. `event_banner` also drops a repeat of the reason the running retry was chosen for.
+
+After round 3 (Claude Opus approved at 9/10, Gemini at 8.5/10), one more change came from Gemini:
+- **Dismiss on "No supported videos in …".** The notice on a page with videos had only Choose Another Folder…, so it stayed until the page changed. It now has a Dismiss button, like the error, which clears the result the same way leaving the page does.
+
+Gemini's other round-3 finding, a retry that worked holding the notice over link or remote rows, is the first fix above.
+
+Not changed:
+- **The indicator stays marked as shown after a settled answer skips its hold.** Opus and Gemini both noted this. Clicking Retry again within about 400 ms shows "Retrying…" at once, which is direct feedback to the click.
+- **"Adding videos…" carried to another page.** If an import settles during its hold and the user changes page, the import notice can show on the new page for the rest of the hold, under 400 ms. The import isn't tied to a page.
+- **Pressing the busy Retry button moves focus to the window.** Every focusable button does that on a pointer press, so the busy one behaves like the rest.
+
+Checks:
+- **Static checks:** `cargo fmt --all` passed. `cargo clippy --locked --all-targets -- -D warnings` passed with `--features runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --locked --features runtime-shaders --package flick` passed: 141 library tests, 369 desktop tests (17 ignored), and the integration suites. `a_settled_check_replaces_the_indicator_at_once` now expects a retry that worked with no rows to drop the notice. The `event_banner` test covers a rejection arriving while a retry checks.
+- **Not done:** no captures for this pass. Both cases last under 400 ms or depend on event order, and are covered by the tests.
+
+#### CodeRabbit review fixes
+
+CodeRabbit left eight comments on `291f980`. Four are fixed here, on branch `t3/polish-library-states`, with `runtime-shaders`:
+- **The switch tests no longer depend on the clock.** `Fade` gained `value_at`, `running_at`, and a public `retarget_at`, and `SwitchSlide::toggled` and `after_toggle` take the instant. The four switch tests pass explicit times, so a runner stalling for 120 ms can't fail them.
+- **The import notice's hold stays on its page.** `set_page` clears `import_notice_up` when the page actually changes, so a finished import's "Adding videos…" doesn't carry to the next page for the rest of its minimum. Sol raised this in round 3 too.
+- **Picking only `.torrent` files doesn't start a video import.** That import used to replace "No supported videos" on Home and then end quietly. Dropping the same files never started one.
+- **Only a Downloads indicator a frame drew is held.** If the check passed its delay between frames (the events advance the clock) and then settled empty, the next frame showed "Checking saved downloads…" for 400 ms after the check had finished. `local_downloads` now records the check only when rendering, so that case shows "No transfers yet" straight away.
+
+CodeRabbit's replies on `b745cfa` found two gaps, fixed next:
+- **A torrent-only batch still cleared "No supported videos".** `add_imported` with no videos still bumped the store revision, which ends the result. It now returns early, in the picker and the drop flow alike.
+- **A check could be held that no layout drew.** With link rows and no paired machine, `downloads_page` drew no check but still recorded one. `draws_local_check` now decides the `rendering` flag: the empty state, or the line under this computer's name when machines are paired and it has no rows. A unit test covers the four layouts.
+
+On `b745cfa`, GitHub's Ubuntu job failed once in `remote_serve::tests::paired_flicks_download_through_the_window_worker_from_a_loopback_seed`: the `TransferCommand::Remove` at `remote_serve.rs:2184` didn't answer `Done`. This PR doesn't touch `remote_serve.rs` or the transfer crates, the test passed on macOS and Windows in the same run, and it passes locally. It looks like a timing race in that test, alongside the known `remote_serve` storage race.
+
+Not changed:
+- **The changeset's import confirmation, and "Already in your library".** Both go through `show_status`, which #35's toast host now draws over the library. The comments predate merging `main`.
+- **`single_folder`'s `is_dir()` on a drop.** It runs once per drop on a path the system just handed over, to name the folder in "Adding videos from …".
+- **No check status beside link downloads when no machine is paired.** The page lists the link rows meanwhile, and the local rows appear when the check ends. A status line there would be a new layout.
+
+Checks: `cargo fmt --all` passed. `cargo clippy --locked --all-targets -- -D warnings` passed with `runtime-shaders` and with `--no-default-features`. `cargo test --locked --features runtime-shaders --package flick` passed: 141 library tests, 391 desktop tests (17 ignored), and the integration suites. No captures were taken for this pass.
+
+#### Merged with main after #35
+
+`main` gained #35 (overlays and feedback), which also rewrote the notice area above each library page. The merge keeps both:
+- #35's pinned, capped error above `page-scroll`, and the fade-ins for the update and transfers notices.
+- This PR's import notice, which replaces #35's plain "Adding videos from your folder…", and this PR's unavailable notice with its Retry button. That notice replaces #35's lone "Retry downloads" button and now fades in with #35's `transfers_notice` opacity.
+- The transfers notice's presence follows `local_transfers()` instead of `transfer_availability`, so a retry, which sets the availability to Checking, doesn't drop the notice. A retry that fails doesn't fade it in again.
+
+After the merge, `cargo fmt --all -- --check`, clippy with `-D warnings` (with `runtime-shaders` and with `--no-default-features`), and `cargo test --locked --features runtime-shaders --package flick` passed. No captures were taken of the merged result.
 
 ### Overlays and feedback on 2026-11-29
 

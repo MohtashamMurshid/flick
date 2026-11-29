@@ -52,6 +52,8 @@ pub const BUFFERING_HIDE: Duration = Duration::from_millis(250);
 pub const PREVIEW_IN: Duration = Duration::from_millis(110);
 /// The timeline's hover preview leaving.
 pub const PREVIEW_OUT: Duration = Duration::from_millis(90);
+/// A clicked switch's knob crossing its track.
+pub const SWITCH_SLIDE: Duration = Duration::from_millis(120);
 /// How far overlays travel on the way in, toward their resting place.
 pub const SLIDE: f32 = 6.;
 
@@ -143,7 +145,8 @@ impl Fade {
         self.value_at(Instant::now())
     }
 
-    fn value_at(&self, now: Instant) -> f32 {
+    /// The level at `now`.
+    pub fn value_at(&self, now: Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.start).as_secs_f32();
         let t = (elapsed / self.duration.as_secs_f32().max(f32::EPSILON)).min(1.0);
         self.from + (self.to - self.from) * ease_out()(t)
@@ -159,7 +162,8 @@ impl Fade {
         self.running_at(Instant::now())
     }
 
-    fn running_at(&self, now: Instant) -> bool {
+    /// Still moving at `now`.
+    pub fn running_at(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.start) < self.duration && self.from != self.to
     }
 
@@ -180,7 +184,8 @@ impl Fade {
         self.retarget_at(to, duration, instant, Instant::now());
     }
 
-    fn retarget_at(&mut self, to: f32, duration: Duration, instant: bool, now: Instant) {
+    /// [`Fade::retarget`] at `now`.
+    pub fn retarget_at(&mut self, to: f32, duration: Duration, instant: bool, now: Instant) {
         if instant || duration.is_zero() {
             *self = Self::at(to);
             return;
@@ -429,6 +434,17 @@ impl Delayed {
     /// Whether the indicator is up (between `update` calls).
     pub fn visible(&self) -> bool {
         self.shown.is_some()
+    }
+
+    /// When [`Delayed::update`] next changes its answer by time alone, from
+    /// the instants it recorded: the delay's end while the work runs unseen,
+    /// or the minimum's end once it's over but still shown.
+    pub fn next_change(&self) -> Option<Instant> {
+        match (self.started, self.shown) {
+            (Some(started), None) => Some(started + LOADING_DELAY),
+            (None, Some(shown)) => Some(shown + LOADING_MIN),
+            _ => None,
+        }
     }
 
     /// True while an `update` call could still change the answer by time

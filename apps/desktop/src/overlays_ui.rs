@@ -587,9 +587,10 @@ impl Flick {
         self.overlays
             .update_notice
             .follow(update, true, reduce_motion, now);
+        // A retry keeps the notice up, so a failed one doesn't fade in again.
         let unavailable = matches!(
-            self.transfer_availability,
-            crate::services::TransferAvailability::Unavailable { .. }
+            self.local_transfers(),
+            library_ui::DownloadsEmpty::Unavailable { .. }
         );
         self.overlays
             .transfers_notice
