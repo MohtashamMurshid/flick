@@ -49,7 +49,7 @@ Repeat, the subtitle delays, the second subtitle track, and the Video panel last
 
 ### Screenshots, repeat, and going to a time
 
-**S** saves a screenshot of the frame on screen, at the video's own size and with its subtitles, in **Pictures/Flick**, named after the video and the time, such as `Sintel at 12.34.png`. **Settings → Screenshots** chooses PNG or JPEG, whether subtitles are included, and the folder. **Shift+S** copies the frame instead, and **Shift+T** copies the text in it, subtitles included, using macOS's text recognition.
+**S** saves a screenshot of the frame on screen, at the video's own size and with its subtitles, in **Pictures/Flick**, named after the video and the time, such as `Sintel at 12.34.png`. The camera button in the player controls does the same. **Settings → Screenshots** shows or hides that button and chooses PNG or JPEG, whether subtitles are included, and the folder. **Shift+S** copies the frame instead, and **Shift+T** copies the text in it, subtitles included, using macOS's text recognition.
 
 **Shift+L** repeats the video until pressed again. To go to a time, open the command center and type it, such as `12:34` or `1:02:03`.
 
