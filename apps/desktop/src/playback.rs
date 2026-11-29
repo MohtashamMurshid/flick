@@ -1635,12 +1635,14 @@ impl Player {
     }
 
     /// Watches the requested file for its first decoded picture: libmpv's
-    /// `video-params` exist only once this file's decoder has produced one,
-    /// so a file whose video can't be decoded, or that has none, never
-    /// reports it. A fresh observation each time, so libmpv reports the
-    /// value for this file even when it equals the last file's, which a
-    /// lasting observation could coalesce away. Called as the file starts,
-    /// once the last file's video is gone.
+    /// `video-params/pixelformat` exists only once this file's decoder has
+    /// produced one, so a file whose video can't be decoded, or that has
+    /// none, never reports it. (Before that, libmpv answers `video-params`
+    /// with the container's width and height alone, so those say nothing.)
+    /// A fresh observation each time, so libmpv reports the value for this
+    /// file even when it equals the last file's, which a lasting
+    /// observation could coalesce away. Called as the file starts, once the
+    /// last file's video is gone.
     fn watch_for_picture(&self) {
         self.stop_picture_watch();
         let id = PICTURE_WATCH | self.picture_watches.get();
@@ -1648,8 +1650,8 @@ impl Player {
             .set(self.picture_watches.get().wrapping_add(1) & !PICTURE_WATCH);
         // SAFETY: the handle is live and the name is NUL-terminated.
         // MPV_FORMAT_STRING; a missing value arrives as MPV_FORMAT_NONE.
-        let code =
-            unsafe { (self.api.observe)(self.handle.as_ptr(), id, c"video-params/w".as_ptr(), 1) };
+        let name = c"video-params/pixelformat";
+        let code = unsafe { (self.api.observe)(self.handle.as_ptr(), id, name.as_ptr(), 1) };
         if code < 0 {
             // Without the watch, a picture is only assumed once it settles.
             tracing::warn!(error = %self.api.error(code), "Could not watch for the first picture");
@@ -2989,10 +2991,11 @@ mod tests {
     /// clip, the same clip again (same video parameters), a one-frame file
     /// and album art, and checks the colors: red, then blue, then red
     /// again, so the last file's frame never passes for the next one's. An
-    /// audio file and a video whose decoder is unavailable never claim a
-    /// picture; the latter keeps its video track listed but unselected,
-    /// with the sound selected, which is what the player's audio-only
-    /// check reads.
+    /// audio file, a video whose decoder is unavailable, and a stream that
+    /// loads but stalls before its first frame (libmpv knows its size, but
+    /// has decoded nothing) never claim a picture. The undecodable video
+    /// keeps its track listed but unselected, with the sound selected,
+    /// which is what the player's audio-only check reads.
     #[test]
     #[ignore = "requires native libmpv and FLICK_TEST_VIDEO, FLICK_TEST_ONE_FRAME (red), FLICK_TEST_ALBUM_ART (blue cover), FLICK_TEST_AUDIO"]
     fn real_first_picture_is_detected_without_the_update_flag() -> Result<()> {
@@ -3006,6 +3009,91 @@ mod tests {
         let album_art = fixture("FLICK_TEST_ALBUM_ART")?;
         let audio = fixture("FLICK_TEST_AUDIO")?;
         let mut player = Player::new()?;
+        // The clip, with reads inside its media data blocked until libmpv
+        // cancels the stream: it loads, and no frame ever decodes.
+        struct Stalled {
+            file: std::fs::File,
+            size: u64,
+            at: u64,
+            blocked: std::ops::Range<u64>,
+            cancelled: Arc<AtomicBool>,
+        }
+        impl MediaStream for Stalled {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                use std::io::Read;
+                if self.blocked.contains(&self.at) {
+                    while !self.cancelled.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    return Err(std::io::Error::other("cancelled"));
+                }
+                let room = if self.at < self.blocked.start {
+                    (self.blocked.start - self.at) as usize
+                } else {
+                    buffer.len()
+                };
+                let length = buffer.len().min(room);
+                let read = self.file.read(&mut buffer[..length])?;
+                self.at += read as u64;
+                Ok(read)
+            }
+            fn seek(&mut self, offset: u64) -> std::io::Result<u64> {
+                use std::io::Seek;
+                self.at = self.file.seek(std::io::SeekFrom::Start(offset))?;
+                Ok(self.at)
+            }
+            fn size(&self) -> Option<u64> {
+                Some(self.size)
+            }
+            fn canceller(&self) -> Arc<dyn Fn() + Send + Sync> {
+                let cancelled = self.cancelled.clone();
+                Arc::new(move || cancelled.store(true, Ordering::Release))
+            }
+        }
+        // The `mdat` box's payload, from the clip's top-level boxes. Its
+        // `moov` must come first (`+faststart`, as scripts/make-test-video.sh
+        // writes), or libmpv can't load it without the blocked data.
+        let bytes = std::fs::read(&clip)?;
+        let mut at = 0usize;
+        let mut media = None;
+        let mut header_first = false;
+        while at + 8 <= bytes.len() {
+            let mut size = u32::from_be_bytes(bytes[at..at + 4].try_into()?) as usize;
+            let mut header = 8;
+            if size == 1 {
+                size = u64::from_be_bytes(bytes[at + 8..at + 16].try_into()?) as usize;
+                header = 16;
+            }
+            header_first |= &bytes[at + 4..at + 8] == b"moov";
+            if &bytes[at + 4..at + 8] == b"mdat" {
+                media = Some((at + header + 16) as u64..(at + size) as u64);
+                break;
+            }
+            if size == 0 {
+                break;
+            }
+            at += size;
+        }
+        let media = media.context("No media data in the clip")?;
+        ensure!(
+            header_first,
+            "FLICK_TEST_VIDEO must be a fast-start clip; see scripts/make-test-video.sh"
+        );
+        let stalled_clip = PathBuf::from(&clip);
+        player.register_protocol(
+            "flickstall",
+            Arc::new(move |_: &str| {
+                let file = std::fs::File::open(&stalled_clip)?;
+                let size = file.metadata()?.len();
+                Ok(Box::new(Stalled {
+                    file,
+                    size,
+                    at: 0,
+                    blocked: media.clone(),
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                }) as Box<dyn MediaStream>)
+            }),
+        )?;
         let mut frames = player.render_in_background()?;
         let size = (320, 180);
         // Loads `path` paused, keeps the target at zero until `hidden` after
@@ -3092,6 +3180,10 @@ mod tests {
         assert!(
             open(&audio, hidden, quiet)?.is_none(),
             "Audio claimed a picture"
+        );
+        assert!(
+            open("flickstall://clip", hidden, quiet)?.is_none(),
+            "A stream with nothing decoded claimed a picture"
         );
         player.set_property("vd", "flick-unavailable-decoder,-")?;
         assert!(

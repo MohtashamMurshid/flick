@@ -1666,7 +1666,10 @@ impl Flick {
             self.entered_player = Instant::now();
         }
         self.view = View::Player;
-        self.focus.focus(window);
+        // The load a Try Again waits for keeps focus on its card's control.
+        if !(same && self.open_state.retrying()) {
+            self.focus.focus(window);
+        }
         self.snapshot = PlaybackSnapshot::default();
         self.error = None;
         self.menu = None;
