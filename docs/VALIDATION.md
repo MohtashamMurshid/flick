@@ -6,6 +6,23 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Playback remote crate on 2026-11-30
+
+Backend checks passed on Apple silicon with Rust 1.99.0.
+
+- `cargo fmt --all -- --check`
+- `cargo clippy --locked -p flick-control --all-targets -- -D warnings`
+- `cargo test --locked -p flick-control` ran 11 integration tests on loopback.
+  They cover authentication, snapshots, command delivery and backpressure,
+  long-poll wakeups and timeout, VLC HTTP mappings and response shapes, poster
+  bytes, HTML delivery, and listener shutdown.
+- `cargo check --workspace --exclude flick` updated the lockfile and passed.
+  `cargo check --locked --workspace --exclude flick` also passed.
+- `node --check` passed for the script extracted from the embedded page.
+
+Desktop build, phone browser interaction, third-party VLC remote clients, and
+interactive playback were untested in this run.
+
 ### Player motion and states on 2026-11-29
 
 Batch 1 of the motion and state work, the player, on `motion.rs`:

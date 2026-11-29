@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flick Remote</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: #f5f3ee;
+    --panel: #fffdf8;
+    --ink: #21251e;
+    --muted: #565e51;
+    --line: #d7dbd0;
+    --accent: #23563f;
+    --on-accent: #fff;
+    --warning: #9d302d;
+    font: 100%/1.45 system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #171b17;
+      --panel: #222822;
+      --ink: #f2f3ec;
+      --muted: #b9c2b5;
+      --line: #434d43;
+      --accent: #b0ddbd;
+      --on-accent: #172b1e;
+      --warning: #ffb4a9;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--page); color: var(--ink); }
+  .shell { width: min(100%, 42rem); margin: auto; padding: 0.85rem; }
+  header, .row, .times, .item { display: flex; align-items: center; gap: 0.5rem; }
+  header, .times, .item { justify-content: space-between; }
+  h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
+  h1 { font-size: 1.1rem; }
+  h2 { font-size: 1.35rem; }
+  h3 { font-size: 1rem; }
+  section, form { margin-block: 0.8rem; padding: 0.85rem; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 0.8rem; }
+  form, .fields { display: grid; gap: 0.65rem; }
+  .fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+  label { display: block; }
+  button, input, select { font: inherit; min-height: 44px; }
+  button, input:not([type=range]), select { color: var(--ink); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 0.55rem; padding: 0.45rem 0.65rem; }
+  input, select { width: 100%; min-width: 0; }
+  input[type=range] { margin: 0; accent-color: var(--accent); }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+    font-weight: 650; }
+  button[aria-pressed=true], button[aria-current=true] { border-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .transport { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.3rem; }
+  .transport button { padding-inline: 0.15rem; }
+  .transport, .fields, ul, label.search, #poster { margin-block-start: 0.65rem; }
+  #poster { display: block; width: 100%; max-height: 19rem; aspect-ratio: 16 / 9;
+    object-fit: contain; border-radius: 0.5rem; background: var(--page); }
+  .times, .muted { color: var(--muted); }
+  .times { font-variant-numeric: tabular-nums; }
+  .notice { color: var(--warning); }
+  .volume { flex-wrap: wrap; margin: 0.55rem 0; }
+  .volume label { flex: 1 1 10rem; }
+  .volume button { align-self: end; }
+  ul { list-style: none; padding: 0; margin-block-end: 0; }
+  li + li { margin-top: 0.35rem; }
+  .queue button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+  .item { flex-wrap: wrap; padding-block: 0.25rem; }
+  .item .title { flex: 1 1 7rem; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <h1 id="server-name">Flick Remote</h1>
+    <button id="sign-out" type="button" hidden>Sign out</button>
+  </header>
+
+  <form id="sign-in" method="post">
+    <label for="password">Remote password</label>
+    <input id="password" type="password" required autocomplete="current-password">
+    <button class="primary" type="submit">Connect</button>
+    <p class="notice" id="sign-in-message" role="alert" hidden></p>
+  </form>
+
+  <main id="controls" hidden>
+    <p class="notice" id="notice" role="status" hidden></p>
+    <section aria-labelledby="media-title">
+      <h2 id="media-title">Nothing playing</h2>
+      <p class="muted" id="playback-state"></p>
+      <img id="poster" alt="" hidden>
+      <input id="seek" aria-label="Playback position" type="range" min="0" max="0" step="0.1" value="0">
+      <div class="times" aria-hidden="true">
+        <span id="elapsed">0:00</span><span id="duration">0:00</span>
+      </div>
+      <div class="transport">
+        <button type="button" data-command="previous" aria-label="Previous item">Prev</button>
+        <button type="button" data-command="seek_relative" data-value="-10" aria-label="Back 10 seconds">−10s</button>
+        <button type="button" id="play-pause" class="primary" data-command="play">Play</button>
+        <button type="button" data-command="seek_relative" data-value="10" aria-label="Forward 10 seconds">+10s</button>
+        <button type="button" data-command="next" aria-label="Next item">Next</button>
+      </div>
+      <div class="row volume">
+        <label for="volume">Volume <output id="volume-value" for="volume">100%</output>
+          <input id="volume" type="range" min="0" max="200" step="1" value="100">
+        </label>
+        <button type="button" id="mute" aria-pressed="false">Mute</button>
+        <button type="button" id="fullscreen" data-command="toggle_fullscreen" aria-pressed="false">Fullscreen</button>
+      </div>
+      <div class="fields">
+        <label for="speed">Speed (×)
+          <input id="speed" type="number" min="0" step="any" value="1" inputmode="decimal">
+        </label>
+        <label for="audio">Audio track<select id="audio"></select></label>
+        <label for="subtitles">Subtitle track<select id="subtitles"></select></label>
+      </div>
+    </section>
+
+    <section aria-labelledby="queue-title">
+      <h3 id="queue-title">Queue</h3>
+      <p id="queue-empty" class="muted" hidden>The queue is empty.</p>
+      <ul class="queue" id="queue"></ul>
+    </section>
+
+    <section aria-labelledby="library-title">
+      <h3 id="library-title">Library</h3>
+      <label for="search" class="search">Search by title
+        <input id="search" type="search" autocomplete="off">
+      </label>
+      <p id="library-empty" class="muted" hidden></p>
+      <ul id="library"></ul>
+    </section>
+  </main>
+</div>
+<script>
+  "use strict";
+  const el = id => document.getElementById(id);
+  const key = "flick-remote-password";
+  let session;
+
+  function message(id, text = "") {
+    el(id).textContent = text;
+    el(id).hidden = !text;
+  }
+
+  function remember(password) {
+    try {
+      if (password) sessionStorage.setItem(key, password);
+      else sessionStorage.removeItem(key);
+    } catch {
+      // Controls remain available when the browser disables storage.
+    }
+  }
+
+  function showSignIn(text = "") {
+    if (session) {
+      session.controller.abort();
+      clearTimeout(session.searchTimer);
+      clearPoster(session);
+      session = null;
+    }
+    el("controls").hidden = true;
+    el("sign-out").hidden = true;
+    el("sign-in").hidden = false;
+    el("server-name").textContent = "Flick Remote";
+    el("password").value = "";
+    message("sign-in-message", text);
+    remember();
+    el("password").focus();
+  }
+
+  async function request(current, path, options = {}) {
+    const response = await fetch(path, {
+      ...options,
+      headers: { ...options.headers, Authorization: current.authorization },
+      credentials: "omit",
+      redirect: "error",
+      signal: current.controller.signal
+    });
+    if (response.status === 401 && current === session) {
+      showSignIn("Enter the remote password to connect.");
+    }
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      const error = new Error(body?.error || "Request failed.");
+      error.status = response.status;
+      throw error;
+    }
+    return response;
+  }
+
+  async function connect(password) {
+    if (session) session.controller.abort();
+    // Fetch header values use bytes. Encode the password as UTF-8 first.
+    const bytes = new TextEncoder().encode(password);
+    const token = Array.from(bytes, byte => String.fromCharCode(byte)).join("");
+    const current = {
+      authorization: "Bearer " + token,
+      controller: new AbortController(),
+      tracks: {},
+      searchRequest: 0
+    };
+    session = current;
+    message("sign-in-message");
+    try {
+      const status = await (await request(current, "/api/status")).json();
+      if (current !== session) return;
+      remember(password);
+      el("password").value = "";
+      el("search").value = "";
+      el("queue").replaceChildren();
+      el("library").replaceChildren();
+      message("notice");
+      el("sign-in").hidden = true;
+      el("controls").hidden = false;
+      el("sign-out").hidden = false;
+      watch(current, status);
+    } catch (error) {
+      if (current === session) showSignIn(error.message);
+      else if (error.status === 401 && !session) message("sign-in-message", "Incorrect password.");
+    }
+  }
+
+  async function watch(current, status) {
+    while (current === session) {
+      try {
+        await render(current, status);
+        if (current !== session) return;
+        const path = "/api/status?since=" + status.revision + "&wait=25";
+        status = await (await request(current, path)).json();
+        if (current === session && current.reconnecting) {
+          current.reconnecting = false;
+          message("notice");
+        }
+      } catch {
+        if (current !== session) return;
+        current.reconnecting = true;
+        message("notice", "Connection interrupted. Reconnecting…");
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+    }
+  }
+
+  async function send(command, value) {
+    const current = session;
+    if (!current) return;
+    try {
+      await request(current, "/api/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command, value })
+      });
+      if (current === session) message("notice");
+    } catch (error) {
+      if (current === session) message("notice", error.message);
+    }
+  }
+
+  function time(seconds) {
+    const whole = Math.floor(Math.max(0, seconds || 0));
+    const hours = Math.floor(whole / 3600);
+    const minutes = Math.floor(whole / 60) % 60;
+    const secs = String(whole % 60).padStart(2, "0");
+    return hours ? hours + ":" + String(minutes).padStart(2, "0") + ":" + secs : minutes + ":" + secs;
+  }
+
+  function tracks(current, id, list) {
+    const key = JSON.stringify(list);
+    const select = el(id);
+    const selected = list.find(track => track.selected);
+    if (current.tracks[id] !== key) {
+      const options = list.map(track => {
+        const label = [track.title, track.language].filter(Boolean).join(" · ");
+        return new Option(label || "Track " + track.id, String(track.id));
+      });
+      select.replaceChildren(new Option("Off", ""), ...options);
+      current.tracks[id] = key;
+    }
+    select.value = selected ? String(selected.id) : "";
+    select.disabled = list.length === 0;
+  }
+
+  function updateRange(input, value) {
+    if (!input.matches(":active")) input.value = value;
+    return Number(input.value);
+  }
+
+  async function render(current, status) {
+    el("server-name").textContent = status.name || "Flick Remote";
+    el("media-title").textContent = status.title || "Nothing playing";
+    el("playback-state").textContent = status.state[0].toUpperCase() + status.state.slice(1);
+    const playing = ["playing", "buffering"].includes(status.state);
+    el("play-pause").textContent = playing ? "Pause" : "Play";
+    el("play-pause").dataset.command = playing ? "pause" : "play";
+    el("seek").disabled = !status.duration;
+    el("seek").max = status.duration || 0;
+    el("elapsed").textContent = time(updateRange(el("seek"), status.position));
+    el("duration").textContent = time(status.duration);
+    el("seek").setAttribute("aria-valuetext", el("elapsed").textContent + " of " + el("duration").textContent);
+    el("volume-value").value = updateRange(el("volume"), status.volume) + "%";
+    el("mute").setAttribute("aria-pressed", status.muted);
+    el("fullscreen").setAttribute("aria-pressed", status.fullscreen);
+    if (document.activeElement !== el("speed")) el("speed").value = status.speed;
+    tracks(current, "audio", status.audio_tracks);
+    tracks(current, "subtitles", status.subtitle_tracks);
+    current.status = status;
+    const results = await Promise.allSettled([
+      updateQueue(current, status.queue_revision),
+      updateLibrary(current, status.library_revision),
+      updatePoster(current, status.poster_id, status.poster_revision)
+    ]);
+    const failed = results.find(result => result.status === "rejected");
+    if (failed && current === session) message("notice", failed.reason.message);
+  }
+
+  async function updateQueue(current, revision) {
+    if (current.queueRevision !== revision) {
+      const items = await (await request(current, "/api/queue")).json();
+      if (current !== session) return;
+      el("queue").replaceChildren(...items.map((item, index) => {
+        const row = document.createElement("li");
+        row.append(action(item.title, "play_queue_index", index));
+        return row;
+      }));
+      el("queue-empty").hidden = items.length !== 0;
+      current.queueRevision = revision;
+    }
+    const previous = el("queue").querySelector("[aria-current]");
+    const index = current.status.queue_index;
+    const active = index === null ? null : el("queue").children[index]?.firstElementChild;
+    if (previous !== active) {
+      previous?.removeAttribute("aria-current");
+      active?.setAttribute("aria-current", "true");
+    }
+  }
+
+  async function updateLibrary(current, revision) {
+    const query = el("search").value;
+    if (current.libraryRevision === revision && current.libraryQuery === query) return;
+    const searchRequest = ++current.searchRequest;
+    const args = new URLSearchParams({ q: query });
+    const items = await (await request(current, "/api/library?" + args)).json();
+    if (current !== session || current.searchRequest !== searchRequest || el("search").value !== query) return;
+    el("library").replaceChildren(...items.map(item => {
+      const row = document.createElement("li");
+      row.className = "item";
+      const title = document.createElement("span");
+      title.className = "title";
+      title.textContent = item.title;
+      const buttons = document.createElement("div");
+      buttons.className = "row";
+      buttons.append(
+        action("Play", "play_library_item", item.id, "Play " + item.title),
+        action("Enqueue", "enqueue", item.id, "Enqueue " + item.title)
+      );
+      row.append(title, buttons);
+      return row;
+    }));
+    message("library-empty", items.length ? "" : query ? "No matching titles." : "The library is empty.");
+    current.libraryRevision = revision;
+    current.libraryQuery = query;
+  }
+
+  function clearPoster(current) {
+    el("poster").hidden = true;
+    el("poster").removeAttribute("src");
+    if (current.posterUrl) URL.revokeObjectURL(current.posterUrl);
+    current.posterUrl = null;
+  }
+
+  async function updatePoster(current, id, revision) {
+    if (current.posterId === id && current.posterRevision === revision) return;
+    if (current.posterId !== id) clearPoster(current);
+    if (id) {
+      try {
+        const blob = await (await request(current, "/api/poster/" + encodeURIComponent(id))).blob();
+        if (current !== session) return;
+        const oldUrl = current.posterUrl;
+        current.posterUrl = URL.createObjectURL(blob);
+        el("poster").src = current.posterUrl;
+        el("poster").hidden = false;
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
+      } catch (error) {
+        if (error.status !== 404) throw error;
+        if (current === session) clearPoster(current);
+      }
+    }
+    current.posterId = id;
+    current.posterRevision = revision;
+  }
+
+  function action(label, command, value, accessibleLabel = label) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.setAttribute("aria-label", accessibleLabel);
+    button.addEventListener("click", () => send(command, value));
+    return button;
+  }
+
+  document.querySelectorAll("[data-command]").forEach(button => {
+    button.addEventListener("click", () => send(
+      button.dataset.command,
+      button.dataset.value === undefined ? undefined : Number(button.dataset.value)
+    ));
+  });
+  el("seek").addEventListener("input", event => {
+    const elapsed = time(event.target.value);
+    el("elapsed").textContent = elapsed;
+    event.target.setAttribute("aria-valuetext", elapsed + " of " + el("duration").textContent);
+  });
+  el("seek").addEventListener("change", event => send("seek", Number(event.target.value)));
+  el("volume").addEventListener("input", event => { el("volume-value").value = event.target.value + "%"; });
+  el("volume").addEventListener("change", event => send("set_volume", Number(event.target.value)));
+  el("mute").addEventListener("click", () => send("mute", el("mute").getAttribute("aria-pressed") !== "true"));
+  el("speed").addEventListener("change", event => {
+    if (event.target.valueAsNumber > 0) send("set_speed", event.target.valueAsNumber);
+  });
+  el("audio").addEventListener("change", event => send("select_audio", event.target.value ? Number(event.target.value) : null));
+  el("subtitles").addEventListener("change", event => send("select_subtitle", event.target.value ? Number(event.target.value) : null));
+  el("search").addEventListener("input", () => {
+    const current = session;
+    clearTimeout(current.searchTimer);
+    current.searchTimer = setTimeout(() => {
+      updateLibrary(current, current.status.library_revision).catch(error => {
+        if (current === session) message("notice", error.message);
+      });
+    }, 160);
+  });
+  el("sign-in").addEventListener("submit", event => {
+    event.preventDefault();
+    connect(el("password").value);
+  });
+  el("sign-out").addEventListener("click", () => showSignIn());
+
+  try {
+    const saved = sessionStorage.getItem(key);
+    if (saved) connect(saved);
+  } catch {
+    // The password form also works without session storage.
+  }
+</script>
+</body>
+</html>
