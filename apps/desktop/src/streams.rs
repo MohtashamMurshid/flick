@@ -3,12 +3,13 @@
 //! WebDAV, IPFS, and Blu-ray discs. Web pages and direct `http(s)` links
 //! go through `flick_fetch::web_link` instead, which knows yt-dlp's sites.
 
-/// URL schemes this libmpv build plays, beyond `http` and `https`. Its
-/// `protocol-list` has these; SMB and SRT are missing from it.
+/// URL schemes Flick plays, beyond `http` and `https`: those in this
+/// libmpv's `protocol-list`, and SRT, which Flick receives itself (see
+/// `srt_relay`). SMB shares play once mounted from Network.
 pub const SCHEMES: &[&str] = &[
-    "rtsp", "rtsps", "rtmp", "rtmps", "rtmpe", "rtmpt", "rtmpte", "rtmpts", "rtp", "srtp", "udp",
-    "udplite", "tcp", "mms", "mmsh", "mmst", "ftp", "ftps", "dav", "davs", "webdav", "webdavs",
-    "ipfs", "ipns", "dvb", "bd", "bluray", "cdda", "av", "avdevice", "archive",
+    "srt", "rtsp", "rtsps", "rtmp", "rtmps", "rtmpe", "rtmpt", "rtmpte", "rtmpts", "rtp", "srtp",
+    "udp", "udplite", "tcp", "mms", "mmsh", "mmst", "ftp", "ftps", "dav", "davs", "webdav",
+    "webdavs", "ipfs", "ipns", "dvb", "bd", "bluray", "cdda", "av", "avdevice", "archive",
 ];
 
 /// The stream URL in `text`, when it is one: a known scheme with something

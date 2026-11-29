@@ -53,7 +53,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | --- | --- | --- |
 | Local files and folders | Have | |
 | Network streams: HTTP, HLS, DASH, RTSP, RTMP, RTP, UDP, MMS, FTP, WebDAV | Have | Paste the address into the command center or pass it on the command line. |
-| SRT streams | Missing | This libmpv's FFmpeg has no `srt://`; VLC's has. |
+| SRT streams | Have | Flick receives `srt://` itself (caller or listener, stream ID, passphrase, latency) and passes the stream to libmpv, whose FFmpeg has no SRT. |
 | SMB streams | Better | SMB shares are found and mounted from Network, then play as folders. VLC 3.0.24 for macOS has no SMB access module. |
 | YouTube and other sites | Better | yt-dlp, kept current separately, where VLC's built-in Lua scripts often break. |
 | Torrents | Better | VLC has none; Flick downloads and plays while downloading. |
@@ -151,10 +151,10 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 ## What is left
 
-Of 79 rows, Flick has or betters VLC in 67, has a smaller version of 8, and lacks 4. What would take it past VLC everywhere, by what each needs:
+Of 79 rows, Flick has or betters VLC in 68, has a smaller version of 8, and lacks 3. What would take it past VLC everywhere, by what each needs:
 
 1. **CPU for files only libmpv plays** (MKV, subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation.
-2. **A libmpv built with more of FFmpeg:** libdvdnav for DVD menus, libsrt for SRT streams, and libzvbi for teletext. The bundled libmpv is Homebrew's.
+2. **A libmpv built with more of FFmpeg:** libdvdnav for DVD menus and libzvbi for teletext. The bundled libmpv is Homebrew's.
 3. **Translations** (a string catalog for every screen) and a full accessibility tree for screen readers (AccessKit in GPUI).
 4. **Packaged releases for Intel Macs, Windows, and Linux,** and GPU presentation on Windows and Linux. The release workflow, install script, and download links name one Apple-silicon DMG today.
 5. The puzzle and video-wall filters, transcoding stream output, and mobile apps.

@@ -118,7 +118,7 @@ The TV can also open direct HTTP or HTTPS media links it can reach. For a video 
 
 Paste a YouTube, X, or other video link into the command center and choose **Play without downloading** to stream it; pages need [yt-dlp](https://github.com/yt-dlp/yt-dlp), found as link downloads find it. A `flick://open?url=` link does the same from a browser bookmarklet or another app, for `http` and `https` links only.
 
-Stream addresses play the same way, as VLC's Open Network Stream: `rtsp://` cameras, `rtmp://`, `rtp://`, and `udp://` feeds, `mms://`, `ftp://`, WebDAV, and IPFS. **File → Open URL…** opens the command center for one.
+Stream addresses play the same way, as VLC's Open Network Stream: `rtsp://` cameras, `rtmp://`, `rtp://`, and `udp://` feeds, `srt://` streams, `mms://`, `ftp://`, WebDAV, and IPFS. An SRT address calls the sender by default; `srt://:9000` or `?mode=listener` waits for it, and `streamid=`, `passphrase=`, and `latency=` (in milliseconds) work as in VLC and ffmpeg. **File → Open URL…** opens the command center for one.
 
 ### Control from a phone
 

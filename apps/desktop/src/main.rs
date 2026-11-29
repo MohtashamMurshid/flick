@@ -36,6 +36,7 @@ mod shortcuts;
 mod shutdown;
 mod smoke;
 mod source;
+mod srt_relay;
 mod store;
 mod stream_out;
 mod streams;

@@ -49,6 +49,8 @@ directories.workspace = true
 fs2.workspace = true
 getrandom.workspace = true
 if-addrs.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
+srt-tokio = "0.4.4"
 libc.workspace = true
 libloading.workspace = true
 librqbit.workspace = true

@@ -579,6 +579,8 @@ pub struct Flick {
     video_overlays: overlay_ui::Overlays,
     /// Spoken feedback for VoiceOver; see `announce`.
     announcer: crate::announce::Announcer,
+    /// The SRT stream playing, received by Flick for libmpv.
+    srt_relay: Option<crate::srt_relay::SrtRelay>,
     /// A video AVFoundation handed to libmpv, which plays it from now on.
     force_libmpv: Option<PathBuf>,
     /// Where AVFoundation left off, for libmpv once it loads.
@@ -974,6 +976,7 @@ impl Flick {
             video_overlays: Default::default(),
             gapless_next: None,
             announcer: Default::default(),
+            srt_relay: None,
             force_libmpv: None,
             native_resume: None,
             gapless_adopting: false,
@@ -1741,6 +1744,7 @@ impl Flick {
             return;
         }
         self.pending_open = None;
+        self.srt_relay = None;
         let stream = self.incomplete_torrent_file(path);
         let requested = Source::Local(path.clone());
         let playlist = file.queued.is_none() && playlist_ui::is_playlist(path);
@@ -1909,6 +1913,27 @@ impl Flick {
                 _ => url.clone(),
             });
         self.persist();
+        // libmpv has no SRT: Flick receives the stream and passes it on.
+        self.srt_relay = None;
+        let load_url = if url.starts_with("srt://") {
+            match crate::srt_relay::SrtRelay::start(&url) {
+                Ok(relay) => {
+                    let local = relay.local.clone();
+                    self.srt_relay = Some(relay);
+                    local
+                }
+                Err(error) => {
+                    self.open_refused(
+                        &Source::Stream { url, title },
+                        format!("Could not open this SRT stream. {error:#}"),
+                    );
+                    cx.notify();
+                    return false;
+                }
+            }
+        } else {
+            url.clone()
+        };
         let Some(player) = &self.player else {
             return false;
         };
@@ -1927,7 +1952,7 @@ impl Flick {
             let _ =
                 player.set_optional_property("script-opts", &format!("ytdl_hook-ytdl_path={path}"));
         }
-        let result = player.load(&url);
+        let result = player.load(&load_url);
         let source = Source::Stream { url, title };
         let opened = match result {
             Ok(()) => {
