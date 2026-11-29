@@ -1886,16 +1886,22 @@ mod tests {
         });
         assert!(taps.try_recv().is_err(), "on again: same server");
         let deadline = Instant::now() + Duration::from_secs(10);
+        // Storage is reported a moment after the capabilities on a busy
+        // machine; wait for both.
         let library = loop {
             let library = listing();
-            if library.capabilities.contains(&Capability::Shares) {
+            if library.capabilities.contains(&Capability::Shares) && library.storage.is_some() {
                 break library;
             }
-            assert!(Instant::now() < deadline, "{:?}", library.capabilities);
+            assert!(
+                Instant::now() < deadline,
+                "{:?}, storage {:?}",
+                library.capabilities,
+                library.storage
+            );
             std::thread::sleep(Duration::from_millis(20));
         };
         assert!(library.capabilities.contains(&Capability::Downloads));
-        assert!(library.storage.is_some());
         assert!(matches!(
             runtime.block_on(backend.call(TransferCommand::List)),
             Ok(TransferReply::Transfers(rows)) if rows.is_empty()

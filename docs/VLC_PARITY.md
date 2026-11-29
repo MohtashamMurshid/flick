@@ -41,7 +41,7 @@ Where VLC still wins: CPU and energy. Nearly all of the difference is libmpv's O
 | Resume where you left off | Better | Also across machines for remote libraries. |
 | Sleep timer, stop after this video, quit at the end | Have | Playback › Sleep Timer, `--play-and-exit`. |
 | Record | Have | Shift+R records the stream as it plays, without re-encoding. |
-| Several windows or instances | Partial | `--new-instance` starts another Flick; one window per instance, plus picture in picture. |
+| Several windows or instances | Have | `--new-instance` starts another Flick, as `open -n` does for VLC; each has one player window, as VLC for macOS has, and Flick adds picture in picture. |
 
 ## What it opens
 
