@@ -538,6 +538,10 @@ pub struct Flick {
     visualization_sent: String,
     /// The file the stream is being recorded into.
     recording: Option<PathBuf>,
+    /// Where a drag that looks around a 360° video last was.
+    look_drag: Option<gpui::Point<Pixels>>,
+    /// Whether this file was checked for being a 360° video.
+    view360_checked: bool,
     /// mpv scripts loaded into the player so far; libmpv can't unload them.
     scripts_loaded: std::collections::HashSet<PathBuf>,
     /// A Convert / Save running in the background, and the format chosen.
@@ -915,6 +919,8 @@ impl Flick {
             sub_sync: (None, None),
             visualization_sent: String::new(),
             recording: None,
+            look_drag: None,
+            view360_checked: false,
             scripts_loaded: Default::default(),
             convert: None,
             convert_profile: Default::default(),
@@ -2215,6 +2221,7 @@ impl Flick {
     fn reset_video_settings(&mut self, cx: &mut Context<Self>) {
         self.video_adjust = Default::default();
         self.file_rotation = 0;
+        self.view360_checked = false;
         self.sub_fps = 0.;
         self.sub_sync = (None, None);
         self.stop_recording();
@@ -2565,10 +2572,14 @@ impl Flick {
             .find(|track| track.kind == "video" && track.selected)
             .map(|track| (track.width, track.height))
             .filter(|(width, height)| *width > 0 && *height > 0);
+        let area = self.video_bounds.get().size;
         let target = crate::video_adjust::Target {
             gpu,
             file_rotation: self.file_rotation,
             size,
+            // Rounded, so a resize resends it only when the shape changes.
+            area_aspect: (f32::from(area.height) > 0.)
+                .then(|| (f32::from(area.width) / f32::from(area.height) * 100.).round() / 100.),
         };
         let shaders = gpu.then(|| ("glsl-shaders", shader_files(&self.video_adjust.shaders())));
         self.video_adjust
@@ -2584,6 +2595,38 @@ impl Flick {
             })
             .chain([("af", preferences.audio_filter_chain())])
             .collect()
+    }
+
+    /// Turns the 360° view on for a video that is a 2:1 panorama named as
+    /// 360°, the way such videos are published; the Video panel turns it
+    /// on or off for any other. libmpv doesn't report spherical metadata.
+    fn detect_view360(&mut self, cx: &mut Context<Self>) {
+        if self.view360_checked {
+            return;
+        }
+        let Some((width, height)) = self
+            .snapshot
+            .tracks
+            .iter()
+            .find(|track| track.kind == "video" && track.selected && !track.albumart)
+            .map(|track| (track.width, track.height))
+            .filter(|(width, height)| *width > 0 && *height > 0)
+        else {
+            return;
+        };
+        self.view360_checked = true;
+        let title = self
+            .source()
+            .map(Source::title)
+            .unwrap_or_default()
+            .to_lowercase();
+        let named = ["360", "vr", "equirect", "spherical"]
+            .iter()
+            .any(|word| title.contains(word));
+        if width == height * 2 && named && self.video_adjust.view360.is_none() {
+            self.adjust_video(|v| v.toggle_view360(), cx);
+            self.show_status("360° video: drag to look around");
+        }
     }
 
     /// Draws the chosen visualization for a file with sound but no
@@ -3397,6 +3440,11 @@ impl Flick {
         }
         if self.file_loaded {
             self.apply_visualization(cx);
+            self.detect_view360(cx);
+            if self.video_adjust.view360.is_some() {
+                // The window's shape, after a resize.
+                self.apply_picture(cx);
+            }
         }
         self.follow_web_remote(window, cx);
         changed |= self.follow_convert();
@@ -4361,6 +4409,25 @@ impl Flick {
             Shortcut::JumpBackHuge => self.handle(Control::SeekBy(-300.), window, cx),
             Shortcut::JumpForwardHuge => self.handle(Control::SeekBy(300.), window, cx),
             _ if !loaded => {}
+            // In a 360° video, zoom and pan look around instead.
+            Shortcut::ZoomIn if self.video_adjust.view360.is_some() => {
+                self.adjust_video(|v| v.zoom_view360(10), cx)
+            }
+            Shortcut::ZoomOut if self.video_adjust.view360.is_some() => {
+                self.adjust_video(|v| v.zoom_view360(-10), cx)
+            }
+            Shortcut::PanLeft if self.video_adjust.view360.is_some() => {
+                self.adjust_video(|v| v.look(-15, 0), cx)
+            }
+            Shortcut::PanRight if self.video_adjust.view360.is_some() => {
+                self.adjust_video(|v| v.look(15, 0), cx)
+            }
+            Shortcut::PanUp if self.video_adjust.view360.is_some() => {
+                self.adjust_video(|v| v.look(0, 15), cx)
+            }
+            Shortcut::PanDown if self.video_adjust.view360.is_some() => {
+                self.adjust_video(|v| v.look(0, -15), cx)
+            }
             Shortcut::ZoomIn => self.adjust_video(|v| v.step_zoom(1), cx),
             Shortcut::ZoomOut => self.adjust_video(|v| v.step_zoom(-1), cx),
             Shortcut::ZoomReset => self.adjust_video(|v| v.reset_zoom(), cx),

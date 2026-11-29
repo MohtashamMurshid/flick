@@ -343,6 +343,67 @@ impl Effect {
     }
 }
 
+/// Where a 360° video is looked at: degrees right and up, and the field
+/// of view across the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View360 {
+    pub yaw: i32,
+    pub pitch: i32,
+    pub fov: i32,
+}
+
+impl Default for View360 {
+    fn default() -> Self {
+        Self {
+            yaw: 0,
+            pitch: 0,
+            fov: 100,
+        }
+    }
+}
+
+/// The 360° viewer for libmpv's GPU renderer. The first pass keeps the
+/// panorama as decoded; the second draws the view at the window's size, so
+/// its shape is the window's. `yaw`, `pitch`, and `fov` are parameters set
+/// through `glsl-shader-opts`, so looking around never rebuilds the shader.
+const VIEW360_SHADER: &str = "//!HOOK MAIN
+//!BIND HOOKED
+//!SAVE FLICK360
+//!DESC Flick 360 source
+vec4 hook() { return HOOKED_texOff(0.0); }
+
+//!PARAM yaw
+//!TYPE float
+0.0
+
+//!PARAM pitch
+//!TYPE float
+0.0
+
+//!PARAM fov
+//!TYPE float
+1.745
+
+//!HOOK OUTPUT
+//!BIND HOOKED
+//!BIND FLICK360
+//!DESC Flick 360 view
+vec4 hook() {
+    const float PI = 3.14159265;
+    vec2 p = HOOKED_pos * 2.0 - 1.0;
+    float aspect = HOOKED_size.x / HOOKED_size.y;
+    float f = tan(fov * 0.5);
+    vec3 d = normalize(vec3(p.x * f, -p.y * f / aspect, 1.0));
+    float cp = cos(pitch), sp = sin(pitch);
+    d = vec3(d.x, d.y * cp + d.z * sp, -d.y * sp + d.z * cp);
+    float cy = cos(yaw), sy = sin(yaw);
+    d = vec3(d.x * cy + d.z * sy, d.y, -d.x * sy + d.z * cy);
+    float lon = atan(d.x, d.z);
+    float lat = asin(clamp(d.y, -1.0, 1.0));
+    return FLICK360_tex(vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI));
+}
+";
+
 /// The filter that turns a picture `degrees` clockwise; None for none.
 pub fn rotation_filter(degrees: u16) -> Option<&'static str> {
     match degrees % 360 {
@@ -401,7 +462,7 @@ impl Color {
 }
 
 /// What the adjustments are applied to: the renderer, and the file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Target {
     /// libmpv's GPU renderer draws the picture; see the module docs.
     pub gpu: bool,
@@ -409,6 +470,9 @@ pub struct Target {
     pub file_rotation: u16,
     /// The video's stored size before rotation, when known.
     pub size: Option<(u32, u32)>,
+    /// The video area's width over its height, for a 360° view, which
+    /// takes the window's shape.
+    pub area_aspect: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -431,6 +495,9 @@ pub struct VideoAdjust {
     pub deinterlace: Deinterlace,
     /// The effects that are on, in [`Effect::ALL`] order.
     effects: Vec<Effect>,
+    /// A 360° video looked at through a window, as VLC shows spherical
+    /// video, instead of the whole stretched panorama.
+    pub view360: Option<View360>,
     /// Each from −100 to 100; 0 leaves the picture unchanged.
     brightness: i32,
     contrast: i32,
@@ -497,6 +564,30 @@ impl VideoAdjust {
         );
     }
 
+    /// Turns the 360° view on, facing forward, or off.
+    pub fn toggle_view360(&mut self) {
+        self.view360 = match self.view360 {
+            Some(_) => None,
+            None => Some(View360::default()),
+        };
+    }
+
+    /// Looks right (positive) and up by degrees, within straight up and
+    /// down; turning right keeps going round.
+    pub fn look(&mut self, yaw: i32, pitch: i32) {
+        if let Some(view) = &mut self.view360 {
+            view.yaw = (view.yaw + yaw).rem_euclid(360);
+            view.pitch = (view.pitch + pitch).clamp(-90, 90);
+        }
+    }
+
+    /// Narrows (positive) or widens the 360° field of view, in degrees.
+    pub fn zoom_view360(&mut self, degrees: i32) {
+        if let Some(view) = &mut self.view360 {
+            view.fov = (view.fov - degrees).clamp(30, 150);
+        }
+    }
+
     /// Back to the whole picture, unzoomed and centered.
     pub fn reset_zoom(&mut self) {
         self.zoom = Zoom::Fit;
@@ -558,6 +649,16 @@ impl VideoAdjust {
                 .filter_map(|effect| effect.filter())
                 .map(str::to_owned),
         );
+        if let Some(view) = self.view360 {
+            // FFmpeg's v360, on the CPU: a 16:9 window at 1920×1080.
+            filters.push(format!(
+                "v360=input=e:output=flat:yaw={}:pitch={}:h_fov={}:v_fov={}:w=1920:h=1080",
+                view.yaw,
+                view.pitch,
+                view.fov,
+                number(f64::from(view.fov) * 9. / 16.)
+            ));
+        }
         filters.join(",")
     }
 
@@ -597,6 +698,7 @@ impl VideoAdjust {
     /// The GLSL shaders for the GPU renderer, as (name, source): flip and
     /// mirror, then the effects. Each is a complete libmpv user shader.
     pub fn shaders(&self) -> Vec<(&'static str, String)> {
+        let view360 = self.view360.map(|_| ("view360", VIEW360_SHADER.to_owned()));
         let mut bodies: Vec<(&'static str, &'static str)> = Vec::new();
         if self.flip {
             bodies.push((
@@ -615,16 +717,16 @@ impl VideoAdjust {
                 bodies.push((effect.shader_name(), body));
             }
         }
-        bodies
+        view360
             .into_iter()
-            .map(|(name, body)| {
+            .chain(bodies.into_iter().map(|(name, body)| {
                 (
                     name,
                     format!(
                         "//!HOOK OUTPUT\n//!BIND HOOKED\n//!DESC Flick {name}\nvec4 hook() {{\n    {body}\n}}\n"
                     ),
                 )
-            })
+            }))
             .collect()
     }
 
@@ -632,10 +734,14 @@ impl VideoAdjust {
     /// `glsl-shaders` is left to the caller, which writes [`Self::shaders`]
     /// to files.
     pub fn properties(&self, target: Target) -> Vec<(&'static str, String)> {
-        let aspect = ASPECTS
-            .get(self.aspect)
-            .map_or(ASPECTS[0].1, |(_, value)| value)
-            .to_owned();
+        let aspect = match (self.view360, target.area_aspect) {
+            // The view fills the video area rather than the panorama's 2:1.
+            (Some(_), Some(area)) if target.gpu && area > 0. => number(f64::from(area)),
+            _ => ASPECTS
+                .get(self.aspect)
+                .map_or(ASPECTS[0].1, |(_, value)| value)
+                .to_owned(),
+        };
         let deinterlace = match self.deinterlace {
             Deinterlace::Auto => "auto",
             _ => "no",
@@ -675,6 +781,17 @@ impl VideoAdjust {
                     .to_owned(),
                 ),
                 ("vf", self.gpu_filters()),
+                (
+                    "glsl-shader-opts",
+                    self.view360.map_or(String::new(), |view| {
+                        format!(
+                            "yaw={},pitch={},fov={}",
+                            number(f64::from(view.yaw).to_radians()),
+                            number(f64::from(view.pitch).to_radians()),
+                            number(f64::from(view.fov).to_radians())
+                        )
+                    }),
+                ),
             ]);
             properties.extend(
                 Color::ALL
@@ -729,6 +846,7 @@ mod tests {
             gpu: true,
             file_rotation: 0,
             size: Some(size),
+            area_aspect: None,
         }
     }
 
@@ -957,6 +1075,53 @@ mod tests {
         for effect in Effect::ALL {
             assert!(effect.shader().is_some() || effect == Effect::Deband);
         }
+    }
+
+    #[test]
+    fn a_360_view_looks_around_and_zooms_within_limits() {
+        let mut adjust = VideoAdjust::default();
+        adjust.look(30, 10);
+        assert_eq!(
+            adjust.view360, None,
+            "Looking does nothing until 360° is on"
+        );
+        adjust.toggle_view360();
+        adjust.look(-30, 200);
+        adjust.zoom_view360(200);
+        assert_eq!(
+            adjust.view360,
+            Some(View360 {
+                yaw: 330,
+                pitch: 90,
+                fov: 30
+            })
+        );
+        let properties = adjust.properties(gpu((3840, 1920)));
+        assert_eq!(
+            property(&properties, "glsl-shader-opts"),
+            "yaw=5.76,pitch=1.571,fov=0.524"
+        );
+        assert_eq!(adjust.shaders()[0].0, "view360");
+        let wide = Target {
+            area_aspect: Some(1.6),
+            ..gpu((3840, 1920))
+        };
+        assert_eq!(
+            property(&adjust.properties(wide), "video-aspect-override"),
+            "1.6"
+        );
+        assert!(adjust.shaders()[0].1.contains("//!SAVE FLICK360"));
+        assert!(
+            adjust
+                .filters(0)
+                .starts_with("v360=input=e:output=flat:yaw=330:pitch=90")
+        );
+        adjust.toggle_view360();
+        assert!(adjust.is_default());
+        assert_eq!(
+            property(&adjust.properties(gpu((1, 1))), "glsl-shader-opts"),
+            ""
+        );
     }
 
     #[test]

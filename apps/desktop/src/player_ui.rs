@@ -916,6 +916,35 @@ impl Flick {
             .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
                 this.scroll_video(event, cx)
             }))
+            // Dragging a 360° video looks around it, as in VLC.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                    if this.video_adjust.view360.is_some() {
+                        this.look_drag = Some(event.position);
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                let Some(last) = this.look_drag else {
+                    return;
+                };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.look_drag = None;
+                    return;
+                }
+                // A tenth of a degree a point at 100°, finer when zoomed in.
+                let scale = this
+                    .video_adjust
+                    .view360
+                    .map_or(0.25, |view| f32::from(view.fov as i16) / 400.);
+                let dx = (f32::from(last.x - event.position.x) * scale).round() as i32;
+                let dy = (f32::from(event.position.y - last.y) * scale).round() as i32;
+                if dx != 0 || dy != 0 {
+                    this.look_drag = Some(event.position);
+                    this.adjust_video(|v| v.look(dx, dy), cx);
+                }
+            }))
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 this.focus.focus(window);
                 if event.click_count() == 2 {
@@ -3474,6 +3503,16 @@ impl Flick {
                     )
                     .child(heading("Zoom"))
                     .child(zooms)
+                    .child(
+                        option(
+                            "video-360".into(),
+                            "360° view (drag to look around)".into(),
+                            adjust.view360.is_some(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.adjust_video(|v| v.toggle_view360(), cx)
+                        })),
+                    )
                     .child(heading("Deinterlace"))
                     .child(deinterlacing)
                     .child(heading("Effects"))
