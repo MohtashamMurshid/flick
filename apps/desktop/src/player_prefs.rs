@@ -167,16 +167,25 @@ pub enum Visualization {
     Frequencies,
     Scope,
     Meter,
+    /// Glowing Lissajous trails that fade slowly, in the spirit of VLC's
+    /// Goom.
+    Trails,
+    Histogram,
+    /// Where each sound sits between the speakers.
+    Field,
 }
 
 impl Visualization {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::None,
         Self::Spectrum,
         Self::Waveform,
         Self::Frequencies,
         Self::Scope,
         Self::Meter,
+        Self::Trails,
+        Self::Histogram,
+        Self::Field,
     ];
 
     pub fn label(self) -> &'static str {
@@ -187,21 +196,37 @@ impl Visualization {
             Self::Frequencies => "Frequencies",
             Self::Scope => "Vectorscope",
             Self::Meter => "Meter",
+            Self::Trails => "Trails",
+            Self::Histogram => "Histogram",
+            Self::Field => "Stereo field",
         }
     }
 
     /// libmpv's `lavfi-complex` for this visualization: the first audio
-    /// track split between the speakers and an FFmpeg visualizer.
+    /// track split between the speakers and an FFmpeg visualizer. Those
+    /// that draw with transparency are flattened onto black, which libmpv
+    /// would otherwise show over a checkerboard.
     pub fn graph(self) -> Option<String> {
         let visualizer = match self {
             Self::None => return None,
             Self::Spectrum => {
                 "showspectrum=s=1280x720:slide=scroll:mode=combined:color=intensity:scale=log"
             }
-            Self::Waveform => "showwaves=s=1280x720:mode=cline:rate=30:colors=0x4a9eff|0xff6b9e",
+            Self::Waveform => {
+                "showwaves=s=1280x720:mode=cline:rate=30:colors=0x4a9eff|0xff6b9e,format=gbrp"
+            }
             Self::Frequencies => "showcqt=s=1280x720:fps=30:bar_g=2:sono_g=4",
-            Self::Scope => "avectorscope=s=720x720:zoom=1.5:draw=line:rate=30",
-            Self::Meter => "showvolume=w=1200:h=80:f=0.9:r=30",
+            Self::Scope => "avectorscope=s=720x720:zoom=1.5:draw=line:rate=30,format=gbrp",
+            Self::Meter => "showvolume=w=1200:h=80:f=0.9:r=30,format=gbrp",
+            Self::Trails => {
+                "avectorscope=s=1280x720:mode=lissajous:draw=line:scale=sqrt:zoom=2:rate=30\
+                 :rc=110:gc=35:bc=150:rf=0:gf=0:bf=0,format=gbrp,\
+                 lagfun=decay=0.92,gblur=sigma=2"
+            }
+            Self::Histogram => {
+                "ahistogram=s=1280x720:r=30:dmode=single:scale=log:ascale=log:rheight=0.5,format=gbrp"
+            }
+            Self::Field => "showspatial=s=1280x720:r=30",
         };
         Some(format!("[aid1] asplit [ao] [viz]; [viz] {visualizer} [vo]"))
     }

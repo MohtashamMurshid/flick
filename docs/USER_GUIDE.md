@@ -76,7 +76,7 @@ Repeat, the subtitle delays, the second subtitle track, and the Video panel last
 
 ### Audio effects
 
-**Audio & subtitles → Effects** has a compressor, a volume normalizer, a stereo widener, headphone crossfeed, and a spatializer; the stereo mode (stereo, mono, left, right, reverse, or karaoke, which removes the center where vocals usually are); and what a file with sound but no picture shows: its cover art, or a spectrum, waveform, frequencies, vectorscope, or level meter. They stay set from one file to the next. **Settings → Audio** sets the output channels (Auto, Stereo, 5.1, 7.1, Mono) and passes Dolby and DTS through to a receiver over HDMI or optical.
+**Audio & subtitles → Effects** has a compressor, a volume normalizer, a stereo widener, headphone crossfeed, and a spatializer; the stereo mode (stereo, mono, left, right, reverse, or karaoke, which removes the center where vocals usually are); and what a file with sound but no picture shows: its cover art, or a spectrum, waveform, frequencies, vectorscope, level meter, glowing trails, histogram, or stereo field. They stay set from one file to the next. **Settings → Audio** sets the output channels (Auto, Stereo, 5.1, 7.1, Mono) and passes Dolby and DTS through to a receiver over HDMI or optical.
 
 ### 360° video
 

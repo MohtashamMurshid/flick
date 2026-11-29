@@ -49,7 +49,8 @@ Where VLC still wins: CPU and energy. Nearly all of the difference is libmpv's O
 | --- | --- | --- |
 | Local files and folders | Have | |
 | Network streams: HTTP, HLS, DASH, RTSP, RTMP, RTP, UDP, MMS, FTP, WebDAV | Have | Paste the address into the command center or pass it on the command line. |
-| SRT and SMB streams | Partial | This libmpv has no `srt://` or `smb://`; SMB shares are found and mounted from Network, then play as folders. |
+| SRT streams | Missing | This libmpv's FFmpeg has no `srt://`; VLC's has. |
+| SMB streams | Better | SMB shares are found and mounted from Network, then play as folders. VLC 3.0.24 for macOS has no SMB access module. |
 | YouTube and other sites | Better | yt-dlp, kept current separately, where VLC's built-in Lua scripts often break. |
 | Torrents | Better | VLC has none; Flick downloads and plays while downloading. |
 | Blu-ray folders and ISOs | Partial | Main title through libbluray, as VLC; no BD-J menus. Encrypted discs need keys libbluray finds. |
@@ -76,7 +77,7 @@ Where VLC still wins: CPU and energy. Nearly all of the difference is libmpv's O
 | HDR | Partial | HDR10 and HLG are tone-mapped to SDR on the GPU, as VLC does. No EDR (HDR on XDR displays) yet. |
 | Screenshots | Have | To a file or the clipboard; Live Text too. |
 | Logo and marquee overlays | Have | Settings › Overlays: text with the title, time, duration, or clock, and an image with its opacity, in a corner or the center. libmpv draws them on either renderer. |
-| Wallpaper mode, magnifier, puzzle, and other novelty filters | Missing | Zoom and pan cover the magnifier. |
+| Magnifier, puzzle, video wall | Partial | Zoom and pan cover the magnifier; no puzzle or video wall. (VLC's wallpaper mode is Windows only.) |
 | Quality | Better | High-quality scaling uses libmpv's Lanczos and linear-light downscaling. |
 
 ## Audio
@@ -90,7 +91,7 @@ Where VLC still wins: CPU and energy. Nearly all of the difference is libmpv's O
 | Stereo mode: mono, left, right, reverse; karaoke | Have | |
 | Channels and downmix; S/PDIF and HDMI passthrough | Have | Settings › Audio. |
 | ReplayGain | Have | |
-| Visualizations | Partial | Spectrum, waveform, frequencies, vectorscope, and a meter. No Goom or projectM. |
+| Visualizations | Have | Eight: spectrum, waveform, frequencies, vectorscope, a meter, glowing trails in the spirit of Goom, a histogram, and the stereo field. VLC for macOS has five (spectrometer, scope, spectrum, VU meter, and Goom itself). |
 | Gapless playback | Better | The next song waits in libmpv's own playlist, so the audio output plays straight on: it starts once for a whole album, and a recorded tone across two files has no break. VLC 3.0.24 closes and reopens its audio output for each file; its file output started over at the second song. |
 | Spatial Audio | Better | VLC has none. |
 
@@ -114,11 +115,11 @@ Where VLC still wins: CPU and energy. Nearly all of the difference is libmpv's O
 | Picture in picture | Better | VLC 3 for macOS has none. |
 | Rebindable keys with a VLC keymap | Have | |
 | Media keys and Now Playing | Have | |
-| Global hotkeys | Partial | macOS: ⌃⌥⌘ with Space, arrows, brackets, and M play, seek, skip, change the volume, and mute from any app (Settings › Playback). The keys are fixed; VLC lets any action have one. Media keys everywhere. |
+| Global hotkeys | Better | ⌃⌥⌘ with Space, arrows, brackets, and M play, seek, skip, change the volume, and mute from any app (Settings › Playback). VLC for macOS has media keys only: its bundle has no global-hotkeys module (that is Windows and Linux). Flick's keys are fixed, where VLC on those platforms lets any action have one. |
 | Messages (log) window | Have | Help › Messages. |
 | Media information and codec statistics | Have | |
 | Metadata editor | Have | Tags of songs and videos (MP4, MOV, M4A, MP3, FLAC, and others). |
-| Skins | Partial | Built-in styles (macOS, Windows 11, GNOME) and themes; no skin files. |
+| Skins | Better | Built-in styles (macOS, Windows 11, GNOME) and themes. VLC's skins are Windows and Linux only; its macOS bundle has no skins module. Neither loads skin files on a Mac. |
 | Media library | Better | Continue Watching, Shows with next-episode play, Music by album and artist, History. |
 | Translations | Missing | English only; every string is in code. VLC has about 100 languages. |
 | Screen readers | Missing | GPUI 0.2.2 exposes no accessibility tree. |
@@ -152,4 +153,4 @@ Gaps that would take Flick past VLC everywhere, roughly by size:
 2. Translations and screen-reader support (a string catalog; AccessKit in GPUI).
 3. Packaged Windows and Linux releases, and GPU presentation there.
 4. DVD menus (libdvdnav in the bundled libmpv), EDR output for HDR.
-5. Teletext, novelty filters, mobile apps.
+5. Teletext, SRT streams, the puzzle and video-wall filters, mobile apps.
