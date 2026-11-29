@@ -1794,7 +1794,11 @@ impl Flick {
                 let radius = t.card_radius;
                 poster_frame(card.title, width, height, radius, flat).child(
                     img(image)
+                        .absolute()
+                        .inset_0()
                         .size_full()
+                        // The frame's rounding does not clip its image.
+                        .rounded(px(radius))
                         .object_fit(ObjectFit::Cover)
                         .with_fallback(move || {
                             thumbnail(&placeholder, width, height, radius, flat).into_any_element()

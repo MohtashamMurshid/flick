@@ -32,10 +32,20 @@ pub(super) struct LibraryUiState {
     search_menu_scroll: ScrollHandle,
     pub(super) posters: Option<Entity<PosterCache>>,
     visible_posters: RefCell<HashSet<PathBuf>>,
-    /// The notice for an import into a library that already has videos:
-    /// shown after the loading delay and kept for the minimum, with its
-    /// text, so a quick import doesn't push the page down and back.
-    import_notice: RefCell<(crate::motion::Delayed, String)>,
+    /// The running import's loading indicator: its notice, or its spinner
+    /// on a page that draws the import itself. It shows after the loading
+    /// delay and stays for the minimum, keeping the label of the import it
+    /// last showed, so a quick import doesn't push the page down and back.
+    import_wait: RefCell<(Wait, String)>,
+    /// Whether the import's notice was drawn last frame, so it keeps its
+    /// minimum only where it was already showing.
+    import_notice_up: std::cell::Cell<bool>,
+    /// This computer's saved transfers being checked, and the check last
+    /// shown, which stays up for its minimum after the check ends.
+    downloads_wait: RefCell<(Wait, Option<DownloadsEmpty>)>,
+    /// Why downloads were unavailable when Retry was chosen. Kept until the
+    /// retry settles, so the Retry button stays where the pointer left it.
+    transfers_retry: Option<String>,
 }
 
 struct VideoQuery {
@@ -468,19 +478,42 @@ pub(super) enum Import {
         folder: Option<String>,
     },
     /// The last import into an empty library found no supported videos.
-    NothingFound { folder: Option<String> },
+    /// It says so on `page` until the library or recent list changes (the
+    /// store's `revision`) or the user leaves that page.
+    NothingFound {
+        folder: Option<String>,
+        revision: u64,
+        page: Page,
+    },
 }
+
+/// What "nothing found" lapses to.
+static IMPORT_IDLE: Import = Import::Idle;
 
 impl Import {
     pub(super) fn running(&self) -> bool {
         matches!(self, Import::Running { .. })
     }
 
-    /// Whether the spinner shows: only once the import has run past
-    /// [`crate::motion::LOADING_DELAY`], so fast imports don't flash it.
-    fn spinning(&self, now: Instant) -> bool {
-        matches!(self, Import::Running { since, .. }
-            if now.saturating_duration_since(*since) >= crate::motion::LOADING_DELAY)
+    /// The import as `page` should draw it, with the store at `revision`:
+    /// "nothing found" is stale once the library or recent list changed, or
+    /// on any page but the one it was found on.
+    fn current(&self, revision: u64, page: Page) -> &Import {
+        match self {
+            Import::NothingFound {
+                revision: found,
+                page: on,
+                ..
+            } if *found != revision || *on != page => &IMPORT_IDLE,
+            import => import,
+        }
+    }
+
+    /// The user left the page: "nothing found" is done.
+    pub(super) fn left_page(&mut self) {
+        if matches!(self, Import::NothingFound { .. }) {
+            *self = Import::Idle;
+        }
     }
 
     /// Another import starts. Returns true when it's the first one running.
@@ -568,6 +601,78 @@ impl ImportOutcome {
     }
 }
 
+/// The import as a page draws it, timing applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ImportShown {
+    Idle,
+    /// Adding videos; `indicator` once past the loading delay (the spinner
+    /// or the notice), and while it stays its minimum after the import,
+    /// which has then `ended`.
+    Running {
+        label: String,
+        indicator: bool,
+        ended: bool,
+    },
+    /// The last import into the empty library found nothing in this folder.
+    NothingFound(Option<String>),
+}
+
+impl ImportShown {
+    /// `import` as the page should draw it, `label` naming the import the
+    /// indicator last showed, and `indicator` whether it is up.
+    fn of(import: &Import, label: &str, indicator: bool) -> Self {
+        match import {
+            Import::Running { .. } => ImportShown::Running {
+                label: label.to_owned(),
+                indicator,
+                ended: false,
+            },
+            // The spinner or notice keeps its minimum after the import ends,
+            // before "nothing found" or the idle state replaces it.
+            _ if indicator => ImportShown::Running {
+                label: label.to_owned(),
+                indicator,
+                ended: true,
+            },
+            Import::NothingFound { folder, .. } => ImportShown::NothingFound(folder.clone()),
+            Import::Idle => ImportShown::Idle,
+        }
+    }
+}
+
+/// Whether `page` draws the import in its own empty state, so the notices
+/// leave it out: Home and All Videos while the library is empty, and Shows
+/// while it has no shows to list. Every other page gets the notice.
+fn draws_import(page: Page, library_empty: bool, no_shows: bool) -> bool {
+    match page {
+        Page::Home | Page::Videos => library_empty,
+        Page::Shows => no_shows,
+        _ => false,
+    }
+}
+
+/// The import's notice on a page that doesn't draw the import: its label
+/// once the indicator is up, or "nothing found" (with Choose Another
+/// Folder, the `true`). After the import ends, the notice stays its
+/// minimum only if it was `up`: an import that the welcome screen or an
+/// empty page was showing doesn't flash a notice over the videos it added.
+fn import_notice_text(
+    shown: ImportShown,
+    page_draws_import: bool,
+    up: bool,
+) -> Option<(String, bool)> {
+    match shown {
+        _ if page_draws_import => None,
+        ImportShown::Running {
+            label,
+            indicator: true,
+            ended,
+        } if !ended || up => Some((label, false)),
+        ImportShown::NothingFound(folder) => Some((nothing_found(folder.as_deref()), true)),
+        _ => None,
+    }
+}
+
 /// "No supported videos in Holiday 2024".
 fn nothing_found(folder: Option<&str>) -> String {
     match folder {
@@ -592,30 +697,166 @@ fn single_folder(paths: &[PathBuf]) -> Option<String> {
     }
 }
 
-/// What the Downloads page shows when it has no rows: transfers are still
-/// being restored, failed to start, or there truly are none.
+/// The state of this computer's transfers, from the one source that knows:
+/// still being restored, failed to start (and maybe being retried), or
+/// ready with none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DownloadsEmpty {
     Restoring,
-    Unavailable(String),
+    /// `retrying` while a Retry chosen for `message` is still checking.
+    Unavailable {
+        message: String,
+        retrying: bool,
+    },
     Empty,
 }
 
 impl DownloadsEmpty {
+    /// `retry` is the reason Retry was chosen for, while that retry runs.
     pub(super) fn of(
         availability: &crate::services::TransferAvailability,
         transfers_known: bool,
+        retry: Option<&str>,
     ) -> Self {
         use crate::services::TransferAvailability;
-        match availability {
-            TransferAvailability::Unavailable { message, .. } => {
-                DownloadsEmpty::Unavailable(message.clone())
-            }
-            TransferAvailability::Checking => DownloadsEmpty::Restoring,
-            // Started, but the saved list hasn't arrived yet.
-            TransferAvailability::Ready if !transfers_known => DownloadsEmpty::Restoring,
-            TransferAvailability::Ready => DownloadsEmpty::Empty,
+        match (availability, retry) {
+            (TransferAvailability::Unavailable { message, .. }, _) => DownloadsEmpty::Unavailable {
+                message: message.clone(),
+                retrying: false,
+            },
+            (TransferAvailability::Ready, _) if transfers_known => DownloadsEmpty::Empty,
+            // A retry keeps the unavailable state, and its Retry button,
+            // in place while it checks.
+            (_, Some(message)) => DownloadsEmpty::Unavailable {
+                message: message.to_owned(),
+                retrying: true,
+            },
+            // Checking, or started but the saved list hasn't arrived.
+            _ => DownloadsEmpty::Restoring,
         }
+    }
+
+    /// A check in progress, which waits for the loading delay before it
+    /// shows and then stays for the minimum.
+    fn checking(&self) -> bool {
+        matches!(
+            self,
+            DownloadsEmpty::Restoring | DownloadsEmpty::Unavailable { retrying: true, .. }
+        )
+    }
+}
+
+/// What this computer's transfers show once timing is applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DownloadsView {
+    /// A check under the loading delay: its space is kept, blank, so
+    /// neither "No transfers yet" nor a spinner flashes.
+    Reserved,
+    /// "Checking saved downloads…"
+    Restoring,
+    /// Why downloads are unavailable, with Retry. While `retrying`, the
+    /// button stays put and says so; `spinner` joins after the delay.
+    Unavailable {
+        message: String,
+        retrying: bool,
+        spinner: bool,
+    },
+    Empty,
+}
+
+/// What to draw for `local` when the check indicator is `shown` (past its
+/// delay, or held for its minimum), and `last_check` is the check it showed.
+fn downloads_view(
+    local: &DownloadsEmpty,
+    shown: bool,
+    last_check: Option<&DownloadsEmpty>,
+) -> DownloadsView {
+    let check = if local.checking() {
+        Some(local)
+    } else if shown {
+        // The check just ended: it stays up for its minimum.
+        last_check
+    } else {
+        None
+    };
+    match (check, local) {
+        (Some(DownloadsEmpty::Restoring), _) if shown => DownloadsView::Restoring,
+        (Some(DownloadsEmpty::Restoring), _) => DownloadsView::Reserved,
+        (Some(DownloadsEmpty::Unavailable { message, .. }), _) => DownloadsView::Unavailable {
+            message: message.clone(),
+            retrying: true,
+            spinner: shown,
+        },
+        (_, DownloadsEmpty::Unavailable { message, .. }) => DownloadsView::Unavailable {
+            message: message.clone(),
+            retrying: false,
+            spinner: false,
+        },
+        _ => DownloadsView::Empty,
+    }
+}
+
+/// A loading state on [`crate::motion::Delayed`] that also knows when its
+/// answer next changes by time alone, so the view asks for one redraw then
+/// instead of drawing every frame or guessing with a fixed timer.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Wait {
+    delayed: crate::motion::Delayed,
+    busy_since: Option<Instant>,
+    shown_since: Option<Instant>,
+    /// When the last redraw timer fires.
+    armed: Option<Instant>,
+}
+
+impl Wait {
+    /// Feeds whether the work is busy now; returns whether to show it.
+    pub(super) fn update(&mut self, busy: bool) -> bool {
+        let now = Instant::now();
+        let shown = self.delayed.update(busy);
+        self.busy_since = busy.then(|| self.busy_since.unwrap_or(now));
+        self.shown_since = shown.then(|| self.shown_since.unwrap_or(now));
+        shown
+    }
+
+    /// Whether the indicator is up, as of the last `update`.
+    pub(super) fn visible(&self) -> bool {
+        self.delayed.visible()
+    }
+
+    /// When the answer next changes by time alone: the delay's end while
+    /// busy and hidden, or the minimum's end while shown and idle.
+    fn next_change(&self) -> Option<Instant> {
+        if !self.delayed.pending() {
+            return None;
+        }
+        match (self.busy_since, self.shown_since) {
+            (Some(since), None) => Some(since + crate::motion::LOADING_DELAY),
+            (None, Some(since)) => Some(since + crate::motion::LOADING_MIN),
+            _ => None,
+        }
+    }
+
+    /// How long to wait before drawing again, unless a timer already set
+    /// fires first (its redraw arms the next one).
+    fn arm(&mut self, now: Instant) -> Option<Duration> {
+        // A little past the change, so the redraw lands after it.
+        let due = self.next_change()? + Duration::from_millis(4);
+        if self.armed.is_some_and(|armed| armed > now && armed <= due) {
+            return None;
+        }
+        self.armed = Some(due);
+        Some(due.saturating_duration_since(now))
+    }
+}
+
+/// Draws the view again when `wait` next changes by time alone.
+pub(super) fn redraw_when_due(wait: &mut Wait, cx: &Context<Flick>) {
+    if let Some(delay) = wait.arm(Instant::now()) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 }
 
@@ -702,23 +943,47 @@ impl Flick {
     }
 
     /// An import starts. The welcome screen or the empty library says so at
-    /// once; the spinner joins after the loading delay.
+    /// once; the spinner or the notice joins after the loading delay.
     fn begin_import(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
-        if self.import.start(folder, Instant::now()) {
-            // Draw again when the spinner is due.
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(crate::motion::LOADING_DELAY + Duration::from_millis(20))
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.import.running() {
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
+        self.import.start(folder, Instant::now());
+        self.feed_import_wait(cx);
         cx.notify();
+    }
+
+    /// Starts or stops the import indicator's clock with the import itself,
+    /// so its delay and minimum hold even while no page draws it, and
+    /// draws again when it next changes.
+    fn feed_import_wait(&self, cx: &Context<Self>) {
+        let mut wait = self.library_ui_state.import_wait.borrow_mut();
+        let (wait, label) = &mut *wait;
+        if let Import::Running { folder, .. } = &self.import {
+            *label = adding_label(folder.as_deref());
+        }
+        wait.update(self.import.running());
+        redraw_when_due(wait, cx);
+    }
+
+    /// The import as the current page draws it. A running import (or one
+    /// that just ended, while its indicator stays its minimum) has its
+    /// label and whether its loading indicator is up.
+    fn import_shown(&self, cx: &Context<Self>) -> ImportShown {
+        self.feed_import_wait(cx);
+        let wait = self.library_ui_state.import_wait.borrow();
+        let (wait, label) = &*wait;
+        ImportShown::of(
+            self.import.current(self.store.data.revision(), self.page),
+            label,
+            wait.visible(),
+        )
+    }
+
+    /// Whether this page draws the import in its own empty state.
+    fn page_draws_import(&self) -> bool {
+        draws_import(
+            self.page,
+            self.store.data.library.is_empty(),
+            self.search_words().is_empty() && self.store.data.shows().is_empty(),
+        )
     }
 
     /// Adds imported videos and returns how many were new.
@@ -735,21 +1000,16 @@ impl Flick {
     /// another folder; otherwise it's a passing status.
     fn finish_import(&mut self, outcome: ImportOutcome, cx: &mut Context<Self>) {
         let last = self.import.finish();
-        if last {
-            // Draw again once a notice that showed has stayed its minimum.
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(crate::motion::LOADING_MIN + Duration::from_millis(20))
-                    .await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
+        self.feed_import_wait(cx);
         match outcome {
             ImportOutcome::NothingFound { folder }
                 if last && self.store.data.library.is_empty() =>
             {
-                self.import = Import::NothingFound { folder };
+                self.import = Import::NothingFound {
+                    folder,
+                    revision: self.store.data.revision(),
+                    page: self.page,
+                };
             }
             outcome => {
                 if let Some(status) = outcome.status() {
@@ -1044,20 +1304,22 @@ impl Flick {
                         crate::services::TransferAvailability::Ready => {
                             self.posters_dirty = true;
                         }
+                        // The Downloads page and the notices say why, from
+                        // `transfer_availability`; a retry that ended here
+                        // is settled.
                         crate::services::TransferAvailability::Unavailable {
-                            message,
                             roots,
                             roots_complete,
+                            ..
                         } => {
                             self.transfers_known = false;
                             self.transfer_roots = roots_complete.then(|| roots.clone());
-                            self.error = Some(format!(
-                                "Downloads unavailable: {message}. Restore folder access and choose Retry downloads."
-                            ));
+                            self.library_ui_state.transfers_retry = None;
                             self.posters_dirty = true;
                         }
                     }
                     self.transfer_availability = availability;
+                    self.local_downloads(cx);
                 }
                 ServiceEvent::TransferRoots(roots) => {
                     self.transfer_roots = Some(roots);
@@ -1084,10 +1346,13 @@ impl Flick {
                         }
                     }
                     self.downloads = downloads;
-                    if !self.transfers_known {
+                    let was_known = std::mem::replace(&mut self.transfers_known, true);
+                    if !was_known {
                         self.posters_dirty = true;
+                        // Transfers are back: a retry has settled.
+                        self.library_ui_state.transfers_retry = None;
+                        self.local_downloads(cx);
                     }
-                    self.transfers_known = true;
                     self.transfers_changed(cx);
                     if verified && let Err(error) = self.store.queue_save() {
                         self.error = Some(format!("Could not save verification state: {error}"));
@@ -1143,7 +1408,12 @@ impl Flick {
                 }
                 ServiceEvent::Error(error) => {
                     self.resolving = false;
-                    self.error = Some(error);
+                    // A failed startup, and each command it turns away,
+                    // also arrive as errors. The unavailable state already
+                    // says why, with Retry, so they don't repeat it.
+                    if !repeats_unavailable(&self.transfer_availability, &error) {
+                        self.error = Some(error);
+                    }
                 }
             }
         }
@@ -2241,6 +2511,16 @@ impl Flick {
             ))
         });
         let announcement = self.update_notice(&t, cx);
+        // Why downloads are unavailable, from the one state that knows.
+        // Downloads says so where its transfers would be.
+        let downloads_notice = match self.local_transfers() {
+            DownloadsEmpty::Unavailable { message, retrying } if self.page != Page::Downloads => {
+                Some(notice(&t, true, unavailable_notice(&message)).mb_4().child(
+                    self.retry_transfers_button("retry-downloads", "Retry downloads", retrying, cx),
+                ))
+            }
+            _ => None,
+        };
         if self.page == Page::Home && self.first_run() {
             return v_flex()
                 .flex_1()
@@ -2249,6 +2529,7 @@ impl Flick {
                 .justify_center()
                 .px_8()
                 .children(error)
+                .children(downloads_notice)
                 .children(announcement)
                 .child(self.welcome(cx))
                 .into_any_element();
@@ -2281,36 +2562,35 @@ impl Flick {
         if t.spec.page_title > 0. {
             body = body.child(self.page_header(cx));
         }
-        // An empty library shows its import on the page itself.
-        let import_notice = {
-            let running = match &self.import {
-                Import::Running { folder, .. } if !self.store.data.library.is_empty() => {
-                    Some(adding_label(folder.as_deref()))
-                }
-                _ => None,
-            };
-            let mut notice = self.library_ui_state.import_notice.borrow_mut();
-            let (delay, text) = &mut *notice;
-            if let Some(running) = &running {
-                text.clone_from(running);
-            }
-            delay.update(running.is_some()).then(|| text.clone())
-        };
-        let downloads_retry = self.page != Page::Downloads
-            && matches!(
-                self.transfer_availability,
-                crate::services::TransferAvailability::Unavailable { .. }
-            );
+        // The import's notice, except on a page that draws the import in
+        // its own empty state.
+        let import_notice = import_notice_text(
+            self.import_shown(cx),
+            self.page_draws_import(),
+            self.library_ui_state.import_notice_up.get(),
+        );
+        self.library_ui_state
+            .import_notice_up
+            .set(import_notice.is_some());
+        let import_notice = import_notice.map(|(text, choose)| {
+            notice(&t, false, text).mb_4().when(choose, |d| {
+                d.child(self.button(
+                    "notice-choose-folder",
+                    Some("folder-open"),
+                    "Choose Another Folder…",
+                    false,
+                    cx,
+                    |this, w, cx| this.handle(Control::AddFolder, w, cx),
+                ))
+            })
+        });
         let has_notices = self.error.is_some()
             || self.announced_update().is_some()
             || import_notice.is_some()
             || self.resolving
             || self.pending_open.is_some()
-            || downloads_retry;
-        let mut notices = v_flex().w_full().children(error);
-        if let Some(text) = import_notice {
-            notices = notices.child(notice(&t, false, text).mb_4());
-        }
+            || downloads_notice.is_some();
+        let mut notices = v_flex().w_full().children(error).children(import_notice);
         if self.resolving {
             notices = notices.child(
                 notice(&t, false, "Finding peers…")
@@ -2328,21 +2608,7 @@ impl Flick {
                 notices = notices.child(group(&t, vec![picker]).mb_4());
             }
         }
-        // Downloads shows its own Retry where the transfers would be.
-        if downloads_retry {
-            notices = notices.child(
-                self.button(
-                    "retry-downloads",
-                    None,
-                    "Retry downloads",
-                    false,
-                    cx,
-                    |this, _, cx| this.retry_transfers(cx),
-                )
-                .mb_4(),
-            );
-        }
-        notices = notices.children(announcement);
+        notices = notices.children(downloads_notice).children(announcement);
         if self.pending_open.is_some() {
             notices = notices.child(
                 notice(
@@ -2352,7 +2618,7 @@ impl Flick {
                         self.transfer_availability,
                         crate::services::TransferAvailability::Unavailable { .. }
                     ) {
-                        "This video is waiting for download access. Retry downloads or cancel."
+                        "This video opens once downloads are available again."
                     } else {
                         "Checking saved downloads before opening this video…"
                     },
@@ -2511,16 +2777,30 @@ impl Flick {
         };
         let pill = t.style == Style::Gnome;
         let round = |b: Stateful<Div>| if pill { b.rounded_full().px_5() } else { b };
-        // The drop area doubles as the import's one status area. It keeps
-        // its height through every state, so a long folder name stays on
-        // one line.
-        let line = |text: String| div().w_full().text_center().truncate().child(text);
+        // The drop area doubles as the import's one status area. A long
+        // folder name stays on one line, with the whole name in a tooltip.
+        let line = |id: &'static str, text: String| {
+            let text = SharedString::from(text);
+            let hint = text.clone();
+            div()
+                .id(id)
+                .w_full()
+                .text_center()
+                .truncate()
+                .child(text)
+                .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
+        };
         let drop_area = v_flex()
             .my_3()
             .w(px(440.))
             .max_w_full()
-            .min_h(px(108.))
+            // Tall enough for its tallest state (icon, line, and button) at
+            // the default text size, so changing state doesn't move the
+            // page; padded so larger text grows it instead of crowding the
+            // dashed border.
+            .min_h(px(t.spec.button.0 + 92.))
             .px_4()
+            .py_4()
             .items_center()
             .justify_center()
             .gap_2()
@@ -2529,17 +2809,22 @@ impl Flick {
             .border_dashed()
             .border_color(t.control_hover)
             .text_color(t.muted);
-        let drop_area = match &self.import {
-            Import::Running { folder, .. } => drop_area
-                .child(if self.import.spinning(Instant::now()) {
+        let drop_area = match self.import_shown(cx) {
+            ImportShown::Running {
+                label, indicator, ..
+            } => drop_area
+                .child(if indicator {
                     spinner(t, "welcome-import", 24., t.muted)
                 } else {
                     icon("upload", 24., t.muted).into_any_element()
                 })
-                .child(line(adding_label(folder.as_deref()))),
-            Import::NothingFound { folder } => drop_area
+                .child(line("welcome-import-line", label)),
+            ImportShown::NothingFound(folder) => drop_area
                 .child(icon("circle-alert", 24., t.muted))
-                .child(line(nothing_found(folder.as_deref())).text_color(t.text))
+                .child(
+                    line("welcome-import-line", nothing_found(folder.as_deref()))
+                        .text_color(t.text),
+                )
                 .child(round(self.button(
                     "welcome-choose-folder",
                     Some("folder-open"),
@@ -2548,7 +2833,7 @@ impl Flick {
                     cx,
                     |this, w, cx| this.handle(Control::AddFolder, w, cx),
                 ))),
-            Import::Idle => drop_area
+            ImportShown::Idle => drop_area
                 .child(icon("upload", 24., t.muted))
                 .child("Drop videos, folders, or .torrent files here"),
         };
@@ -2613,6 +2898,16 @@ impl Flick {
     fn query_is_link(&self) -> bool {
         let query = self.query.trim();
         is_torrent_link(query) || flick::fetch::web_link(query).is_some()
+    }
+
+    /// The search words as the page filters and their empty states both
+    /// read them: trimmed, and none when the field holds a link to download.
+    fn search_words(&self) -> &str {
+        if self.query_is_link() {
+            ""
+        } else {
+            self.query.trim()
+        }
     }
 
     /// What a pasted YouTube, X, web, or magnet link offers: a title and a
@@ -3653,22 +3948,13 @@ impl Flick {
     /// All Videos narrows to the search words; a pasted link is something
     /// to download, not words to match.
     fn filtered_video_paths(&self) -> Rc<[PathBuf]> {
-        let query = if self.query_is_link() {
-            ""
-        } else {
-            &self.query
-        };
         self.library_ui_state
-            .video_paths(&self.store.data, query, self.video_filter)
+            .video_paths(&self.store.data, self.search_words(), self.video_filter)
     }
 
     fn filtered_shows(&self) -> (Rc<[usize]>, Rc<[ElementId]>) {
         let revision = self.store.data.revision();
-        let query = if self.query_is_link() {
-            String::new()
-        } else {
-            self.query.to_lowercase()
-        };
+        let query = self.search_words().to_lowercase();
         let mut cache = self.library_ui_state.shows.borrow_mut();
         if let Some(cached) = cache.as_ref()
             && cached.revision == revision
@@ -4329,72 +4615,95 @@ impl Flick {
     /// The library's own empty state: an import running into it, an import
     /// that found nothing, or nothing added yet.
     fn library_empty(&self, cx: &Context<Self>) -> Div {
+        if let Some(import) = self.import_empty_state(cx) {
+            return import;
+        }
         let t = cx.theme();
-        let add_folder = |id: &'static str, label: &'static str, primary: bool| {
-            self.button(
-                id,
-                Some("folder-plus"),
-                label,
-                primary,
-                cx,
-                |this, w, cx| this.handle(Control::AddFolder, w, cx),
-            )
-        };
-        let add_videos = |primary: bool| {
-            self.button(
-                "empty-add-videos",
-                Some("plus"),
-                "Add Videos…",
-                primary,
-                cx,
-                |this, w, cx| this.handle(Control::AddVideos, w, cx),
-            )
-        };
-        match &self.import {
-            Import::Running { folder, .. } => {
-                let glyph = if self.import.spinning(Instant::now()) {
+        empty_state(
+            t,
+            "library",
+            "No videos in your library yet",
+            "Add videos or a folder, or drop them here.",
+        )
+        .child(empty_actions([
+            self.add_folder_button("empty-add-folder", "Add Folder…", true, cx),
+            self.add_videos_button(cx),
+        ]))
+    }
+
+    /// The import in a page's empty state: running, or found nothing. The
+    /// pages that draw it ([`Self::page_draws_import`]) call this first.
+    fn import_empty_state(&self, cx: &Context<Self>) -> Option<Div> {
+        let t = cx.theme();
+        match self.import_shown(cx) {
+            ImportShown::Running {
+                label, indicator, ..
+            } => {
+                let glyph = if indicator {
                     spinner(t, "import-spinner", 28., t.muted)
                 } else {
                     icon("library", 40., t.muted).into_any_element()
                 };
-                empty_state_with(
+                Some(empty_state_with(
                     t,
                     glyph,
-                    adding_label(folder.as_deref()),
+                    label,
                     "Large folders can take a moment.",
-                )
+                ))
             }
-            Import::NothingFound { folder } => empty_state(
-                t,
-                "circle-alert",
-                nothing_found(folder.as_deref()),
-                SUPPORTED_VIDEOS,
-            )
-            .child(empty_actions([
-                add_folder("empty-choose-folder", "Choose Another Folder…", true),
-                add_videos(false),
-            ])),
-            Import::Idle => empty_state(
-                t,
-                "library",
-                "No videos in your library yet",
-                "Add videos or a folder, or drop them here.",
-            )
-            .child(empty_actions([
-                add_folder("empty-add-folder", "Add Folder…", true),
-                add_videos(false),
-            ])),
+            ImportShown::NothingFound(folder) => Some(
+                empty_state(
+                    t,
+                    "circle-alert",
+                    nothing_found(folder.as_deref()),
+                    SUPPORTED_VIDEOS,
+                )
+                .child(empty_actions([
+                    self.add_folder_button(
+                        "empty-choose-folder",
+                        "Choose Another Folder…",
+                        true,
+                        cx,
+                    ),
+                    self.add_videos_button(cx),
+                ])),
+            ),
+            ImportShown::Idle => None,
         }
+    }
+
+    fn add_folder_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        primary: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.button(
+            id,
+            Some("folder-plus"),
+            label,
+            primary,
+            cx,
+            |this, w, cx| this.handle(Control::AddFolder, w, cx),
+        )
+    }
+
+    fn add_videos_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+        self.button(
+            "empty-add-videos",
+            Some("plus"),
+            "Add Videos…",
+            false,
+            cx,
+            |this, w, cx| this.handle(Control::AddVideos, w, cx),
+        )
     }
 
     /// All Videos when the filter or the search words leave nothing.
     fn no_matching_videos(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        let query = if self.query_is_link() {
-            ""
-        } else {
-            self.query.trim()
-        };
+        let query = self.search_words();
         let (title, detail) = match (query.is_empty(), self.video_filter) {
             (false, _) => (
                 format!("No videos match \u{201c}{query}\u{201d}"),
@@ -4429,11 +4738,7 @@ impl Flick {
     /// Shows with no episodes found, or none matching the search words.
     fn no_shows(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        let query = if self.query_is_link() {
-            ""
-        } else {
-            self.query.trim()
-        };
+        let query = self.search_words();
         if !query.is_empty() {
             return empty_state(
                 t,
@@ -4455,41 +4760,63 @@ impl Flick {
                 },
             )]));
         }
+        // An import started here (Add Folder…) shows where it was started.
+        if let Some(import) = self.import_empty_state(cx) {
+            return import;
+        }
         empty_state(
             t,
             "library",
             "No shows yet",
             "Episodes named like Show S01E02, Show 1x02, or Show/Season 1/02 appear here.",
         )
-        .child(empty_actions([self.button(
+        .child(empty_actions([self.add_folder_button(
             "empty-shows-folder",
-            Some("folder-plus"),
             "Add Folder…",
             false,
             cx,
-            |this, w, cx| this.handle(Control::AddFolder, w, cx),
         )]))
     }
 
     /// Downloads with no rows: saved transfers still being restored, the
     /// transfer service unavailable, or nothing yet.
-    fn downloads_empty(&self, local: &DownloadsEmpty, cx: &Context<Self>) -> Div {
+    fn downloads_empty(&self, view: &DownloadsView, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        match local {
-            DownloadsEmpty::Restoring => empty_state_with(
+        let restoring = |glyph: AnyElement| {
+            empty_state_with(
                 t,
-                spinner(t, "downloads-restoring", 28., t.muted),
+                glyph,
                 "Checking saved downloads…",
                 "Transfers from last time appear here once their files are checked.",
-            ),
-            DownloadsEmpty::Unavailable(message) => empty_state(
+            )
+        };
+        match view {
+            // The same space, blank, until the check passes its delay.
+            DownloadsView::Reserved => {
+                restoring(icon("download", 40., t.muted).into_any_element()).invisible()
+            }
+            DownloadsView::Restoring => restoring(spinner(t, "downloads-restoring", 28., t.muted)),
+            DownloadsView::Unavailable {
+                message,
+                retrying,
+                spinner: spinning,
+            } => empty_state_with(
                 t,
-                "circle-alert",
+                if *spinning {
+                    spinner(t, "downloads-retrying", 28., t.muted)
+                } else {
+                    icon("circle-alert", 40., t.muted).into_any_element()
+                },
                 "Downloads are unavailable",
                 unavailable_text(message),
             )
-            .child(empty_actions([self.retry_transfers_button(cx)])),
-            DownloadsEmpty::Empty => empty_state(
+            .child(empty_actions([self.retry_transfers_button(
+                "retry-transfers",
+                "Retry",
+                *retrying,
+                cx,
+            )])),
+            DownloadsView::Empty => empty_state(
                 t,
                 "download",
                 "No transfers yet",
@@ -4516,17 +4843,80 @@ impl Flick {
         }
     }
 
-    fn retry_transfers_button(&self, cx: &Context<Self>) -> Stateful<Div> {
-        self.button("retry-transfers", None, "Retry", true, cx, |this, _, cx| {
-            this.retry_transfers(cx)
-        })
+    /// The line under this computer's name when other machines are paired
+    /// and it has no transfers to list. Unavailable leaves it out: the
+    /// notice above says why.
+    fn local_transfers_line(&self, view: &DownloadsView, cx: &Context<Self>) -> Option<Div> {
+        let t = cx.theme();
+        let line =
+            |text: &'static str| div().text_size(t.font(12.)).text_color(t.muted).child(text);
+        match view {
+            DownloadsView::Reserved => Some(line("Checking saved downloads…").invisible()),
+            DownloadsView::Restoring => Some(line("Checking saved downloads…")),
+            DownloadsView::Unavailable { .. } => None,
+            DownloadsView::Empty => Some(line("No transfers on this computer.")),
+        }
     }
 
-    /// Retry downloads after the transfer service failed to start.
+    /// Retry for unavailable downloads. While the retry checks, it stays
+    /// where it is, says so, and ignores further clicks.
+    fn retry_transfers_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        retrying: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.button(
+            id,
+            None,
+            if retrying { "Retrying…" } else { label },
+            true,
+            cx,
+            |this, _, cx| this.retry_transfers(cx),
+        )
+    }
+
+    /// This computer's transfers, from the one state that knows.
+    fn local_transfers(&self) -> DownloadsEmpty {
+        DownloadsEmpty::of(
+            &self.transfer_availability,
+            self.transfers_known,
+            self.library_ui_state.transfers_retry.as_deref(),
+        )
+    }
+
+    /// This computer's transfers with timing applied: a check waits for the
+    /// loading delay and then stays its minimum. Called from the events
+    /// too, so the clock starts with the check even off the Downloads page.
+    fn local_downloads(&self, cx: &Context<Self>) -> DownloadsView {
+        let local = self.local_transfers();
+        let mut state = self.library_ui_state.downloads_wait.borrow_mut();
+        let (wait, last_check) = &mut *state;
+        let shown = wait.update(local.checking());
+        if local.checking() {
+            *last_check = Some(local.clone());
+        }
+        redraw_when_due(wait, cx);
+        downloads_view(&local, shown, last_check.as_ref())
+    }
+
+    /// Retry downloads after the transfer service failed to start. The
+    /// unavailable state stays, with its button, until the retry settles.
     fn retry_transfers(&mut self, cx: &mut Context<Self>) {
-        self.error = None;
+        let crate::services::TransferAvailability::Unavailable { message, .. } =
+            &self.transfer_availability
+        else {
+            // Already checking.
+            return;
+        };
+        let message = message.clone();
         match self.services.send(ServiceCommand::RetryTransfers) {
-            Ok(()) => self.transfer_availability = crate::services::TransferAvailability::Checking,
+            Ok(()) => {
+                self.library_ui_state.transfers_retry = Some(message);
+                self.transfer_availability = crate::services::TransferAvailability::Checking;
+                self.local_downloads(cx);
+            }
             Err(error) => self.error = Some(error),
         }
         cx.notify();
@@ -4584,7 +4974,7 @@ impl Flick {
         let remote_transfers = machines.iter().any(|m| !m.transfers.is_empty());
         let kept = self.kept_rows(cx);
         let queued = !self.store.data.remote.queued.is_empty();
-        let local = DownloadsEmpty::of(&self.transfer_availability, self.transfers_known);
+        let local = self.local_downloads(cx);
         if self.downloads.is_empty()
             && self.fetches.is_empty()
             && machines.is_empty()
@@ -4596,12 +4986,14 @@ impl Flick {
             // Rows from links or other machines show, but this computer's
             // transfers still say why they're missing, with the Retry the
             // notices leave to this page.
-            if let DownloadsEmpty::Unavailable(message) = &local {
-                page = page.child(
-                    notice(&t, true, unavailable_text(message))
-                        .mb_4()
-                        .child(self.retry_transfers_button(cx)),
-                );
+            if let DownloadsView::Unavailable {
+                message, retrying, ..
+            } = &local
+            {
+                page =
+                    page.child(notice(&t, true, unavailable_notice(message)).mb_4().child(
+                        self.retry_transfers_button("retry-transfers", "Retry", *retrying, cx),
+                    ));
             }
             if !self.downloads.is_empty() || remote_transfers {
                 // Pause All and Resume All cover every machine.
@@ -4649,12 +5041,7 @@ impl Flick {
             if !machines.is_empty() {
                 page = page.child(section_title(&t, crate::remote_client::this_machine_name()));
                 if self.downloads.is_empty() && kept.is_none() {
-                    page = page.child(
-                        div()
-                            .text_size(t.font(12.))
-                            .text_color(t.muted)
-                            .child("No transfers on this computer."),
-                    );
+                    page = page.children(self.local_transfers_line(&local, cx));
                 }
             }
             if !self.downloads.is_empty() {
@@ -5546,10 +5933,70 @@ fn empty_actions(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
 const SUPPORTED_VIDEOS: &str =
     "Flick looks for video files such as MP4, MKV, MOV, and WebM, including in subfolders.";
 
-/// Why this computer's downloads are unavailable, and what to do.
+/// Why this computer's downloads are unavailable, as a sentence, without
+/// the "Downloads are unavailable" the heading or notice already says.
+fn unavailable_reason(message: &str) -> String {
+    let message = message.trim();
+    let message = [
+        "Downloads are unavailable:",
+        "Downloads are unavailable.",
+        "Downloads unavailable:",
+    ]
+    .iter()
+    .find_map(|prefix| message.strip_prefix(prefix))
+    .unwrap_or(message)
+    .trim();
+    let mut chars = message.chars();
+    let sentence = match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
+        None => "The transfer service didn't start".to_owned(),
+    };
+    if sentence.ends_with(['.', '!', '?']) {
+        sentence
+    } else {
+        format!("{sentence}.")
+    }
+}
+
+/// What to do besides Retry, only when the failure says: folder access
+/// for a permissions error. A timeout or a crash just gets Retry.
+fn unavailable_hint(message: &str) -> Option<&'static str> {
+    const ACCESS: [&str; 6] = [
+        "permission",
+        "denied",
+        "not permitted",
+        "read-only",
+        "access",
+        "os error 13",
+    ];
+    let message = message.to_lowercase();
+    ACCESS
+        .iter()
+        .any(|word| message.contains(word))
+        .then_some("Check that Flick can read and write its download and data folders, then retry.")
+}
+
+/// Whether `error` only repeats why downloads are unavailable.
+fn repeats_unavailable(availability: &crate::services::TransferAvailability, error: &str) -> bool {
+    matches!(
+        availability,
+        crate::services::TransferAvailability::Unavailable { message, .. }
+            if message.trim() == error.trim()
+    )
+}
+
+/// The detail under "Downloads are unavailable": the reason, and folder
+/// advice when the reason is about access.
 fn unavailable_text(message: &str) -> String {
-    let message = message.trim().trim_end_matches('.');
-    format!("{message}. Restore access to the download folder, then choose Retry.")
+    match unavailable_hint(message) {
+        Some(hint) => format!("{} {hint}", unavailable_reason(message)),
+        None => unavailable_reason(message),
+    }
+}
+
+/// A notice's whole line: what's wrong, why, and any folder advice.
+fn unavailable_notice(message: &str) -> String {
+    format!("Downloads are unavailable. {}", unavailable_text(message))
 }
 
 /// "Adding videos from Holiday 2024…".
@@ -5715,9 +6162,6 @@ mod tests {
         let mut import = Import::default();
         assert!(import.start(Some("Movies".into()), t0));
         assert!(import.running());
-        // The spinner waits for the loading delay.
-        assert!(!import.spinning(t0 + Duration::from_millis(100)));
-        assert!(import.spinning(t0 + crate::motion::LOADING_DELAY));
         // A second import joins; neither folder is named any more.
         assert!(!import.start(Some("Shows".into()), t0 + Duration::from_millis(50)));
         assert_eq!(
@@ -5733,9 +6177,101 @@ mod tests {
         assert!(import.finish());
         assert_eq!(import, Import::Idle);
         // Starting again after "nothing found" replaces it.
-        import = Import::NothingFound { folder: None };
+        import = Import::NothingFound {
+            folder: None,
+            revision: 0,
+            page: super::Page::Home,
+        };
         assert!(import.start(None, t0));
         assert!(import.running());
+    }
+
+    #[test]
+    fn nothing_found_clears_when_the_lists_change_or_the_page_is_left() {
+        use super::{Import, ImportShown, Page};
+        let found = Import::NothingFound {
+            folder: Some("Holiday 2024".into()),
+            revision: 7,
+            page: Page::Home,
+        };
+        assert_eq!(found.current(7, Page::Home), &found);
+        // The library or the recent list changed: the store's revision moved.
+        assert_eq!(found.current(8, Page::Home), &Import::Idle);
+        // Seen from another page (Downloads opened by an event).
+        assert_eq!(found.current(7, Page::Downloads), &Import::Idle);
+        // Choosing another page clears it for good, so coming back to the
+        // welcome screen or the empty library doesn't bring it back.
+        let mut left = found.clone();
+        left.left_page();
+        assert_eq!(left, Import::Idle);
+        let mut running = Import::default();
+        running.start(None, std::time::Instant::now());
+        running.left_page();
+        assert!(running.running(), "leaving a page doesn't stop an import");
+        // Drawn as found only once any spinner's minimum is over.
+        assert_eq!(
+            ImportShown::of(found.current(7, Page::Home), "Adding videos…", true),
+            ImportShown::Running {
+                label: "Adding videos…".into(),
+                indicator: true,
+                ended: true,
+            }
+        );
+        assert_eq!(
+            ImportShown::of(found.current(7, Page::Home), "Adding videos…", false),
+            ImportShown::NothingFound(Some("Holiday 2024".into()))
+        );
+    }
+
+    #[test]
+    fn imports_started_from_other_pages_report_there() {
+        use super::{ImportShown, Page, draws_import, import_notice_text};
+        let running = |indicator| ImportShown::Running {
+            label: "Adding videos from Holiday 2024…".into(),
+            indicator,
+            ended: false,
+        };
+        let found = ImportShown::NothingFound(Some("Holiday 2024".into()));
+        // An empty library: Home and All Videos draw the import themselves.
+        for page in [Page::Home, Page::Videos] {
+            assert!(draws_import(page, true, true));
+            assert_eq!(import_notice_text(running(true), true, false), None);
+            // With videos, they leave it to the notice.
+            assert!(!draws_import(page, false, false));
+        }
+        // Empty Shows draws the running import instead of "No shows yet";
+        // Shows with shows (or searching) leaves it to the notice.
+        assert!(draws_import(Page::Shows, true, true));
+        assert!(!draws_import(Page::Shows, false, false));
+        // History, Downloads, and Settings always get the notice, even with
+        // an empty library: progress once the delay passes, then the result.
+        for page in [Page::History, Page::Downloads, Page::Settings] {
+            let draws = draws_import(page, true, true);
+            assert!(!draws, "{page:?}");
+            assert_eq!(import_notice_text(running(false), draws, false), None);
+            assert_eq!(
+                import_notice_text(running(true), draws, false),
+                Some(("Adding videos from Holiday 2024…".into(), false))
+            );
+            assert_eq!(
+                import_notice_text(found.clone(), draws, true),
+                Some(("No supported videos in Holiday 2024".into(), true))
+            );
+        }
+        assert_eq!(import_notice_text(ImportShown::Idle, false, false), None);
+        // An import the welcome screen showed adds videos: Home no longer
+        // draws the import, but the ended import's minimum doesn't put a
+        // notice over the new videos. One the notice showed keeps it.
+        let ended = ImportShown::Running {
+            label: "Adding videos from Holiday 2024…".into(),
+            indicator: true,
+            ended: true,
+        };
+        assert_eq!(import_notice_text(ended.clone(), false, false), None);
+        assert_eq!(
+            import_notice_text(ended, false, true),
+            Some(("Adding videos from Holiday 2024…".into(), false))
+        );
     }
 
     #[test]
@@ -5743,21 +6279,21 @@ mod tests {
         use super::DownloadsEmpty;
         use crate::services::TransferAvailability;
         assert_eq!(
-            DownloadsEmpty::of(&TransferAvailability::Checking, false),
+            DownloadsEmpty::of(&TransferAvailability::Checking, false, None),
             DownloadsEmpty::Restoring
         );
-        // A retry goes back to checking even after transfers were known.
+        // A restart goes back to checking even after transfers were known.
         assert_eq!(
-            DownloadsEmpty::of(&TransferAvailability::Checking, true),
+            DownloadsEmpty::of(&TransferAvailability::Checking, true, None),
             DownloadsEmpty::Restoring
         );
         // Started, but the saved list hasn't arrived.
         assert_eq!(
-            DownloadsEmpty::of(&TransferAvailability::Ready, false),
+            DownloadsEmpty::of(&TransferAvailability::Ready, false, None),
             DownloadsEmpty::Restoring
         );
         assert_eq!(
-            DownloadsEmpty::of(&TransferAvailability::Ready, true),
+            DownloadsEmpty::of(&TransferAvailability::Ready, true, None),
             DownloadsEmpty::Empty
         );
         let unavailable = TransferAvailability::Unavailable {
@@ -5765,10 +6301,165 @@ mod tests {
             roots: Vec::new(),
             roots_complete: false,
         };
+        let failed = DownloadsEmpty::Unavailable {
+            message: "The download folder is not readable".into(),
+            retrying: false,
+        };
+        assert_eq!(DownloadsEmpty::of(&unavailable, false, None), failed);
+        // Retry keeps the unavailable state while it checks, then settles.
+        let retrying = DownloadsEmpty::Unavailable {
+            message: "Old reason".into(),
+            retrying: true,
+        };
+        for (availability, known) in [
+            (TransferAvailability::Checking, false),
+            (TransferAvailability::Ready, false),
+        ] {
+            assert_eq!(
+                DownloadsEmpty::of(&availability, known, Some("Old reason")),
+                retrying
+            );
+        }
         assert_eq!(
-            DownloadsEmpty::of(&unavailable, false),
-            DownloadsEmpty::Unavailable("The download folder is not readable".into())
+            DownloadsEmpty::of(&TransferAvailability::Ready, true, Some("Old reason")),
+            DownloadsEmpty::Empty
         );
+        assert_eq!(
+            DownloadsEmpty::of(&unavailable, false, Some("Old reason")),
+            failed
+        );
+    }
+
+    /// With other machines paired, this computer's section line comes from
+    /// the same state, timing applied: blank under the delay, "Checking
+    /// saved downloads…" after it and for its minimum, nothing while
+    /// unavailable (the notice says why), and "No transfers" only when
+    /// there are none.
+    #[test]
+    fn downloads_states_with_machines_paired() {
+        use super::{DownloadsEmpty, DownloadsView, downloads_view};
+        let restoring = DownloadsEmpty::Restoring;
+        // Under the delay: the space is kept, blank.
+        assert_eq!(
+            downloads_view(&restoring, false, None),
+            DownloadsView::Reserved
+        );
+        assert_eq!(
+            downloads_view(&restoring, true, Some(&restoring)),
+            DownloadsView::Restoring
+        );
+        // Restored quickly: straight to the result, no spinner flash.
+        assert_eq!(
+            downloads_view(&DownloadsEmpty::Empty, false, Some(&restoring)),
+            DownloadsView::Empty
+        );
+        // Restored after the indicator showed: it stays its minimum.
+        assert_eq!(
+            downloads_view(&DownloadsEmpty::Empty, true, Some(&restoring)),
+            DownloadsView::Restoring
+        );
+        let failed = DownloadsEmpty::Unavailable {
+            message: "Startup timed out".into(),
+            retrying: false,
+        };
+        assert_eq!(
+            downloads_view(&failed, false, Some(&restoring)),
+            DownloadsView::Unavailable {
+                message: "Startup timed out".into(),
+                retrying: false,
+                spinner: false
+            }
+        );
+        // A retry keeps the Retry button in place: "Retrying…" at once, the
+        // spinner after the delay.
+        let retrying = DownloadsEmpty::Unavailable {
+            message: "Startup timed out".into(),
+            retrying: true,
+        };
+        assert_eq!(
+            downloads_view(&retrying, false, Some(&retrying)),
+            DownloadsView::Unavailable {
+                message: "Startup timed out".into(),
+                retrying: true,
+                spinner: false
+            }
+        );
+        assert_eq!(
+            downloads_view(&retrying, true, Some(&retrying)),
+            DownloadsView::Unavailable {
+                message: "Startup timed out".into(),
+                retrying: true,
+                spinner: true
+            }
+        );
+    }
+
+    #[test]
+    fn unavailable_downloads_say_why_and_advise_only_what_fits() {
+        use super::{unavailable_notice, unavailable_text};
+        // A timeout isn't a permissions problem: the reason, then Retry.
+        assert_eq!(
+            unavailable_text("Downloads are unavailable: startup timed out."),
+            "Startup timed out."
+        );
+        assert_eq!(
+            unavailable_notice("Downloads are unavailable: startup timed out."),
+            "Downloads are unavailable. Startup timed out."
+        );
+        assert_eq!(
+            unavailable_text("Downloads shut down during startup."),
+            "Downloads shut down during startup."
+        );
+        // Access errors get folder advice.
+        let denied = unavailable_text(
+            "Downloads are unavailable: Create /Volumes/Media/Flick: Permission denied (os error 13)",
+        );
+        assert!(
+            denied.starts_with("Create /Volumes/Media/Flick: Permission denied (os error 13). ")
+        );
+        assert!(denied.ends_with("download and data folders, then retry."));
+        // Neither names a button that isn't there.
+        assert!(!denied.contains("Retry downloads"));
+        assert_eq!(unavailable_text(""), "The transfer service didn't start.");
+    }
+
+    #[test]
+    fn a_failed_startup_is_reported_once() {
+        use super::repeats_unavailable;
+        use crate::services::TransferAvailability;
+        let message = "Downloads are unavailable: startup timed out.";
+        let unavailable = TransferAvailability::Unavailable {
+            message: message.into(),
+            roots: Vec::new(),
+            roots_complete: false,
+        };
+        // The service sends the failure as an error too, then once more for
+        // each command it turns away: the unavailable state covers them.
+        assert!(repeats_unavailable(&unavailable, message));
+        // Anything else is still an error worth a banner.
+        assert!(!repeats_unavailable(
+            &unavailable,
+            "Could not add Holiday 2024"
+        ));
+        assert!(!repeats_unavailable(&TransferAvailability::Ready, message));
+    }
+
+    #[test]
+    fn a_wait_asks_for_one_redraw_when_it_next_changes() {
+        use super::Wait;
+        use std::time::Instant;
+        let mut wait = Wait::default();
+        // Idle: nothing to wait for.
+        assert_eq!(wait.arm(Instant::now()), None);
+        assert!(!wait.update(true));
+        let now = Instant::now();
+        let first = wait.arm(now).expect("the delay's end");
+        assert!(first <= crate::motion::LOADING_DELAY + std::time::Duration::from_millis(5));
+        // Asking again before it fires sets no second timer.
+        assert_eq!(wait.arm(now), None);
+        // Fast work ends under the delay: nothing more to draw.
+        assert!(!wait.update(false));
+        assert_eq!(wait.arm(Instant::now()), None);
     }
 
     #[test]

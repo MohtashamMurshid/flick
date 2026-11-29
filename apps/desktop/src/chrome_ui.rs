@@ -116,7 +116,7 @@ pub(super) struct ButtonLook {
 /// `.active()` instantly, which is the feedback a press needs.
 #[derive(Default)]
 struct Press {
-    bg: Option<gpui::Background>,
+    bg: Option<Rgba>,
     fg: Option<Rgba>,
     shadows: Option<Vec<BoxShadow>>,
 }
@@ -145,43 +145,104 @@ fn deepen(color: Rgba) -> Rgba {
     }
 }
 
-/// Each style's pressed button: a step darker (or deeper) than hover, as
-/// macOS, GNOME, and the company styles do; Fluent's lighter tertiary fill
-/// with secondary text on Windows; and Lemon UI's face pushed onto its frame.
+/// A pressed primary fill: `fill` moved `amount` toward black or white,
+/// whichever is farther from its `label`, so a press can only raise the
+/// label's contrast above the theme's target, never drop below it.
+fn press_fill(fill: Rgba, label: Rgba, amount: f32) -> Rgba {
+    let (black, white) = (rgb(0x000000), rgb(0xffffff));
+    let away = if crate::theme::contrast_ratio(label, black)
+        > crate::theme::contrast_ratio(label, white)
+    {
+        black
+    } else {
+        white
+    };
+    crate::theme::mix(fill, away, amount)
+}
+
+/// Whether `label` keeps the theme's text contrast on `fill` drawn over
+/// every page background.
+fn legible(t: &Theme, label: Rgba, fill: Rgba) -> bool {
+    let target = if t.high_contrast {
+        crate::theme::HIGH_TEXT_CONTRAST
+    } else {
+        crate::theme::TEXT_CONTRAST
+    };
+    t.backgrounds()
+        .iter()
+        .all(|bg| crate::theme::contrast_ratio(label, crate::theme::composite(fill, *bg)) >= target)
+}
+
+/// Each style's pressed button, kept legible: where a style's pressed fill
+/// would take its label under the theme's text contrast (high contrast's
+/// 7:1 on a deepened translucent fill), it steps back toward the resting
+/// fill only as far as it must.
 fn press_look(t: &Theme, primary: bool) -> Press {
-    let black = rgb(0);
+    let mut press = styled_press(t, primary);
+    let Some(pressed) = press.bg else {
+        return press;
+    };
+    let resting_label = if primary { t.on_accent } else { t.text };
+    let rest = match (primary, t.style) {
+        (true, _) => t.accent,
+        (false, Style::Cloudflare | Style::Vercel) => t.surface,
+        (false, _) => t.control,
+    };
+    let fill_for = |label: Rgba| {
+        (0..=10)
+            .map(|step| crate::theme::mix(pressed, rest, step as f32 / 10.))
+            .find(|fill| legible(t, label, *fill))
+    };
+    // A pressed label that can't stay legible at all (Fluent's secondary
+    // text under high contrast) gives way to the resting label.
+    let label = press.fg.unwrap_or(resting_label);
+    press.bg = Some(match fill_for(label) {
+        Some(fill) => fill,
+        None => {
+            press.fg = None;
+            fill_for(resting_label).unwrap_or(rest)
+        }
+    });
+    press
+}
+
+/// Each style's pressed button: a step darker (or deeper) than hover, as
+/// macOS, GNOME, and the company styles do, and Lemon UI's face pushed onto
+/// its frame. Fluent's own pressed accent button fades its fill and label
+/// to about 2.5:1, so Windows steps the fill away from its label instead
+/// and keeps the label opaque.
+fn styled_press(t: &Theme, primary: bool) -> Press {
     let fill = |bg: Rgba| Press {
-        bg: Some(bg.into()),
+        bg: Some(bg),
         ..Press::default()
     };
     match (t.style, primary) {
-        (Style::Mac | Style::Gnome, true) => fill(crate::theme::mix(t.accent, black, 0.18)),
+        (Style::Mac | Style::Gnome, true) => fill(press_fill(t.accent, t.on_accent, 0.18)),
         (Style::Mac | Style::Gnome, false) => fill(deepen(t.control_hover)),
-        (Style::Windows, true) => Press {
-            bg: Some(t.accent_tint(0.7).into()),
-            fg: Some(Rgba {
-                a: 0.7,
-                ..t.on_accent
-            }),
-            shadows: None,
-        },
+        (Style::Windows, true) => fill(press_fill(t.accent, t.on_accent, 0.14)),
         (Style::Windows, false) => Press {
-            bg: Some(
-                if t.dark {
-                    rgba(0xffffff08)
-                } else {
-                    rgba(0xf9f9f94d)
-                }
-                .into(),
-            ),
+            bg: Some(if t.dark {
+                rgba(0xffffff08)
+            } else {
+                rgba(0xf9f9f94d)
+            }),
             fg: Some(t.muted),
             shadows: None,
         },
-        (Style::Cloudflare, true) => fill(crate::theme::mix(t.accent, black, 0.1)),
+        (Style::Cloudflare, true) => fill(press_fill(t.accent, t.on_accent, 0.1)),
         (Style::Cloudflare, false) => fill(crate::theme::mix(t.control_hover, t.text, 0.06)),
-        (Style::Vercel, true) => fill(crate::theme::mix(t.accent, t.on_accent, 0.28)),
+        // Geist presses toward the label; a custom accent that can't take
+        // that and stay legible steps away from it instead.
+        (Style::Vercel, true) => {
+            let toward = crate::theme::mix(t.accent, t.on_accent, 0.28);
+            fill(if legible(t, t.on_accent, toward) {
+                toward
+            } else {
+                press_fill(t.accent, t.on_accent, 0.18)
+            })
+        }
         (Style::Vercel, false) => fill(crate::theme::composite(deepen(t.control_hover), t.surface)),
-        (Style::Linear, true) => fill(crate::theme::mix(t.accent, black, 0.12)),
+        (Style::Linear, true) => fill(press_fill(t.accent, t.on_accent, 0.12)),
         (Style::Linear, false) => fill(crate::theme::mix(t.control, t.text, 0.11)),
         (Style::PostHog, primary) => Press {
             shadows: t
@@ -602,10 +663,6 @@ fn switch_look(t: &Theme, on: bool) -> SwitchLook {
     }
 }
 
-/// How long a clicked switch's knob takes to cross. Local to switches; the
-/// shared durations live in `motion.rs`.
-const SWITCH_SLIDE: Duration = Duration::from_millis(120);
-
 /// The switch the pointer last toggled, so only that switch slides, and
 /// only right after the click. `knob` runs from 0 (off) to 1 (on) and
 /// reverses from wherever it is when clicked again mid-slide.
@@ -627,12 +684,89 @@ impl SwitchSlide {
             Some(slide) => (slide.generation + 1, crate::motion::Fade::at(1. - target)),
             None => (0, crate::motion::Fade::at(1. - target)),
         };
-        knob.retarget(target, SWITCH_SLIDE, false);
+        knob.retarget(target, crate::motion::SWITCH_SLIDE, false);
         Self {
             id,
             generation,
             knob,
         }
+    }
+
+    /// The slide after a switch is toggled to `on`. A keyboard toggle, or
+    /// one with reduced motion, clears any slide, so the switch snaps to
+    /// its new state even if the pointer had set it moving.
+    fn after_toggle(
+        previous: Option<SwitchSlide>,
+        id: ElementId,
+        on: bool,
+        instant: bool,
+    ) -> Option<Self> {
+        (!instant).then(|| Self::toggled(previous, id, on))
+    }
+
+    /// The knob's progress, 0 (off) to 1 (on), while this slide still moves
+    /// switch `id` toward `on`. A switch toggled some other way (a settings
+    /// row, a shortcut) has a different target and draws at rest.
+    fn progress(&self, id: &ElementId, on: bool) -> Option<f32> {
+        let target = if on { 1. } else { 0. };
+        (self.id == *id && self.knob.running() && self.knob.target() == target)
+            .then(|| self.knob.value())
+    }
+}
+
+/// `a` blended toward `b` by `p`, with premultiplied alpha, so a fully
+/// transparent end (Windows' off track, a ring only one state has) takes
+/// the other end's color instead of darkening toward black.
+fn blend(a: Rgba, b: Rgba, p: f32) -> Rgba {
+    let alpha = a.a + (b.a - a.a) * p;
+    if alpha <= 0. {
+        return Rgba {
+            a: 0.,
+            ..crate::theme::mix(a, b, p)
+        };
+    }
+    let channel = |x: f32, y: f32| (x * a.a * (1. - p) + y * b.a * p) / alpha;
+    Rgba {
+        r: channel(a.r, b.r),
+        g: channel(a.g, b.g),
+        b: channel(a.b, b.b),
+        a: alpha,
+    }
+}
+
+/// A switch drawn `p` of the way from off (0) to on (1). The track, its
+/// ring, and the knob's color and position all come from that one value,
+/// so a slide reversed mid-way turns back without a jump.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SwitchFrame {
+    track: Rgba,
+    /// Drawn whenever either state has a ring; transparent where one lacks it.
+    border: Option<Rgba>,
+    knob: Rgba,
+    /// The knob's left edge from the switch's outer edge, ring included.
+    knob_x: f32,
+}
+
+fn switch_frame(t: &Theme, p: f32) -> SwitchFrame {
+    let (off, on) = (switch_look(t, false), switch_look(t, true));
+    let clear = |color: Rgba| Rgba { a: 0., ..color };
+    let border = match (off.border, on.border) {
+        (None, None) => None,
+        (from, to) => {
+            let from = from.or(to.map(clear)).unwrap_or_default();
+            let to = to.or(Some(clear(from))).unwrap_or_default();
+            Some(blend(from, to, p))
+        }
+    };
+    let edge = |look: &SwitchLook, state: bool| {
+        f32::from(u8::from(look.border.is_some())) + knob_offset(t, look, state)
+    };
+    let (from, to) = (edge(&off, false), edge(&on, true));
+    SwitchFrame {
+        track: blend(off.track, on.track, p),
+        border,
+        knob: blend(off.knob, on.knob, p),
+        knob_x: from + (to - from) * p,
     }
 }
 
@@ -1606,63 +1740,49 @@ impl Flick {
         let (width, height, knob) = t.spec.switch;
         let radius = look.radius.unwrap_or(height / 2.);
         let id = id.into();
-        let rest = knob_offset(t, &look, on);
         // Only a click that just happened animates, so the knob never
         // replays when the switch is drawn again later.
         let slide = self
             .switch_slide
             .as_ref()
-            .filter(|slide| slide.id == id && slide.knob.running())
             .filter(|_| !t.reduce_motion)
-            .map(|slide| (slide.generation, slide.knob.clone()));
+            .and_then(|slide| Some((slide.generation, slide.progress(&id, on)?)));
+        let (frame, generation) = match slide {
+            Some((generation, p)) => (switch_frame(t, p), Some(generation)),
+            None => (
+                SwitchFrame {
+                    track: look.track,
+                    border: look.border,
+                    knob: look.knob,
+                    knob_x: f32::from(u8::from(look.border.is_some())) + knob_offset(t, &look, on),
+                },
+                None,
+            ),
+        };
+        let ring = f32::from(u8::from(frame.border.is_some()));
         let knob_el = div()
-            .ml(px(rest))
+            .ml(px(frame.knob_x - ring))
             .w(px(look.knob_width.unwrap_or(knob)))
             .h(px(knob))
             .rounded(px(look.knob_radius.unwrap_or(knob / 2.)))
-            .bg(look.knob)
+            .bg(frame.knob)
             .when(look.knob_shadow, |d| d.shadow_sm());
-        let (knob_el, old_track) = match slide {
-            Some((generation, fade)) => {
+        let knob_el = match generation {
+            // The frame above is drawn from the slide's own fade, so a click
+            // mid-slide turns back from where the knob is. This animation
+            // only asks for the frames; it ends with the fade.
+            Some(generation) => {
                 use gpui::{Animation, AnimationExt};
-                let before = switch_look(t, !on);
-                let (off, on_at) = if on {
-                    (knob_offset(t, &before, false), rest)
-                } else {
-                    (rest, knob_offset(t, &before, true))
-                };
-                // The animations only ask for frames; the fade holds the
-                // eased position, so a click mid-slide turns back from
-                // where the knob is instead of jumping.
-                let knob_fade = fade.clone();
-                let knob_el = crate::motion::Shift::new(knob_el)
+                knob_el
                     .with_animation(
                         ("switch-knob", generation),
-                        Animation::new(SWITCH_SLIDE),
-                        move |knob, _| {
-                            let x = off + (on_at - off) * knob_fade.value();
-                            knob.offset(x - rest, 0.)
-                        },
+                        Animation::new(crate::motion::SWITCH_SLIDE)
+                            .with_easing(crate::motion::ease_out()),
+                        |knob, _| knob,
                     )
-                    .into_any_element();
-                // The other state's track color fades out under the knob.
-                let old_track = div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(radius))
-                    .bg(before.track)
-                    .with_animation(
-                        ("switch-track", generation),
-                        Animation::new(SWITCH_SLIDE),
-                        move |track, _| {
-                            let p = fade.value();
-                            track.opacity(if on { 1. - p } else { p })
-                        },
-                    )
-                    .into_any_element();
-                (knob_el, Some(old_track))
+                    .into_any_element()
             }
-            None => (knob_el.into_any_element(), None),
+            None => knob_el.into_any_element(),
         };
         let toggled = id.clone();
         let el = div()
@@ -1674,8 +1794,8 @@ impl Flick {
             .w(px(width))
             .h(px(height))
             .rounded(px(radius))
-            .bg(look.track)
-            .when_some(look.border, |d, color| d.border_1().border_color(color))
+            .bg(frame.track)
+            .when_some(frame.border, |d, color| d.border_1().border_color(color))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1683,14 +1803,16 @@ impl Flick {
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                // Keyboard toggles and reduced motion change at once.
-                if !event.is_keyboard() && !cx.theme().reduce_motion {
-                    let previous = this.switch_slide.take();
-                    this.switch_slide = Some(SwitchSlide::toggled(previous, toggled.clone(), !on));
-                }
+                // Keyboard toggles and reduced motion snap, even mid-slide.
+                let instant = event.is_keyboard() || cx.theme().reduce_motion;
+                this.switch_slide = SwitchSlide::after_toggle(
+                    this.switch_slide.take(),
+                    toggled.clone(),
+                    !on,
+                    instant,
+                );
                 on_toggle(this, window, cx);
             }))
-            .children(old_track)
             .child(knob_el);
         self.focusable(el, &id, None, radius, (0., 0.), cx)
     }
@@ -2341,7 +2463,141 @@ fn resize_edge(
 
 #[cfg(test)]
 mod tests {
-    use super::SwitchSlide;
+    use super::{SwitchSlide, button_look, switch_frame, switch_look};
+    use crate::theme::{
+        ACCENTS, Fonts, HIGH_TEXT_CONTRAST, Style, TEXT_CONTRAST, Theme, composite, contrast_ratio,
+    };
+    use std::time::Duration;
+
+    const STYLES: [Style; 7] = [
+        Style::Mac,
+        Style::Windows,
+        Style::Gnome,
+        Style::Cloudflare,
+        Style::Vercel,
+        Style::Linear,
+        Style::PostHog,
+    ];
+
+    /// Every style, scheme, accent, and contrast setting.
+    fn themes() -> Vec<(String, Theme, f32)> {
+        let fonts = Fonts::for_tests();
+        let accents = std::iter::once(None).chain(ACCENTS.iter().map(|(_, c)| Some(*c)));
+        let mut themes = Vec::new();
+        for style in STYLES {
+            for dark in [false, true] {
+                for accent in accents.clone() {
+                    for high in [false, true] {
+                        let mut t = Theme::new(style, dark, accent, &fonts);
+                        let target = if high {
+                            t.raise_contrast();
+                            HIGH_TEXT_CONTRAST
+                        } else {
+                            TEXT_CONTRAST
+                        };
+                        let case = format!("{style:?} dark={dark} accent={accent:x?} high={high}");
+                        themes.push((case, t, target));
+                    }
+                }
+            }
+        }
+        themes
+    }
+
+    /// A pressed button's label keeps the theme's text contrast on its
+    /// pressed fill, over every page background, in every style.
+    #[test]
+    fn pressed_buttons_keep_their_label_contrast() {
+        let mut failures = Vec::new();
+        for (case, t, target) in themes() {
+            for primary in [true, false] {
+                let look = button_look(&t, primary);
+                // Styles that only push the face (Lemon UI) keep the resting
+                // colors, which the theme's own palette test covers.
+                let Some(pressed) = look.press.bg else {
+                    continue;
+                };
+                let label = look.press.fg.unwrap_or(look.fg);
+                let worst = t
+                    .backgrounds()
+                    .iter()
+                    .map(|bg| contrast_ratio(label, composite(pressed, *bg)))
+                    .fold(f32::INFINITY, f32::min);
+                if worst < target {
+                    failures.push(format!("{case}: pressed primary={primary} {worst:.2}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn a_switch_track_follows_the_knob_from_off_to_on() {
+        let fonts = Fonts::for_tests();
+        for style in STYLES {
+            for dark in [false, true] {
+                let t = Theme::new(style, dark, None, &fonts);
+                let (off, on) = (switch_look(&t, false), switch_look(&t, true));
+                let (start, end) = (switch_frame(&t, 0.), switch_frame(&t, 1.));
+                assert_eq!(
+                    (start.track, start.knob),
+                    (off.track, off.knob),
+                    "{style:?}"
+                );
+                assert_eq!((end.track, end.knob), (on.track, on.knob), "{style:?}");
+                // A ring only one state has fades instead of switching.
+                if let (Some(_), None) = (off.border, on.border) {
+                    assert_eq!(end.border.map(|b| b.a), Some(0.), "{style:?}");
+                }
+                let mut previous = start.knob_x;
+                for step in 1..=10 {
+                    let x = switch_frame(&t, step as f32 / 10.).knob_x;
+                    assert!(x >= previous, "{style:?} knob moved back at {step}");
+                    previous = x;
+                }
+            }
+        }
+        // Windows' off track is transparent: halfway shows the accent at
+        // half strength, not a darker mix with black.
+        let t = Theme::new(Style::Windows, false, None, &fonts);
+        let half = switch_frame(&t, 0.5).track;
+        assert!((half.a - 0.5).abs() < 1e-4);
+        assert!((half.r - t.accent.r).abs() < 1e-4 && (half.b - t.accent.b).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_switch_reversed_mid_slide_turns_back_from_where_it_is() {
+        let fonts = Fonts::for_tests();
+        let t = Theme::new(Style::Windows, false, None, &fonts);
+        let id: gpui::ElementId = "autoplay".into();
+        let on = SwitchSlide::toggled(None, id.clone(), true);
+        std::thread::sleep(Duration::from_millis(15));
+        let before = on.knob.value();
+        let off = SwitchSlide::toggled(Some(on), id.clone(), false);
+        let after = off.knob.value();
+        assert_eq!(off.knob.target(), 0.);
+        // A few microseconds later: the same place, and the same track.
+        assert!((after - before).abs() < 0.05, "{before} -> {after}");
+        let (a, b) = (switch_frame(&t, before), switch_frame(&t, after));
+        assert!((a.track.a - b.track.a).abs() < 0.05);
+        assert!((a.knob_x - b.knob_x).abs() < 1.);
+        // Drawn for the state it is heading to, and not for the old one.
+        assert!(off.progress(&id, false).is_some() || !off.knob.running());
+        assert_eq!(off.progress(&id, true), None);
+        assert_eq!(off.progress(&"labels".into(), false), None);
+    }
+
+    #[test]
+    fn a_keyboard_toggle_mid_slide_snaps() {
+        let id: gpui::ElementId = "autoplay".into();
+        let sliding = SwitchSlide::after_toggle(None, id.clone(), true, false);
+        assert!(sliding.as_ref().is_some_and(|slide| slide.knob.running()));
+        // Space on the focused switch while the knob is still moving.
+        assert!(SwitchSlide::after_toggle(sliding, id.clone(), false, true).is_none());
+        // A click after that slides again, from the side it snapped to.
+        let again = SwitchSlide::after_toggle(None, id, true, false).unwrap();
+        assert_eq!(again.knob.target(), 1.);
+    }
 
     #[test]
     fn a_clicked_switch_slides_toward_its_new_state() {

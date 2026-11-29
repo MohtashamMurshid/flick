@@ -3,7 +3,7 @@
 
 use super::{
     chrome_ui::{group, notice, row, section_title},
-    library_ui::{RING_INSET, checkbox},
+    library_ui::{RING_INSET, Wait, checkbox, redraw_when_due},
     *,
 };
 use flick::{
@@ -11,7 +11,7 @@ use flick::{
     library::format_bytes,
     remote::protocol::{FetchPhase, FetchRow},
 };
-use gpui::{AnyElement, ElementId, FontWeight, Rgba};
+use gpui::{AnyElement, Bounds, ElementId, FontWeight, Rgba, canvas, fill, point, size};
 
 /// Link downloads, and an Internet Archive item awaiting file selection.
 #[derive(Default)]
@@ -55,8 +55,12 @@ struct Job {
     /// Started again after failing, and not past starting yet.
     retrying: bool,
     /// A wait with no percentage, such as starting yt-dlp or processing,
-    /// shows as one only after the loading delay.
-    waiting: RefCell<crate::motion::Delayed>,
+    /// shows as one only after the loading delay, and then for at least
+    /// the minimum.
+    waiting: RefCell<Wait>,
+    /// The last percentage the bar showed, kept until a wait's dashes take
+    /// over, so the bar never falls back to an empty track.
+    last_fraction: Option<f32>,
 }
 
 impl Job {
@@ -67,10 +71,14 @@ impl Job {
     }
 
     /// Feeds the wait's delay with the job's state, so its clock starts when
-    /// the wait does, even while Downloads is off screen. Returns whether
-    /// to draw the wait.
-    fn wait_shown(&self) -> bool {
-        self.waiting.borrow_mut().update(self.waiting())
+    /// the wait does, even while Downloads is off screen, and draws again
+    /// when the dashes are due or their minimum ends (a stalled download
+    /// gets no other event to redraw it). Returns whether to draw the wait.
+    fn wait_shown(&self, cx: &Context<Flick>) -> bool {
+        let mut wait = self.waiting.borrow_mut();
+        let shown = wait.update(self.waiting());
+        redraw_when_due(&mut wait, cx);
+        shown
     }
 }
 
@@ -194,10 +202,10 @@ impl Flick {
                 removal_epoch: self.library_removal_epoch,
                 retrying: false,
                 waiting: Default::default(),
+                last_fraction: None,
             },
         );
-        self.fetches.jobs[0].wait_shown();
-        self.recheck_waits(cx);
+        self.fetches.jobs[0].wait_shown(cx);
         cx.notify();
     }
 
@@ -235,26 +243,11 @@ impl Flick {
             job.saved.clear();
             job.removal_epoch = epoch;
             job.retrying = true;
+            job.last_fraction = None;
             *job.waiting.borrow_mut() = Default::default();
-            job.wait_shown();
+            job.wait_shown(cx);
         }
-        self.recheck_waits(cx);
         cx.notify();
-    }
-
-    /// A wait with no percentage shows once it passes the loading delay;
-    /// draw again then, since nothing else may.
-    fn recheck_waits(&self, cx: &mut Context<Self>) {
-        if !self.fetches.jobs.iter().any(Job::waiting) {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::motion::LOADING_DELAY + Duration::from_millis(20))
-                .await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
     }
 
     fn list_archive(&mut self, identifier: String, cx: &mut Context<Self>) {
@@ -274,14 +267,15 @@ impl Flick {
         match update {
             FetchUpdate::Title(title) => job.title = title,
             FetchUpdate::Progress(progress) => {
-                let was_waiting = job.waiting();
+                if let Some(fraction) = fetch_fraction(&progress) {
+                    job.last_fraction = Some(fraction);
+                }
                 job.progress = progress;
-                job.wait_shown();
+                // Arms a redraw for when the dashes are due, or for the end
+                // of their minimum when the wait just ended.
+                job.wait_shown(cx);
                 if progress.stage != FetchStage::Starting {
                     job.retrying = false;
-                }
-                if job.waiting() && !was_waiting {
-                    self.recheck_waits(cx);
                 }
             }
             FetchUpdate::Saved(path) => {
@@ -374,7 +368,7 @@ impl Flick {
         let t = cx.theme().clone();
         let key = job.key;
         let p = job.progress;
-        let waiting = job.wait_shown();
+        let waiting = job.wait_shown(cx);
         let (color, bar, detail) = match &job.state {
             JobState::Running | JobState::Cancelling => {
                 let detail = if job.state == JobState::Cancelling {
@@ -384,11 +378,7 @@ impl Flick {
                 } else {
                     progress_detail(&p, matches!(job.source, FetchSource::Page(_)))
                 };
-                let bar = match fetch_fraction(&p) {
-                    Some(fraction) if !waiting => Bar::Fraction(fraction),
-                    _ if waiting => Bar::Waiting,
-                    _ => Bar::Fraction(0.),
-                };
+                let bar = running_bar(&p, job.last_fraction, waiting);
                 (t.accent, bar, detail)
             }
             JobState::Done => (
@@ -750,9 +740,29 @@ impl Flick {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Bar {
     Fraction(f32),
-    /// Working, with no percentage to show: starting, processing, or
-    /// verifying.
+    /// Working, with no percentage to show (starting, processing, or
+    /// verifying), past the loading delay.
     Waiting,
+    /// Just started, under the loading delay, with no percentage yet: the
+    /// track's space, empty, instead of a bar at 0%.
+    Blank,
+}
+
+/// A running link download's bar. `dashed` once a wait with no percentage
+/// has passed its delay, and while it stays its minimum. Before the dashes,
+/// the bar keeps the last percentage it showed, or is full for processing
+/// and verifying (every byte is down), and never drops to 0.
+fn running_bar(p: &FetchProgress, last: Option<f32>, dashed: bool) -> Bar {
+    if dashed {
+        return Bar::Waiting;
+    }
+    if let Some(fraction) = fetch_fraction(p) {
+        return Bar::Fraction(fraction);
+    }
+    match p.stage {
+        FetchStage::Processing | FetchStage::Verifying => Bar::Fraction(1.),
+        FetchStage::Starting | FetchStage::Downloading => last.map_or(Bar::Blank, Bar::Fraction),
+    }
 }
 
 /// The share of a link download done, while it is downloading with a known
@@ -796,23 +806,38 @@ fn fetch_bar(t: &Theme, bar: Bar, color: Rgba) -> Div {
                 .rounded_full()
                 .bg(color),
         ),
-        Bar::Waiting => track
-            .flex()
-            .flex_row()
-            .gap(px(4.))
-            .children((0..DASHES).map(|_| {
-                div()
-                    .flex_none()
-                    .w(px(12.))
-                    .h_full()
-                    .rounded_full()
-                    .bg(Rgba { a: 0.35, ..color })
-            })),
+        Bar::Waiting => track.child(dashes(Rgba { a: 0.35, ..color }).size_full()),
+        Bar::Blank => track,
     }
 }
 
-/// Enough dashes to cross the widest row; the track clips the rest.
-const DASHES: usize = 96;
+/// One element that paints rounded dashes across its real bounds, however
+/// wide the row, instead of a layout node per dash.
+fn dashes(color: Rgba) -> gpui::Canvas<()> {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (dash, gap) = (px(DASH), px(DASH_GAP));
+            let height = bounds.size.height;
+            let mut x = bounds.origin.x;
+            while x < bounds.right() {
+                let width = dash.min(bounds.right() - x);
+                window.paint_quad(
+                    fill(
+                        Bounds::new(point(x, bounds.origin.y), size(width, height)),
+                        color,
+                    )
+                    .corner_radii(height / 2.),
+                );
+                x += dash + gap;
+            }
+        },
+    )
+}
+
+/// A waiting bar's dash and the gap after it.
+const DASH: f32 = 12.;
+const DASH_GAP: f32 = 4.;
 
 fn progress_detail(p: &FetchProgress, page: bool) -> String {
     let mut parts = Vec::new();
@@ -938,6 +963,51 @@ mod tests {
         fetch.phase = FetchPhase::Downloading;
         fetch.total_bytes = None;
         assert_eq!(remote_fetch_detail(&fetch, "Mac mini").1, None);
+    }
+
+    /// The bar never falls to a false 0%: before a wait's dashes show it
+    /// keeps the last percentage, or is full once the bytes are all down
+    /// (yt-dlp's `finished` line and HTTP's Verifying), and after the wait
+    /// it shows the new percentage.
+    #[test]
+    fn the_bar_keeps_its_place_during_and_after_a_wait() {
+        let mut p = FetchProgress {
+            stage: FetchStage::Downloading,
+            downloaded_bytes: 60,
+            total_bytes: Some(120),
+            ..Default::default()
+        };
+        assert_eq!(running_bar(&p, None, false), Bar::Fraction(0.5));
+        // Just started, nothing shown yet: blank, not a 0% bar.
+        let start = FetchProgress::default();
+        assert_eq!(running_bar(&start, None, false), Bar::Blank);
+        // A stall loses the size under the delay: the last percentage stays.
+        p.total_bytes = None;
+        assert_eq!(running_bar(&p, Some(0.5), false), Bar::Fraction(0.5));
+        // Past the delay: dashes.
+        assert_eq!(running_bar(&p, Some(0.5), true), Bar::Waiting);
+        // Downloaded = total, then processing or verifying: full, never 0.
+        for stage in [FetchStage::Processing, FetchStage::Verifying] {
+            let done = FetchProgress {
+                stage,
+                downloaded_bytes: 120,
+                total_bytes: Some(120),
+                ..Default::default()
+            };
+            assert_eq!(
+                running_bar(&done, None, false),
+                Bar::Fraction(1.),
+                "{stage:?}"
+            );
+            assert_eq!(running_bar(&done, Some(0.98), false), Bar::Fraction(1.));
+            assert_eq!(running_bar(&done, Some(0.98), true), Bar::Waiting);
+        }
+        // Leaving the wait: dashes only while held for their minimum (a
+        // redraw is armed for its end), then the real percentage.
+        p.total_bytes = Some(120);
+        p.downloaded_bytes = 90;
+        assert_eq!(running_bar(&p, Some(0.75), true), Bar::Waiting);
+        assert_eq!(running_bar(&p, Some(0.75), false), Bar::Fraction(0.75));
     }
 
     #[test]

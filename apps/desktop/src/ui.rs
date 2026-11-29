@@ -109,7 +109,7 @@ enum View {
     Onboarding,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Home,
     Videos,
@@ -1214,14 +1214,8 @@ impl Flick {
             if self.view == View::Player {
                 self.handle(Control::Library, window, cx);
             }
+            // The pending-open notice and the downloads notice say why.
             self.pending_open = Some(path);
-            if let crate::services::TransferAvailability::Unavailable { message, .. } =
-                &self.transfer_availability
-            {
-                self.error = Some(format!(
-                    "This video's download state is unavailable: {message}. Restore access to the download folder, then choose Retry downloads."
-                ));
-            }
             cx.notify();
             return;
         }
@@ -2791,6 +2785,9 @@ impl Flick {
         if page == Page::Home {
             // Opening the library asks every paired server for its videos.
             self.remote.refresh(&self.store.data);
+        }
+        if page != self.page {
+            self.import.left_page();
         }
         self.page = page;
         self.search_menu = false;

@@ -45,6 +45,8 @@ pub const LOADING_MIN: Duration = Duration::from_millis(400);
 pub const BUFFERING_SHOW: Duration = Duration::from_millis(300);
 /// Buffering must have ended this long before its indicator goes away.
 pub const BUFFERING_HIDE: Duration = Duration::from_millis(250);
+/// A clicked switch's knob crossing its track.
+pub const SWITCH_SLIDE: Duration = Duration::from_millis(120);
 /// How far overlays travel on the way in, toward their resting place.
 pub const SLIDE: f32 = 6.;
 
