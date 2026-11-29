@@ -2,7 +2,8 @@
 
 use super::{
     chrome_ui::{
-        dialog, flat_placeholder, group, menu_item, notice, popover, row, section_title, thumbnail,
+        dialog, flat_placeholder, glass_group, group, menu_item, notice, popover, row,
+        section_title, thumbnail,
     },
     *,
 };
@@ -1083,8 +1084,30 @@ impl Flick {
         }
     }
 
-    /// Icon buttons for the current page, used in macOS toolbars and GNOME
-    /// header bars.
+    /// The current page's actions as macOS 27 toolbar items on one glass
+    /// capsule, or `None` when the page has none.
+    fn glass_actions(&self, cx: &Context<Self>) -> Option<Div> {
+        let actions = self.page_actions();
+        if actions.is_empty() {
+            return None;
+        }
+        let labels = self.store.data.appearance.show_labels;
+        let mut group = glass_group(cx.theme());
+        for (index, (name, label, control)) in actions.iter().copied().enumerate() {
+            group = group.child(self.glass_item(
+                ("page-action", index),
+                name,
+                label,
+                labels,
+                cx,
+                move |this, w, cx| this.handle(control, w, cx),
+            ));
+        }
+        Some(group)
+    }
+
+    /// Icon buttons for the current page, used in GNOME header bars and
+    /// Linear's header.
     /// With "Show button labels" on, they become text buttons.
     fn action_icons(&self, cx: &Context<Self>) -> Div {
         let labels = self.store.data.appearance.show_labels;
@@ -1113,6 +1136,9 @@ impl Flick {
         let body = self.page_body(window, cx);
         let controls = self.window_controls(window, false, cx);
         match t.style {
+            // macOS 27: an edge-to-edge sidebar beside a uniform toolbar,
+            // whose items sit on glass capsules 6 pt apart and 8 pt from the
+            // window edge, above a hairline.
             Style::Mac => {
                 let toolbar = div()
                     .id("toolbar")
@@ -1120,8 +1146,12 @@ impl Flick {
                     .items_center()
                     .flex_none()
                     .h(px(t.titlebar_height))
-                    .px_3()
-                    .gap_2()
+                    .pl(px(20.))
+                    .pr(px(8.))
+                    .gap(px(6.))
+                    .bg(t.chrome)
+                    .border_b_1()
+                    .border_color(t.border)
                     .child(
                         div()
                             .flex_1()
@@ -1132,17 +1162,23 @@ impl Flick {
                             .whitespace_nowrap()
                             .child(title),
                     )
-                    .child(self.action_icons(cx))
-                    .child(self.search_field(window, cx).w(t.font(250.)));
-                div()
-                    .flex()
+                    .children(self.glass_actions(cx))
+                    .child(
+                        self.search_field(window, cx)
+                            .flex_shrink()
+                            .w(t.font(250.))
+                            .min_w(px(140.)),
+                    );
+                h_flex()
                     .size_full()
+                    .items_start()
                     .bg(t.window)
                     .child(self.sidebar(controls, cx))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
+                            .h_full()
                             .child(self.titlebar_area(toolbar, cx))
                             .child(body),
                     )
@@ -1472,7 +1508,8 @@ impl Flick {
             .child(item(Page::Settings, "palette", None));
         let heading = |text: &'static str| {
             div()
-                .px_2p5()
+                // macOS 27 sets headings 16 pt from the sidebar's edge.
+                .px(px(if t.style == Style::Mac { 6. } else { 10. }))
                 .pt_4()
                 .pb_1()
                 .text_size(t.font(11.))
@@ -1481,33 +1518,31 @@ impl Flick {
                 .child(text)
         };
         match t.style {
+            // macOS 27's sidebar runs edge to edge, with no float, border,
+            // or shadow. Rows sit 10 pt in, under the traffic lights.
             Style::Mac => {
                 let header = div()
                     .id("sidebar-titlebar")
                     .flex()
                     .items_center()
-                    .h(px(30.))
-                    .px_1p5()
+                    .h(px(40.))
+                    .pl(px(9.))
                     .flex_none()
                     .when_some(controls, |d, c| d.child(c));
-                div().flex_none().p_2().pr_0().h_full().child(
-                    v_flex()
-                        .w(px(t.sidebar_width))
-                        .h_full()
-                        .p_2()
-                        .rounded(px(12.))
-                        .bg(t.sidebar)
-                        .border_1()
-                        .border_color(t.border)
-                        .shadow_sm()
-                        .child(self.titlebar_area(header, cx))
-                        .child(heading("Library"))
-                        .children(library)
-                        .child(heading("Transfers"))
-                        .child(transfers)
-                        .child(div().flex_1())
-                        .child(settings),
-                )
+                v_flex()
+                    .flex_none()
+                    .w(px(t.sidebar_width))
+                    .h_full()
+                    .px(px(10.))
+                    .pb(px(10.))
+                    .bg(t.sidebar)
+                    .child(self.titlebar_area(header, cx))
+                    .child(heading("Library"))
+                    .children(library)
+                    .child(heading("Transfers"))
+                    .child(transfers)
+                    .child(div().flex_1())
+                    .child(settings)
             }
             Style::Windows => v_flex()
                 .flex_none()
@@ -1817,7 +1852,8 @@ impl Flick {
                 .cursor_pointer()
                 .when(on, |d| d.bg(t.selection))
                 .when(!on, |d| d.hover(move |s| s.bg(hover)))
-                .when(on && t.style == Style::Gnome, |d| {
+                // macOS 27 and GNOME bolden the current page.
+                .when(on && matches!(t.style, Style::Gnome | Style::Mac), |d| {
                     d.font_weight(FontWeight::SEMIBOLD)
                 })
                 .when(t.style.is_company(), |d| d.font_weight(FontWeight::MEDIUM))
@@ -1893,7 +1929,7 @@ impl Flick {
         let t = cx.theme();
         // Borders and margins beside the page, plus its padding on both sides.
         let chrome = match t.style {
-            Style::Mac => 8. + 44.,
+            Style::Mac => 40.,
             Style::Windows => 1. + 64.,
             Style::Gnome => 1. + 56.,
             Style::Cloudflare | Style::Vercel => 1. + 64.,
@@ -1938,7 +1974,8 @@ impl Flick {
                 .into_any_element();
         }
         let (x, top) = match t.style {
-            Style::Mac => (22., 4.),
+            // Aligned with the toolbar title.
+            Style::Mac => (20., 16.),
             Style::Windows => (32., 22.),
             Style::Gnome => (28., 10.),
             Style::Cloudflare => (32., 28.),
@@ -2511,7 +2548,6 @@ impl Flick {
             .p_0()
             .w(t.font(440.))
             .max_w(px((f32::from(viewport.width) - 16.).max(240.)))
-            .when(!t.style.is_company(), |d| d.rounded(px(t.card_radius)))
             .overflow_hidden()
             .text_size(t.font(t.text_size))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2848,7 +2884,6 @@ impl Flick {
             .id("card-menu-panel")
             .occlude()
             .min_w(px(220.))
-            .when(!t.style.is_company(), |d| d.rounded(px(t.card_radius)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
