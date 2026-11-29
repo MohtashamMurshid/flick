@@ -1911,6 +1911,47 @@ impl Flick {
         (f32::from(window.viewport_size().width) - t.sidebar_width - chrome - frame - 12.).max(240.)
     }
 
+    /// "Flick X is available", with Download, What's New, and a close button
+    /// that hides it until a later version.
+    fn update_notice(&self, t: &Theme, cx: &Context<Self>) -> Option<Div> {
+        let update = self.announced_update()?.clone();
+        let text = format!(
+            "Flick {} is available. You have {}.",
+            update.version,
+            env!("CARGO_PKG_VERSION")
+        );
+        let mut announcement = notice(t, false, text).mb_4();
+        if let Some(file) = update.download {
+            announcement = announcement.child(self.button(
+                "update-download",
+                Some("download"),
+                "Download",
+                true,
+                cx,
+                move |_, _, cx| cx.open_url(&file),
+            ));
+        }
+        let page = update.page;
+        Some(
+            announcement
+                .child(self.button(
+                    "update-notes",
+                    None,
+                    "What's New",
+                    false,
+                    cx,
+                    move |_, _, cx| cx.open_url(&page),
+                ))
+                .child(self.icon_button(
+                    "update-dismiss",
+                    "x",
+                    "Hide until the next version",
+                    cx,
+                    |this, _, cx| this.dismiss_update(cx),
+                )),
+        )
+    }
+
     fn page_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.library_ui_state.begin_visible_posters();
         if self.library_ui_state.posters.is_none() {
@@ -1926,6 +1967,7 @@ impl Flick {
                 |this, w, cx| this.handle(Control::DismissError, w, cx),
             ))
         });
+        let announcement = self.update_notice(&t, cx);
         if self.page == Page::Home && self.first_run() {
             return v_flex()
                 .flex_1()
@@ -1934,6 +1976,7 @@ impl Flick {
                 .justify_center()
                 .px_8()
                 .children(error)
+                .children(announcement)
                 .child(self.welcome(cx))
                 .into_any_element();
         }
@@ -1965,6 +2008,7 @@ impl Flick {
             body = body.child(self.page_header(cx));
         }
         let has_notices = self.error.is_some()
+            || self.announced_update().is_some()
             || self.importing
             || self.resolving
             || self.pending_open.is_some()
@@ -2019,6 +2063,7 @@ impl Flick {
                 .mb_4(),
             );
         }
+        notices = notices.children(announcement);
         if self.pending_open.is_some() {
             notices = notices.child(
                 notice(

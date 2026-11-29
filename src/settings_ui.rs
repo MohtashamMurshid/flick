@@ -502,6 +502,27 @@ impl Flick {
                     .into_any_element(),
                 ],
             ))
+            .child(div().h(px(24.)))
+            .child(section_title(&t, "Updates"))
+            .child(group(
+                &t,
+                vec![
+                    row(
+                        &t,
+                        Some("download"),
+                        "Check for updates",
+                        Some(format!(
+                            "This is Flick {}. Flick asks GitHub for the newest release when it opens and every 12 hours",
+                            env!("CARGO_PKG_VERSION")
+                        )
+                        .into()),
+                        self.switch("update-checks", self.store.data.updates.check, cx, |this, _, cx| {
+                            this.set_update_checks(!this.store.data.updates.check, cx)
+                        }),
+                    )
+                    .into_any_element(),
+                ],
+            ))
     }
 
     /// Playback rows from the player preferences: seeking, the queue, and
