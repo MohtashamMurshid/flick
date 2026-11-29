@@ -1917,6 +1917,29 @@ pub(super) fn section_title(t: &Theme, text: impl Into<SharedString>) -> Div {
     .child(t.case(text))
 }
 
+/// A turning arrow for waits that take a while. Shown only while something
+/// loads: it re-renders its view every frame. Still under reduced motion.
+/// `id` must differ between spinners that can be on screen together.
+pub(super) fn spinner(
+    t: &Theme,
+    id: impl Into<ElementId>,
+    size: f32,
+    color: impl Into<gpui::Hsla>,
+) -> AnyElement {
+    use gpui::{Animation, AnimationExt, Transformation, percentage};
+    let arrow = icon("rotate-cw", size, color);
+    if t.reduce_motion {
+        return arrow.into_any_element();
+    }
+    arrow
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(900)).repeat(),
+            |arrow, delta| arrow.with_transformation(Transformation::rotate(percentage(delta))),
+        )
+        .into_any_element()
+}
+
 /// An inline message: an InfoBar on Windows, Kumo's Banner, Geist's Note,
 /// Lemon UI's LemonBanner, or a banner elsewhere.
 pub(super) fn notice(t: &Theme, error: bool, text: impl Into<SharedString>) -> Div {
