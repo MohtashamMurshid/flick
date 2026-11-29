@@ -733,7 +733,7 @@ impl Flick {
             .children(matches!(load, Load::Ready(_) | Load::Idle).then(|| {
                 self.button(
                     (id, 1_usize),
-                    Some("rotate-cw"),
+                    Some("search"),
                     label,
                     false,
                     cx,
@@ -1445,9 +1445,10 @@ impl<'a> DisplayRow<'a> {
     }
 }
 
+/// Small muted text. No `min_w(0)`: in a column, GPUI 0.2.2 then measures
+/// truncated text at no width and shows only the ellipsis.
 fn network_text(t: &Theme, text: impl Into<SharedString>) -> Div {
     div()
-        .min_w(px(0.))
         .text_size(t.font(12.))
         .text_color(t.muted)
         .child(text.into())
