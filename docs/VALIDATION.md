@@ -34,6 +34,187 @@ Tested on branch `t3/workspace-crates`, on top of `t3/monorepo-layout`, on the M
 - **Lint:** actionlint 1.7.12 passed on the workflows. ShellCheck 0.11.0 passed on the scripts this change touches. `scripts/make-test-video.sh` has an SC2016 info note on `main` too, and CI doesn't check that file.
 - **Not done:** no release build or package was made from this layout. The `macos-package` job and `release.yml` build `--package flick` the same way they did in step 1.
 
+#### Merged with main after #35
+
+`main` gained #32 (the shorter README) and #35 (overlays and feedback). The README now matches `main`'s, which already says `cargo run --locked --package flick`. #35's new code was moved to the crate paths: `flick::catalog::` is now `flick_torrent::catalog::`, and `flick::fetch::` is now `flick_fetch::`. After the merge, `cargo fmt --all -- --check` passed. `cargo clippy --locked --all-targets -- -D warnings` passed for the workspace with `runtime-shaders`, and for `--workspace --exclude flick`. `cargo test --locked --features runtime-shaders --workspace` passed.
+
+### Overlays and feedback on 2026-11-29
+
+The second motion batch, on top of the shared motion foundation:
+As of the round-2 council fixes (the first list below describes the branch as it is now):
+- **A toast host over every view** (`overlays_ui.rs`) draws `self.status`. It sits at the bottom center of the page in the library and under the title bar over a video, and the pill moved out of `player_ui.rs`. Copy Magnet Link uses it.
+  - Over the library, a pointer-started toast fades and rises in.
+  - Over a video (volume, seek, speed, tracks), a toast appears at full opacity and only fades out.
+  - Its opacity lives in `overlays_ui::Toast`, not an animation ID. A new text while it shows replaces the words; a message during the fade-out turns the fade around from its current opacity, and a keyboard-started one settles at full opacity at once.
+- **Player panels** fade in a few pixels from their trigger's side. Each `Menu` is its own appearance, with the input that opened it. Queue, Media Information, and Keyboard Shortcuts hang under the title-bar buttons, placed in prepaint (`overlays_ui::under_trigger`) from the button group's bounds measured earlier in the same frame, and kept 8 px from the window edge. One opened while the controls are hidden (by a key, or from the menu bar) shows them at once, with no fade, so the panel is never drawn at a fallback place first. That holds whether the frame or the controls tick shows them first: `set_controls_shown` marks the change.
+- **Card, remote-card, and Downloads menus**, and the search menu, fade in with opacity only.
+- **`dialog()`:**
+  - The dimmer and panel fade in place, with no rise. Their opacity is a level kept in `overlays_ui::Dialog`, not an animation ID, so a close during the entrance, or a reopen during the fade-out, turns around from the current opacity.
+  - After a pointer close, a copy of its last contents fades out and only draws. It has no cover, handlers, tab stops, hover, or cursor: its actions are `chrome_ui::inert_button`s (`button_frame`'s base style without its hover style), and the transfer-delete file list stops scrolling, with its rows where the list was scrolled.
+  - Closed from the keyboard or with Reduce Motion on, it goes at once.
+  - On every close, however it closed, focus returns to the window while it is still in the dialog (on its buttons, or on the window). Whatever took focus in the meantime, such as the command center opened from the menu bar, keeps it.
+- **Animation rules:** anything started by a key press, or with Reduce Motion on, appears and goes at once. Turning on Reduce Motion also settles notices, toasts, menus, panels, and dialogs already moving.
+  - A keystroke interceptor (`cx.intercept_keystrokes`) records key presses before GPUI dispatches their actions, so ⌘V into a field counts. Releasing a modifier alone doesn't.
+  - Window-level mouse listeners, registered from a canvas, clear it on any press, move, or scroll, wherever the pointer is. An overlay covering the root can't block them. A move or scroll doesn't undo a key press made since the last frame, so a shortcut such as I pressed while the pointer moves still counts as the keyboard in the frame that shows its panel.
+  - A click that opens or closes something takes its source from the click event itself (`ClickEvent::is_keyboard`), for the frame that shows the result. That covers the shared buttons (`button`, `tinted_icon_button`, `glass_item`), the card menus' items, and the player's Speed and labeled title-bar buttons. Space released on a focused button after a pointer move still counts as the keyboard.
+- **Online search, in the command palette and the menu under the search field,** has one state at a time from the shared `palette_ui::online_state`: offer, searching, results, nothing found, or failed with Try Again. A search that can't reach the services ends as failed with the reason. The palette's spinner (`palette_ui::SearchSpinner`, keyed to the search generation) waits `motion::LOADING_DELAY`, woken by one timer rather than a frame each frame. Once shown, it stays at least `motion::LOADING_MIN`: results that arrive sooner show at once, and the spinner stays beside them, alone in its room, for the rest of the minimum. Its room is kept on the searching and nothing-found lines, so their words don't move.
+- **The library's error banner** is pinned above `page-scroll`, and fades in again when a new error replaces it. Its words scroll past 100 px, about five lines, so long details never push the page or Dismiss away. Other words start at their first line.
+- **The update and transfers-unavailable notices, and the error,** fade in, timed from when they appeared. They follow their condition in every view, so coming back from a video doesn't replay the fade, and only the library draws it. Their height doesn't animate.
+- **A drop target** shows while files are dragged over the window: an accent ring, a tint, and "Drop to add to library" or "Drop to play".
+  - It has no hit area. It is painted only where a probe hit area, the root's first child, is hovered. Nothing sits between the probe and the root's own hit area, so that is exactly where the root's `on_drop` takes the drop: not over a dialog, menu, palette, or player panel.
+  - The label comes from `drop_adds_to_library`, which `on_drop` also uses.
+
+Round 1 as first submitted (`2da528d`) is recorded next; the round-1 council fixes follow it.
+
+Tested on branch `t3/overlays-and-feedback`, on top of `t3/motion-foundation`, with `runtime-shaders` (this Mac has no full Xcode):
+
+- **Static checks:** `cargo fmt --check` passed, and clippy with `-D warnings` passed with `runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --features runtime-shaders --all-targets` passed: 141 library tests, 352 desktop tests (17 ignored), and the integration suites. Seven of the desktop tests are new:
+  - A toast replays its entrance only when it appears; text updates and a run of volume steps keep the same entrance, and a message during the fade-out is a new toast.
+  - Keyboard-started and reduced-motion toasts appear and go at once.
+  - `Presence` counts appearances by key: a menu at a new position is a new entrance, and a keyboard open has none.
+  - A notice fade is timed from its appearance, so a remount never replays it, and new words fade in again.
+  - A dialog fades out with its last contents, a reopen replaces the fading copy, and only its own timer ends the closing phase.
+  - Title-bar panels open from the top.
+  - The palette's online section has exactly one state for each mix of searching, results, unavailable sources, and errors.
+- **Captures:** the debug app ran against a throwaway profile, with IINA's libmpv (`/private/tmp/iina-mpv.bIml/fw`) and `~/Movies/flick-test/Flick Test 1080p.mp4`, at 1100×740, in the dark scheme. The screen was locked, so a temporary driver forced frames and called the real methods (see the stand-ins below). What was seen:
+  - The macOS library toast at the bottom center, beside the sidebar, and the player toast under the title bar.
+  - A card menu at the pointer.
+  - The Delete File dialog, from `request_delete_video`, and the window with nothing left after Cancel.
+  - The palette searching, with one "Searching online…" line, the spinner, and no "No matches"; nothing found, as one line; and failed, as a Try Again row with the reason.
+  - The error banner in view at the top of Settings, scrolled 700 px down.
+  - The Queue panel under the macOS title-bar buttons, the Info panel under the Windows-style buttons, 8 px from the edge, and Vercel's Speed panel above the control bar.
+  - The Vercel library toast and dialog.
+  - The drop target in the library, through GPUI's real `draggingEntered:` and `draggingUpdated:` on `GPUIWindow` with a stand-in `NSDraggingInfo`, and the window cleared after `draggingExited:`.
+- **Slow motion,** with the eight overlay durations in `motion.rs` multiplied by 20 temporarily and restored:
+  - The toast part-way faded in; after a text update 0.3 s later, it kept fading in rather than restarting.
+  - The toast fading out with its last words.
+  - A keyboard-started toast at full opacity immediately.
+  - The dialog rising and fading in, then fading out at rest after Cancel, then gone when its timer ended.
+  - The card menu fading in place, and gone at once after `close_menus`.
+  - The Queue panel arriving from the title-bar side.
+  - The update notice part-way faded in, then settled.
+  - With Reduce Motion on, at the same slowed durations: the panel and toast fully in at once, and the dialog gone at once after Cancel, with no fading copy.
+- **Driver stand-ins:**
+  - `show_status` and `show_status_for` for the toasts.
+  - `open_card_menu`, `close_menus`, and `handle(Control::Queue | Info | Speed)` for the menus and panels.
+  - `request_delete_video`, and the Cancel button's own two lines, for the dialog.
+  - `toggle_palette` and the palette field's `set_value` for the palette. The online states were set directly on `searching`, `search_results`, and `search_error`, with no network search.
+  - `self.error`, `self.update`, and `transfer_availability` set directly for the notices.
+  - `set_appearance` for style and motion, `open` for the clip, and `ScrollHandle::set_offset` for scrolling.
+  - The last-input flag set directly: `ptr` for pointer, `kbd` for keyboard.
+- **Not done:**
+  - Nobody clicked, dragged a real file, or typed. The captures show how each state looks, and still frames only show the motion part-way; nobody judged how it feels.
+  - The driver re-rendered every 100 ms, so the captures don't prove that the `FileDropEvent::Exited` refresh is needed. That reason comes from GPUI's source.
+  - The dialog's inert phase was checked in code and tests, not by clicking through it.
+  - No shipping (Xcode) build, and no Windows or Linux run. The Windows and Vercel styles were drawn on macOS.
+  - The transfer-delete dialog and the transfers-unavailable notice weren't captured.
+- **Seen in passing, not changed:** in the default icon set, `rotate-cw` is a "skip 10 seconds" glyph, so the shared `chrome_ui::spinner` (from the motion foundation) turns a "10" icon. PR #33 fixes it. The library search menu's searching-and-empty overlap is fixed in the round-1 fixes below.
+
+#### Round-1 council fixes
+
+Fixes for the round-1 council findings (GPT Sol, Claude Opus, and Gemini all blocked `2da528d`), on branch `t3/overlays-and-feedback`, with `runtime-shaders` (no full Xcode on this Mac). `main` had not moved since the branch point, `46548cf`.
+
+- **Static checks:** `cargo fmt --all -- --check` passed. `cargo clippy --locked --all-targets -- -D warnings` passed with `--features runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --locked --features runtime-shaders --all-targets` passed: 141 library tests, 362 desktop tests (17 ignored), and the integration suites. New or rewritten desktop tests:
+  - `overlays_ui`:
+    - A toast over the video has no entrance and only fades out. This replaces the old scroll-volume entrance test.
+    - A library toast fades in once across text updates.
+    - A toast reverses from its current opacity, and a keyboard-started one settles at once.
+    - A keyboard update settles a toast that is entering from the pointer.
+    - Reduced-motion toasts appear and go at once, even mid-fade.
+    - Each player panel is its own appearance: every `Menu` has its own key, and Info opened during Queue's entrance takes its own input.
+    - A dialog closed from the keyboard has no closing phase.
+    - Every dialog close is reported, so focus returns: pointer, keyboard, Reduce Motion, and a vanished transfer.
+    - Reduce Motion stops a dialog entering or fading out.
+    - Each pointer opening keys its own dialog entrance.
+    - A presence and a notice fade stop when Reduce Motion turns on.
+    - Modifier releases aren't key presses.
+  - `library_ui`:
+    - The search menu shows one online state at a time, never "No videos found" beside "Still searching…".
+    - A failed search submit ends searching and shows as failed in both the palette and the search menu.
+- **Captures:** the debug app ran with IINA's libmpv (`/private/tmp/iina-mpv.bIml/fw`) against a throwaway profile with the two `~/Movies/flick-test` clips, in the macOS style and dark scheme. The screen was locked, so a temporary driver forced frames. Overlay durations in `motion.rs` were multiplied by 20 for the run and restored. What was seen:
+  - **A dialog fading in place.** After a synthesized pointer move, `request_delete_video` opened Delete File. At 0.5 s it was part-way faded, and at 4 s it had settled. Its title and buttons were at the same y in every frame, with no rise.
+  - **The closing copy not taking Tab.** A synthesized `mouseDown:`/`mouseUp:` on Cancel closed the dialog through GPUI's real click path, and the copy faded out. Shift+Tab, sent with `Window::dispatch_keystroke` during the fade, moved focus to the library's last control, the 1080p card's Delete…, with its ring showing. Deferred dialogs register their tab stops last, so a copy with tab stops would have taken focus there instead. The driver's log confirmed focus was on that card control, not `library-delete-close` or `library-delete-confirm`.
+  - **A keyboard close.** After the Shift+Tab, `request_delete_video` showed the dialog at full opacity at 0.35 s, with no entrance. Escape removed it by 0.35 s, with no fading copy, and focus was back on the window.
+  - **A volume toast at full opacity.** On the paused 1080p clip, a pointer move and then `scroll_video` with a 30 px wheel delta showed "Volume 86%". The pill was pixel-identical at 0.3 s and 0.7 s, so it had no entrance (a slowed entrance would take 3.2 s).
+  - **An anchored panel after a resize.** `handle(Control::Queue)` opened Queue under the title-bar buttons at 1100×740. `window.resize` to 860×560 and to 1300×800 each showed it, 0.3 s later, with its right edge under the button group's right edge.
+  - **The capped pinned error.** A 40-file "dropped files could not be added" error on Home showed five lines with Dismiss in view, at 1100×740 and at 760×500, with the page right below it.
+- **Driver stand-ins:**
+  - The real methods: `request_delete_video`, `open`, `handle(Control::Play | Queue)`, `scroll_video`, and `show_page`.
+  - `self.error` set directly for the error.
+  - Pointer and keys as real input: synthesized `NSEvent`s sent to GPUI's view, and `Window::dispatch_keystroke`, so the keystroke interceptor and the window-level pointer listeners set the last-input flag themselves.
+- **Not done:**
+  - No person clicked, dragged, or typed. Still frames show the motion part-way; nobody judged how it feels.
+  - The drop target over an open Queue panel wasn't captured. That it hides there comes from the code and GPUI's hit testing: the panel occludes, so neither the probe nor the root is hovered.
+  - That a resized panel never shows at the old place for one frame comes from the code. Placement reads bounds measured in the same frame's prepaint; the captures only show the settled frame after each resize.
+  - The palette's failed-submit and spinner-delay states were checked in tests, not captured.
+  - The first app process exited during the Queue step, with no panic in its log and no crash report. Other agents on this Mac were running Flick at the same time. A relaunch from a renamed copy of the binary ran the same steps to the end.
+  - No shipping (Xcode) build, and no Windows or Linux run.
+- **Outside this PR's files:** `chrome_ui::inert_button` reads `button_frame`'s base style without changing `button_frame` (owned by #34). `motion.rs` (owned by #33) was changed only for the slowed run, and restored.
+
+#### Round-2 council fixes
+
+Fixes for the round-2 council findings on `aa748fe` (Gemini approved at 9/10; Claude Opus blocked at 8/10 and GPT Sol at 6.5/10), on branch `t3/overlays-and-feedback`, with `runtime-shaders` (no full Xcode on this Mac). `main` had not moved since `46548cf`.
+
+- **Static checks:** `cargo fmt --all -- --check` passed. `cargo clippy --locked --all-targets -- -D warnings` passed with `--features runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --locked --features runtime-shaders --all-targets` passed: 141 library tests, 367 desktop tests (17 ignored), and the integration suites. New or rewritten desktop tests:
+  - `overlays_ui`:
+    - A keyboard click counts as the keyboard after the pointer moved: Space down, a pointer move, then a `ClickEvent::Keyboard`, and another move before the frame. A mouse click is the pointer, and a key press after a click wins.
+    - A dialog closing on its own leaves focus where the palette took it: focus on a dialog button, on the window, or nowhere returns to the window; focus on the palette's field stays there.
+    - A dialog reverses from its current opacity: a pointer close a third of the way into the entrance starts the fade-out from that opacity, and a reopen during the fade-out rises from where it got to.
+    - The error details start at the top for other words, and for the same error shown again after a dismissal. The same words keep their scroll position.
+    - The dialog tests from round 1, rewritten for opacity levels: the fading copy keeps its last contents and only its own timer ends it, a keyboard close has no closing phase, every close is reported, and Reduce Motion stops a dialog already moving.
+  - `palette_ui`: the search spinner waits, then stays its minimum. It schedules one wake for the end of the wait, appears then, stays `LOADING_MIN` when the results arrive a frame later, never shows for a fast answer, and starts over for each request.
+- **Captures:** the debug app ran with IINA's libmpv (`/private/tmp/iina-mpv.bIml/fw`) against a throwaway profile, in the Windows style and dark scheme, at 1100×740. The screen was locked, so GPUI drew only the frames the temporary driver forced. What was seen:
+  - **Info opened with I while the controls were hidden.** The 1080p clip played until the controls had hidden; the capture shows no title bar. With automatic frames off, the driver sent a real `keyDown:`/`keyUp:` for I to GPUI's view, forced exactly one frame, and captured it 300 ms later. That first frame already had the title bar at full opacity and the Info panel under its buttons (panel top at y 46, its right edge under the buttons' measured bounds, x 984–1100, y 4–40). The second forced frame, and one 0.6 s later, had the panel at the same place; only the video had moved on. The driver's log showed `controls_shown` set and the controls change marked at once in that first frame.
+  - **A dialog reversed mid-fade,** with `DIALOG_IN` and `DIALOG_OUT` multiplied by 40 for the run and restored. After a pointer move, `request_delete_video` opened Delete File for a symlinked library entry (which Flick refuses to trash, so only Close shows). The driver logged the drawn opacity, and the captures show the dialog part-faded at each step:
+    - It was entering at 0.41 when a synthesized `mouseDown:`/`mouseUp:` clicked Close.
+    - The closing copy was at 0.36 a frame later, and fell to 0.16.
+    - A pointer move and `request_delete_video` reopened it: 0.23 a frame later ("Checking this file…"), then 0.55, then 1.0.
+    - Escape then closed it at once, with no fading copy.
+- **Driver stand-ins:** `open` for the clip; `pointer_moved_at` set 10 s back so the controls hid on their own; `request_delete_video` for the dialog. Keys, pointer moves and clicks were synthesized `NSEvent`s sent to GPUI's view, so the keystroke interceptor, the window-level pointer listeners, and the buttons' click handlers all ran.
+- **Not done:**
+  - No person clicked or typed. Still frames show the motion part-way; nobody judged how it feels.
+  - Not captured, only checked in tests and code: the keyboard click after a pointer move, focus left with the command center after an async close, the closing transfer-delete list keeping its scroll offset, a replacement error starting at its first line, and the spinner's minimum.
+  - The GNOME style, where the jump was also reported, wasn't captured.
+  - No shipping (Xcode) build, and no Windows or Linux run. The Windows style was drawn on macOS.
+- **Outside this PR's files:**
+  - `player_ui.rs` (#33) changed in three places. `fade` returns the element unwrapped for the controls change a title-bar panel made, as it already does with Reduce Motion (one condition). The Speed button and `overlay_label_button` pass their click event to `Overlays::clicked`.
+  - The title bar's own show condition wasn't changed: `follow_overlays` shows the controls before the frame is built.
+  - `motion.rs` (#33) was changed only for the slowed run, and restored.
+
+#### Round-3 council fixes
+
+Round 3 on `b56e04a`: Claude Opus and Gemini approved at 9/10, and GPT Sol blocked at 7/10 on four races of one frame or less. Gemini also raised the first one below. These are fixed here, on branch `t3/overlays-and-feedback`, with `runtime-shaders`:
+- **The instant controls show.** The controls tick could show the controls with their normal fade between a title-bar panel's shortcut and the next frame, so the panel's buttons faded in under it. `set_controls_shown` now marks the change at once whenever it shows the controls for an open title-bar panel, whichever path calls it.
+- **A shortcut pressed while the pointer moves.** A pointer move between pressing I and the next frame made the panel animate. A key press now counts for the next frame like a keyboard click does, and only a pointer press undoes it.
+- **A palette timer that fires early** (Gemini). A frame woken slightly before the spinner's wait ended found that instant already scheduled and set no new timer, so the spinner waited for the next redraw. The timer now clears its own wake, so that frame schedules again. GPUI's Windows dispatcher can round a timer down; macOS and Linux don't fire early.
+
+Not changed:
+- **Results pushing the spinner out of view.** Results that arrive show at once and replace the wait, which is the intended order.
+- **A wheel delta not yet applied when a remote deletion closes the dialog.** This needs the deletion to finish inside the same frame as a scroll, and the copy is fading out anyway.
+
+Checks:
+- **Static checks:** `cargo fmt --all` made no changes. `cargo clippy --locked --all-targets -- -D warnings` passed with `--features runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --locked --features runtime-shaders --package flick` passed: 141 library tests, 367 desktop tests (17 ignored), and the integration suites. The input-source test now also covers a key press followed by a pointer move before the frame, and the spinner test covers a timer that fires early.
+- **Not done:** no captures for this pass. Both races are one frame wide, and the change is covered by the test and by reading the code.
+
+### Shorter README with a dark macOS screenshot on 2026-11-29
+
+Requested by the user: show the new macOS look in dark mode and cut the README's text.
+- **The README:** cut from 181 lines to 67. It is now a tagline, links, six one-line features, install, build from source, a line of docs links, and the license. The shortcut table, platform status, and the 15-row docs table now live only in the linked documents.
+- **The screenshot:** `docs/screenshots/release/mac-dark-home.png` is the new hero image. The earlier `mac-home.png`, `windows-player.png`, and `gnome-home.png` stay, because the website builds its images from them.
+
+The capture:
+
+- **Build:** the `runtime-shaders` debug build of `main` at `d8c0df8`, which includes #23's Liquid Glass macOS style. It ran on the Mac mini with IINA's libmpv and an isolated profile: macOS style, dark scheme, update checks off.
+- **Films:** four Blender open movies from download.blender.org: Big Buck Bunny 640×360, Sintel 720p, Elephants Dream 480p, and Tears of Steel 720p. The Internet Archive copies came down at about 8 KB/s and were abandoned.
+- **Profile:** the library listed all four films. Sintel, Tears of Steel, and Elephants Dream had saved positions, and Big Buck Bunny was marked watched.
+- **What the capture shows:** the thumbnail worker made all four posters. Home showed Continue Watching with progress and time left, Recently Added, and the 720p and SD badges. The capture is at 1040×640, at 1×.
+- **How it was driven:** the screen was locked, so a temporary, uncommitted driver in `ui.rs` resized the window, switched pages, and forced frames. One capture right after a resize showed the previous layout stretched, so the final capture follows a page switch that forces a fresh layout.
+- **Not done:** no input was sent and nothing was played. The films and the profile were deleted afterward.
+
 ### Shared motion foundation on 2026-11-29
 
 `apps/desktop/src/motion.rs` adds what the three motion batches (player, overlays, library states) build on, so they don't each make their own:
