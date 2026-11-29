@@ -697,7 +697,9 @@ mod tests {
         let script = dir.path().join("endless");
         std::fs::write(
             &script,
-            "#!/bin/sh\ncase \"$1\" in\n  out) exec yes ;;\n  err) yes >&2 & sleep 0.3; kill $!; echo 'last line' >&2; exit 3 ;;\n  ok) printf 'small' ;;\nesac\n",
+            // `wait` lets the killed `yes` finish its last write before the
+            // final line, which is otherwise a race on a busy machine.
+            "#!/bin/sh\ncase \"$1\" in\n  out) exec yes ;;\n  err) yes >&2 & sleep 0.3; kill $!; wait $!; echo 'last line' >&2; exit 3 ;;\n  ok) printf 'small' ;;\nesac\n",
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
