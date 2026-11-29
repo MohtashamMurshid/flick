@@ -11,7 +11,7 @@ use flick::{
     library::format_bytes,
     remote::protocol::{FetchPhase, FetchRow},
 };
-use gpui::{AnyElement, ElementId, FontWeight};
+use gpui::{AnyElement, ElementId, FontWeight, Rgba};
 
 /// Link downloads, and an Internet Archive item awaiting file selection.
 #[derive(Default)]
@@ -40,7 +40,11 @@ impl Fetches {
 }
 
 struct Job {
+    /// The service's ID for the current attempt. A retry gets a new one, so
+    /// a late event from the failed attempt can't touch it.
     id: u64,
+    /// The row's ID for elements and focus, kept across retries.
+    key: u64,
     title: String,
     source: FetchSource,
     folder: PathBuf,
@@ -48,6 +52,26 @@ struct Job {
     saved: Vec<PathBuf>,
     state: JobState,
     removal_epoch: u64,
+    /// Started again after failing, and not past starting yet.
+    retrying: bool,
+    /// A wait with no percentage, such as starting yt-dlp or processing,
+    /// shows as one only after the loading delay.
+    waiting: RefCell<crate::motion::Delayed>,
+}
+
+impl Job {
+    /// Running, but with no percentage to show.
+    fn waiting(&self) -> bool {
+        matches!(self.state, JobState::Running | JobState::Cancelling)
+            && fetch_fraction(&self.progress).is_none()
+    }
+
+    /// Feeds the wait's delay with the job's state, so its clock starts when
+    /// the wait does, even while Downloads is off screen. Returns whether
+    /// to draw the wait.
+    fn wait_shown(&self) -> bool {
+        self.waiting.borrow_mut().update(self.waiting())
+    }
 }
 
 #[derive(PartialEq)]
@@ -155,20 +179,12 @@ impl Flick {
         cx: &mut Context<Self>,
     ) {
         self.show_downloads(cx);
-        self.fetches.next_id += 1;
-        let id = self.fetches.next_id;
-        let state = match self.services.send(ServiceCommand::Fetch {
-            id,
-            source: source.clone(),
-            folder: folder.clone(),
-        }) {
-            Ok(()) => JobState::Running,
-            Err(error) => JobState::Failed(error),
-        };
+        let (id, state) = self.send_fetch(&source, &folder);
         self.fetches.jobs.insert(
             0,
             Job {
                 id,
+                key: id,
                 title,
                 source,
                 folder,
@@ -176,9 +192,69 @@ impl Flick {
                 saved: Vec::new(),
                 state,
                 removal_epoch: self.library_removal_epoch,
+                retrying: false,
+                waiting: Default::default(),
             },
         );
+        self.fetches.jobs[0].wait_shown();
+        self.recheck_waits(cx);
         cx.notify();
+    }
+
+    /// Asks the service for a download under a new ID.
+    fn send_fetch(&mut self, source: &FetchSource, folder: &std::path::Path) -> (u64, JobState) {
+        self.fetches.next_id += 1;
+        let id = self.fetches.next_id;
+        let state = match self.services.send(ServiceCommand::Fetch {
+            id,
+            source: source.clone(),
+            folder: folder.to_owned(),
+        }) {
+            Ok(()) => JobState::Running,
+            Err(error) => JobState::Failed(error),
+        };
+        (id, state)
+    }
+
+    /// Try Again on a failed link download: the row stays where it is and
+    /// says "Retrying…" until the new attempt gets going.
+    fn retry_fetch(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(job) = self.fetches.jobs.iter().find(|job| job.key == key) else {
+            return;
+        };
+        if !matches!(job.state, JobState::Failed(_)) {
+            return;
+        }
+        let (source, folder) = (job.source.clone(), job.folder.clone());
+        let (id, state) = self.send_fetch(&source, &folder);
+        let epoch = self.library_removal_epoch;
+        if let Some(job) = self.fetches.jobs.iter_mut().find(|job| job.key == key) {
+            job.id = id;
+            job.state = state;
+            job.progress = FetchProgress::default();
+            job.saved.clear();
+            job.removal_epoch = epoch;
+            job.retrying = true;
+            *job.waiting.borrow_mut() = Default::default();
+            job.wait_shown();
+        }
+        self.recheck_waits(cx);
+        cx.notify();
+    }
+
+    /// A wait with no percentage shows once it passes the loading delay;
+    /// draw again then, since nothing else may.
+    fn recheck_waits(&self, cx: &mut Context<Self>) {
+        if !self.fetches.jobs.iter().any(Job::waiting) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::motion::LOADING_DELAY + Duration::from_millis(20))
+                .await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     fn list_archive(&mut self, identifier: String, cx: &mut Context<Self>) {
@@ -197,7 +273,17 @@ impl Flick {
         };
         match update {
             FetchUpdate::Title(title) => job.title = title,
-            FetchUpdate::Progress(progress) => job.progress = progress,
+            FetchUpdate::Progress(progress) => {
+                let was_waiting = job.waiting();
+                job.progress = progress;
+                job.wait_shown();
+                if progress.stage != FetchStage::Starting {
+                    job.retrying = false;
+                }
+                if job.waiting() && !was_waiting {
+                    self.recheck_waits(cx);
+                }
+            }
             FetchUpdate::Saved(path) => {
                 let restore =
                     self.removal_generations.get(&path).copied().unwrap_or(0) <= job.removal_epoch;
@@ -211,8 +297,14 @@ impl Flick {
                     }
                 }
             }
-            FetchUpdate::Done => job.state = JobState::Done,
-            FetchUpdate::Failed(error) => job.state = JobState::Failed(error),
+            FetchUpdate::Done => {
+                job.state = JobState::Done;
+                job.retrying = false;
+            }
+            FetchUpdate::Failed(error) => {
+                job.state = JobState::Failed(error);
+                job.retrying = false;
+            }
             FetchUpdate::Cancelled => self.fetches.jobs.retain(|job| job.id != id),
         }
     }
@@ -280,25 +372,28 @@ impl Flick {
 
     fn fetch_row(&self, job: &Job, cx: &Context<Self>) -> AnyElement {
         let t = cx.theme().clone();
-        let id = job.id;
-        let key = id as usize;
+        let key = job.key;
         let p = job.progress;
-        let (color, fraction, detail) = match &job.state {
+        let waiting = job.wait_shown();
+        let (color, bar, detail) = match &job.state {
             JobState::Running | JobState::Cancelling => {
-                let fraction = p
-                    .total_bytes
-                    .filter(|total| *total > 0)
-                    .map(|total| (p.downloaded_bytes as f64 / total as f64).clamp(0., 1.) as f32);
                 let detail = if job.state == JobState::Cancelling {
                     "Cancelling…".to_owned()
+                } else if job.retrying && p.stage == FetchStage::Starting {
+                    "Retrying…".to_owned()
                 } else {
                     progress_detail(&p, matches!(job.source, FetchSource::Page(_)))
                 };
-                (t.accent, fraction.unwrap_or(0.), detail)
+                let bar = match fetch_fraction(&p) {
+                    Some(fraction) if !waiting => Bar::Fraction(fraction),
+                    _ if waiting => Bar::Waiting,
+                    _ => Bar::Fraction(0.),
+                };
+                (t.accent, bar, detail)
             }
             JobState::Done => (
                 rgb(0x30b158),
-                1.,
+                Bar::Fraction(1.),
                 match job.saved.as_slice() {
                     [path] => format!("Saved to {}", path.display()),
                     saved => format!(
@@ -312,7 +407,7 @@ impl Flick {
                     ),
                 },
             ),
-            JobState::Failed(_) => (t.danger, 0., "Download failed".to_owned()),
+            JobState::Failed(_) => (t.danger, Bar::Fraction(0.), "Download failed".to_owned()),
         };
         let playable = job
             .saved
@@ -321,22 +416,12 @@ impl Flick {
             .cloned();
         let running = matches!(job.state, JobState::Running);
         let failed = matches!(job.state, JobState::Failed(_));
-        let retry = (job.title.clone(), job.source.clone(), job.folder.clone());
+        let row_key = key as usize;
         h_flex()
             .gap_3()
             .px_3()
             .py_2p5()
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(40.))
-                    .rounded(px(t.radius + 2.))
-                    .bg(t.control)
-                    .child(icon("download", 18., color)),
-            )
+            .child(fetch_icon(&t, failed, color))
             .child(
                 v_flex()
                     .flex_1()
@@ -349,20 +434,7 @@ impl Flick {
                             .whitespace_nowrap()
                             .child(job.title.clone()),
                     )
-                    .child(
-                        div()
-                            .h(px(4.))
-                            .w_full()
-                            .rounded_full()
-                            .bg(t.control_hover)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(fraction))
-                                    .rounded_full()
-                                    .bg(color),
-                            ),
-                    )
+                    .child(fetch_bar(&t, bar, color))
                     .child(
                         div()
                             .text_size(t.font(12.))
@@ -388,7 +460,7 @@ impl Flick {
             )
             .when_some(playable, |d, path| {
                 d.child(self.button(
-                    ("fetch-play", key),
+                    ("fetch-play", row_key),
                     Some("play"),
                     "Play",
                     false,
@@ -398,20 +470,16 @@ impl Flick {
             })
             .when(failed, |d| {
                 d.child(self.button(
-                    ("fetch-retry", key),
+                    ("fetch-retry", row_key),
                     None,
                     "Try Again",
                     false,
                     cx,
-                    move |this, _, cx| {
-                        let (title, source, folder) = retry.clone();
-                        this.fetches.jobs.retain(|job| job.id != id);
-                        this.start_fetch(title, source, folder, cx);
-                    },
+                    move |this, _, cx| this.retry_fetch(key, cx),
                 ))
             })
             .child(self.icon_button(
-                ("fetch-remove", key),
+                ("fetch-remove", row_key),
                 "x",
                 if running {
                     "Cancel download"
@@ -420,17 +488,18 @@ impl Flick {
                 },
                 cx,
                 move |this, _, cx| {
-                    let Some(job) = this.fetches.jobs.iter_mut().find(|job| job.id == id) else {
+                    let Some(job) = this.fetches.jobs.iter_mut().find(|job| job.key == key) else {
                         return;
                     };
                     match job.state {
                         JobState::Running => {
                             job.state = JobState::Cancelling;
+                            let id = job.id;
                             this.send(ServiceCommand::CancelFetch(id), cx);
                         }
                         JobState::Cancelling => {}
                         JobState::Done | JobState::Failed(_) => {
-                            this.fetches.jobs.retain(|job| job.id != id);
+                            this.fetches.jobs.retain(|job| job.key != key);
                             cx.notify();
                         }
                     }
@@ -456,8 +525,11 @@ impl Flick {
             fetch.phase,
             FetchPhase::Resolving | FetchPhase::Downloading | FetchPhase::Merging
         );
-        let (color, fraction, detail) = remote_fetch_detail(fetch, &machine.name);
-        let color = match color {
+        let (tone, fraction, detail) = remote_fetch_detail(fetch, &machine.name);
+        // Another machine's phases arrive with each poll, a second or more
+        // apart, so a wait seen at all has lasted past the loading delay.
+        let bar = fraction.map_or(Bar::Waiting, Bar::Fraction);
+        let color = match tone {
             FetchTone::Active => t.accent,
             FetchTone::Done => rgb(0x30b158),
             FetchTone::Failed => t.danger,
@@ -477,17 +549,7 @@ impl Flick {
             .gap_3()
             .px_3()
             .py_2p5()
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(40.))
-                    .rounded(px(t.radius + 2.))
-                    .bg(t.control)
-                    .child(icon("download", 18., color)),
-            )
+            .child(fetch_icon(&t, tone == FetchTone::Failed, color))
             .child(
                 v_flex()
                     .flex_1()
@@ -500,20 +562,7 @@ impl Flick {
                             .whitespace_nowrap()
                             .child(title.clone()),
                     )
-                    .child(
-                        div()
-                            .h(px(4.))
-                            .w_full()
-                            .rounded_full()
-                            .bg(t.control_hover)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(fraction))
-                                    .rounded_full()
-                                    .bg(color),
-                            ),
-                    )
+                    .child(fetch_bar(&t, bar, color))
                     .child(
                         div()
                             .text_size(t.font(12.))
@@ -697,6 +746,74 @@ impl Flick {
     }
 }
 
+/// A link download's progress bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bar {
+    Fraction(f32),
+    /// Working, with no percentage to show: starting, processing, or
+    /// verifying.
+    Waiting,
+}
+
+/// The share of a link download done, while it is downloading with a known
+/// size. Starting, processing, and verifying have none.
+fn fetch_fraction(p: &FetchProgress) -> Option<f32> {
+    if p.stage != FetchStage::Downloading {
+        return None;
+    }
+    p.total_bytes
+        .filter(|total| *total > 0)
+        .map(|total| (p.downloaded_bytes as f64 / total as f64).clamp(0., 1.) as f32)
+}
+
+/// A link download's icon tile: an alert when it failed.
+fn fetch_icon(t: &Theme, failed: bool, color: Rgba) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(40.))
+        .rounded(px(t.radius + 2.))
+        .bg(t.control)
+        .child(icon(
+            if failed { "circle-alert" } else { "download" },
+            18.,
+            color,
+        ))
+}
+
+/// The bar under a link download's title. A wait with no percentage draws
+/// a static dashed track instead of an empty bar that looks stalled; it
+/// doesn't move, so it costs no frames.
+fn fetch_bar(t: &Theme, bar: Bar, color: Rgba) -> Div {
+    let track = div().h(px(4.)).w_full().rounded_full().overflow_hidden();
+    match bar {
+        Bar::Fraction(fraction) => track.bg(t.control_hover).child(
+            div()
+                .h_full()
+                .w(relative(fraction))
+                .rounded_full()
+                .bg(color),
+        ),
+        Bar::Waiting => track
+            .flex()
+            .flex_row()
+            .gap(px(4.))
+            .children((0..DASHES).map(|_| {
+                div()
+                    .flex_none()
+                    .w(px(12.))
+                    .h_full()
+                    .rounded_full()
+                    .bg(Rgba { a: 0.35, ..color })
+            })),
+    }
+}
+
+/// Enough dashes to cross the widest row; the track clips the rest.
+const DASHES: usize = 96;
+
 fn progress_detail(p: &FetchProgress, page: bool) -> String {
     let mut parts = Vec::new();
     if p.file_count > 1 {
@@ -736,18 +853,17 @@ enum FetchTone {
     Quiet,
 }
 
-/// A remote link download's tone, bar fraction, and detail line.
-fn remote_fetch_detail(fetch: &FetchRow, machine: &str) -> (FetchTone, f32, String) {
+/// A remote link download's tone, bar fraction (none while it waits with
+/// no percentage), and detail line.
+fn remote_fetch_detail(fetch: &FetchRow, machine: &str) -> (FetchTone, Option<f32>, String) {
     match fetch.phase {
-        FetchPhase::Resolving => (FetchTone::Active, 0., "Starting…".into()),
-        FetchPhase::Merging => (FetchTone::Active, 1., "Processing…".into()),
+        FetchPhase::Resolving => (FetchTone::Active, None, "Starting…".into()),
+        FetchPhase::Merging => (FetchTone::Active, None, "Processing…".into()),
         FetchPhase::Downloading => {
             let fraction = fetch
                 .total_bytes
                 .filter(|total| *total > 0)
-                .map_or(0., |total| {
-                    (fetch.downloaded_bytes as f64 / total as f64).clamp(0., 1.) as f32
-                });
+                .map(|total| (fetch.downloaded_bytes as f64 / total as f64).clamp(0., 1.) as f32);
             let mut parts = vec![match fetch.total_bytes {
                 Some(total) => format!(
                     "{} of {}",
@@ -763,14 +879,14 @@ fn remote_fetch_detail(fetch: &FetchRow, machine: &str) -> (FetchTone, f32, Stri
         }
         FetchPhase::Done => (
             FetchTone::Done,
-            1.,
+            Some(1.),
             match fetch.saved.len() {
                 0 | 1 => format!("Saved on {machine}"),
                 count => format!("Saved {count} files on {machine}"),
             },
         ),
-        FetchPhase::Failed => (FetchTone::Failed, 0., "Download failed".into()),
-        FetchPhase::Cancelled => (FetchTone::Quiet, 0., "Cancelled".into()),
+        FetchPhase::Failed => (FetchTone::Failed, Some(0.), "Download failed".into()),
+        FetchPhase::Cancelled => (FetchTone::Quiet, Some(0.), "Cancelled".into()),
     }
 }
 
@@ -789,7 +905,7 @@ mod tests {
         };
         let (tone, fraction, detail) = remote_fetch_detail(&fetch, "Mac mini");
         assert_eq!(tone, FetchTone::Active);
-        assert!((fraction - 0.25).abs() < 1e-6);
+        assert!((fraction.unwrap() - 0.25).abs() < 1e-6);
         assert_eq!(
             detail,
             format!(
@@ -803,11 +919,46 @@ mod tests {
         fetch.saved = vec!["a".into(), "b".into()];
         assert_eq!(
             remote_fetch_detail(&fetch, "Mac mini"),
-            (FetchTone::Done, 1., "Saved 2 files on Mac mini".into())
+            (
+                FetchTone::Done,
+                Some(1.),
+                "Saved 2 files on Mac mini".into()
+            )
         );
         fetch.phase = FetchPhase::Failed;
         assert_eq!(remote_fetch_detail(&fetch, "Mac mini").0, FetchTone::Failed);
         fetch.phase = FetchPhase::Resolving;
-        assert_eq!(remote_fetch_detail(&fetch, "Mac mini").2, "Starting…");
+        // Waits with no percentage draw no empty bar.
+        assert_eq!(
+            remote_fetch_detail(&fetch, "Mac mini"),
+            (FetchTone::Active, None, "Starting…".into())
+        );
+        fetch.phase = FetchPhase::Merging;
+        assert_eq!(remote_fetch_detail(&fetch, "Mac mini").1, None);
+        fetch.phase = FetchPhase::Downloading;
+        fetch.total_bytes = None;
+        assert_eq!(remote_fetch_detail(&fetch, "Mac mini").1, None);
+    }
+
+    #[test]
+    fn link_downloads_have_a_percentage_only_while_downloading_a_known_size() {
+        let mut progress = FetchProgress {
+            stage: FetchStage::Downloading,
+            downloaded_bytes: 30,
+            total_bytes: Some(120),
+            ..Default::default()
+        };
+        assert_eq!(fetch_fraction(&progress), Some(0.25));
+        progress.total_bytes = Some(0);
+        assert_eq!(fetch_fraction(&progress), None);
+        progress.total_bytes = Some(120);
+        for stage in [
+            FetchStage::Starting,
+            FetchStage::Processing,
+            FetchStage::Verifying,
+        ] {
+            progress.stage = stage;
+            assert_eq!(fetch_fraction(&progress), None, "{stage:?}");
+        }
     }
 }

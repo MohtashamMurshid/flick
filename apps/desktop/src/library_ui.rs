@@ -3,7 +3,7 @@
 use super::{
     chrome_ui::{
         dialog, flat_placeholder, glass_group, group, menu_item, notice, popover, row,
-        section_title, thumbnail,
+        section_title, spinner, thumbnail,
     },
     *,
 };
@@ -32,6 +32,10 @@ pub(super) struct LibraryUiState {
     search_menu_scroll: ScrollHandle,
     pub(super) posters: Option<Entity<PosterCache>>,
     visible_posters: RefCell<HashSet<PathBuf>>,
+    /// The notice for an import into a library that already has videos:
+    /// shown after the loading delay and kept for the minimum, with its
+    /// text, so a quick import doesn't push the page down and back.
+    import_notice: RefCell<(crate::motion::Delayed, String)>,
 }
 
 struct VideoQuery {
@@ -450,6 +454,171 @@ fn validate_library_files(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
     (videos, errors)
 }
 
+/// Adding videos to the library: one state for the welcome screen, the
+/// empty library pages, and the notices, so they never disagree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum Import {
+    #[default]
+    Idle,
+    /// `jobs` imports are running; the first started at `since`. `folder`
+    /// names the folder being scanned, when there is exactly one.
+    Running {
+        since: Instant,
+        jobs: u32,
+        folder: Option<String>,
+    },
+    /// The last import into an empty library found no supported videos.
+    NothingFound { folder: Option<String> },
+}
+
+impl Import {
+    pub(super) fn running(&self) -> bool {
+        matches!(self, Import::Running { .. })
+    }
+
+    /// Whether the spinner shows: only once the import has run past
+    /// [`crate::motion::LOADING_DELAY`], so fast imports don't flash it.
+    fn spinning(&self, now: Instant) -> bool {
+        matches!(self, Import::Running { since, .. }
+            if now.saturating_duration_since(*since) >= crate::motion::LOADING_DELAY)
+    }
+
+    /// Another import starts. Returns true when it's the first one running.
+    fn start(&mut self, folder: Option<String>, now: Instant) -> bool {
+        match self {
+            Import::Running {
+                jobs,
+                folder: shown,
+                ..
+            } => {
+                *jobs += 1;
+                // Two folders at once: name neither.
+                *shown = None;
+                false
+            }
+            _ => {
+                *self = Import::Running {
+                    since: now,
+                    jobs: 1,
+                    folder,
+                };
+                true
+            }
+        }
+    }
+
+    /// One import finishes. Returns true when none is left running.
+    fn finish(&mut self) -> bool {
+        match self {
+            Import::Running { jobs, .. } if *jobs > 1 => {
+                *jobs -= 1;
+                false
+            }
+            _ => {
+                *self = Import::Idle;
+                true
+            }
+        }
+    }
+}
+
+/// What one finished import tells the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ImportOutcome {
+    /// New videos joined the library.
+    Added(usize),
+    /// Every video found was already in the library.
+    AlreadyAdded,
+    /// No supported video at all: say so, and offer another folder.
+    NothingFound { folder: Option<String> },
+    /// Errors or torrent files speak for themselves.
+    Quiet,
+}
+
+impl ImportOutcome {
+    /// `found` videos were scanned or picked and `added` of them were new.
+    /// `folder` names the one folder imported, if there was exactly one.
+    fn of(
+        found: usize,
+        added: usize,
+        folder: Option<String>,
+        errors: usize,
+        torrents: usize,
+    ) -> Self {
+        if added > 0 {
+            ImportOutcome::Added(added)
+        } else if found > 0 {
+            ImportOutcome::AlreadyAdded
+        } else if errors > 0 || torrents > 0 {
+            ImportOutcome::Quiet
+        } else {
+            ImportOutcome::NothingFound { folder }
+        }
+    }
+
+    /// The confirmation for the status line, if any.
+    fn status(&self) -> Option<String> {
+        match self {
+            ImportOutcome::Added(1) => Some("Added 1 video".into()),
+            ImportOutcome::Added(count) => Some(format!("Added {count} videos")),
+            ImportOutcome::AlreadyAdded => Some("Already in your library".into()),
+            ImportOutcome::NothingFound { folder } => Some(nothing_found(folder.as_deref())),
+            ImportOutcome::Quiet => None,
+        }
+    }
+}
+
+/// "No supported videos in Holiday 2024".
+fn nothing_found(folder: Option<&str>) -> String {
+    match folder {
+        Some(folder) => format!("No supported videos in {folder}"),
+        None => "No supported videos found".into(),
+    }
+}
+
+/// A folder's name for messages, or its whole path at a volume's root.
+fn folder_label(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// The one folder among dropped or opened paths, if there is exactly one
+/// and nothing else.
+fn single_folder(paths: &[PathBuf]) -> Option<String> {
+    match paths {
+        [path] if path.is_dir() => Some(folder_label(path)),
+        _ => None,
+    }
+}
+
+/// What the Downloads page shows when it has no rows: transfers are still
+/// being restored, failed to start, or there truly are none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DownloadsEmpty {
+    Restoring,
+    Unavailable(String),
+    Empty,
+}
+
+impl DownloadsEmpty {
+    pub(super) fn of(
+        availability: &crate::services::TransferAvailability,
+        transfers_known: bool,
+    ) -> Self {
+        use crate::services::TransferAvailability;
+        match availability {
+            TransferAvailability::Unavailable { message, .. } => {
+                DownloadsEmpty::Unavailable(message.clone())
+            }
+            TransferAvailability::Checking => DownloadsEmpty::Restoring,
+            // Started, but the saved list hasn't arrived yet.
+            TransferAvailability::Ready if !transfers_known => DownloadsEmpty::Restoring,
+            TransferAvailability::Ready => DownloadsEmpty::Empty,
+        }
+    }
+}
+
 impl Flick {
     /// Called when a poster artifact is replaced/deleted, if its path is known.
     pub(super) fn evict_library_poster(
@@ -474,8 +643,16 @@ impl Flick {
         if paths.is_empty() {
             return;
         }
-        self.importing = true;
-        cx.notify();
+        let folder = single_folder(&paths);
+        // Torrent files go to the torrent flow, which reports for itself.
+        let adds_videos = paths.iter().any(|path| {
+            !path
+                .extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("torrent"))
+        });
+        if adds_videos {
+            self.begin_import(folder.clone(), cx);
+        }
         cx.spawn_in(window, async move |this, cx| {
             let (videos, torrents, errors) = cx
                 .background_executor()
@@ -507,16 +684,80 @@ impl Flick {
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
-                this.importing = false;
-                this.library_files_restored(videos.iter());
-                this.store.data.restore_videos(videos);
-                this.library_changed(cx);
+                let counts = (videos.len(), errors.len(), torrents.len());
+                let added = this.add_imported(videos, cx);
                 this.resolve_imported_torrents(torrents, errors, cx);
                 this.persist();
+                let (found, errors, torrents) = counts;
+                if adds_videos {
+                    this.finish_import(
+                        ImportOutcome::of(found, added, folder, errors, torrents),
+                        cx,
+                    );
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// An import starts. The welcome screen or the empty library says so at
+    /// once; the spinner joins after the loading delay.
+    fn begin_import(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
+        if self.import.start(folder, Instant::now()) {
+            // Draw again when the spinner is due.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::motion::LOADING_DELAY + Duration::from_millis(20))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.import.running() {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Adds imported videos and returns how many were new.
+    fn add_imported(&mut self, videos: Vec<PathBuf>, cx: &mut Context<Self>) -> usize {
+        let before = self.store.data.library.len();
+        self.library_files_restored(videos.iter());
+        self.store.data.restore_videos(videos);
+        self.library_changed(cx);
+        self.store.data.library.len().saturating_sub(before)
+    }
+
+    /// One import finished: confirm what it added, or say it found nothing.
+    /// An empty library keeps "nothing found" on screen with a way to choose
+    /// another folder; otherwise it's a passing status.
+    fn finish_import(&mut self, outcome: ImportOutcome, cx: &mut Context<Self>) {
+        let last = self.import.finish();
+        if last {
+            // Draw again once a notice that showed has stayed its minimum.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::motion::LOADING_MIN + Duration::from_millis(20))
+                    .await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        match outcome {
+            ImportOutcome::NothingFound { folder }
+                if last && self.store.data.library.is_empty() =>
+            {
+                self.import = Import::NothingFound { folder };
+            }
+            outcome => {
+                if let Some(status) = outcome.status() {
+                    self.show_status(status);
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// Keep the single metadata request/chooser flow and report every file not admitted.
@@ -940,20 +1181,16 @@ impl Flick {
                     let (torrents, videos): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
                         path.extension().is_some_and(|v| v.eq_ignore_ascii_case("torrent"))
                     });
-                    let _ = this.update_in(cx, |this, _, cx| {
-                        this.importing = true;
-                        cx.notify();
-                    });
+                    let _ = this.update_in(cx, |this, _, cx| this.begin_import(None, cx));
                     let (videos, errors) = cx.background_executor()
                         .spawn(async move { validate_library_files(videos) }).await;
                     let _ = this.update_in(cx, |this, _, cx| {
-                        this.importing = false;
-                        this.library_files_restored(videos.iter());
-                        this.store.data.restore_videos(videos);
-                        this.library_changed(cx);
+                        let counts = (videos.len(), errors.len(), torrents.len());
+                        let added = this.add_imported(videos, cx);
                         this.resolve_imported_torrents(torrents, errors, cx);
                         this.persist();
-                        cx.notify();
+                        let (found, errors, torrents) = counts;
+                        this.finish_import(ImportOutcome::of(found, added, None, errors, torrents), cx);
                     });
                 }
                 result => {
@@ -973,27 +1210,27 @@ impl Flick {
     }
 
     pub(super) fn import_folder(&mut self, path: PathBuf, window: &Window, cx: &mut Context<Self>) {
-        self.importing = true;
-        cx.notify();
+        let folder = folder_label(&path);
+        self.begin_import(Some(folder.clone()), cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { flick::library::scan_folder(&path) })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
-                this.importing = false;
-                match result {
+                let outcome = match result {
                     Ok(paths) => {
-                        this.library_files_restored(paths.iter());
-                        this.store.data.restore_videos(paths);
-                        this.library_changed(cx);
+                        let found = paths.len();
+                        let added = this.add_imported(paths, cx);
                         this.persist();
+                        ImportOutcome::of(found, added, Some(folder), 0, 0)
                     }
                     Err(error) => {
-                        this.error = Some(format!("Could not add this folder: {error:#}"))
+                        this.error = Some(format!("Could not add {folder}: {error:#}"));
+                        ImportOutcome::Quiet
                     }
-                }
-                cx.notify();
+                };
+                this.finish_import(outcome, cx);
             });
         })
         .detach();
@@ -1913,11 +2150,11 @@ impl Flick {
     }
 
     /// Search results live in the search menu, so typing never replaces
-    /// the welcome screen.
+    /// the welcome screen. An import into the empty library keeps it up and
+    /// reports in its drop area until videos arrive.
     fn first_run(&self) -> bool {
         self.store.data.library.is_empty()
             && self.store.data.recent.is_empty()
-            && !self.importing
             && !self.resolving
             && self.pending_torrent.is_none()
             && self.pending_open.is_none()
@@ -2044,18 +2281,35 @@ impl Flick {
         if t.spec.page_title > 0. {
             body = body.child(self.page_header(cx));
         }
-        let has_notices = self.error.is_some()
-            || self.announced_update().is_some()
-            || self.importing
-            || self.resolving
-            || self.pending_open.is_some()
-            || matches!(
+        // An empty library shows its import on the page itself.
+        let import_notice = {
+            let running = match &self.import {
+                Import::Running { folder, .. } if !self.store.data.library.is_empty() => {
+                    Some(adding_label(folder.as_deref()))
+                }
+                _ => None,
+            };
+            let mut notice = self.library_ui_state.import_notice.borrow_mut();
+            let (delay, text) = &mut *notice;
+            if let Some(running) = &running {
+                text.clone_from(running);
+            }
+            delay.update(running.is_some()).then(|| text.clone())
+        };
+        let downloads_retry = self.page != Page::Downloads
+            && matches!(
                 self.transfer_availability,
                 crate::services::TransferAvailability::Unavailable { .. }
             );
+        let has_notices = self.error.is_some()
+            || self.announced_update().is_some()
+            || import_notice.is_some()
+            || self.resolving
+            || self.pending_open.is_some()
+            || downloads_retry;
         let mut notices = v_flex().w_full().children(error);
-        if self.importing {
-            notices = notices.child(notice(&t, false, "Adding videos from your folder…").mb_4());
+        if let Some(text) = import_notice {
+            notices = notices.child(notice(&t, false, text).mb_4());
         }
         if self.resolving {
             notices = notices.child(
@@ -2074,10 +2328,8 @@ impl Flick {
                 notices = notices.child(group(&t, vec![picker]).mb_4());
             }
         }
-        if matches!(
-            self.transfer_availability,
-            crate::services::TransferAvailability::Unavailable { .. }
-        ) {
+        // Downloads shows its own Retry where the transfers would be.
+        if downloads_retry {
             notices = notices.child(
                 self.button(
                     "retry-downloads",
@@ -2085,17 +2337,7 @@ impl Flick {
                     "Retry downloads",
                     false,
                     cx,
-                    |this, _, cx| {
-                        this.error = None;
-                        match this.services.send(ServiceCommand::RetryTransfers) {
-                            Ok(()) => {
-                                this.transfer_availability =
-                                    crate::services::TransferAvailability::Checking
-                            }
-                            Err(error) => this.error = Some(error),
-                        }
-                        cx.notify();
-                    },
+                    |this, _, cx| this.retry_transfers(cx),
                 )
                 .mb_4(),
             );
@@ -2269,6 +2511,47 @@ impl Flick {
         };
         let pill = t.style == Style::Gnome;
         let round = |b: Stateful<Div>| if pill { b.rounded_full().px_5() } else { b };
+        // The drop area doubles as the import's one status area. It keeps
+        // its height through every state, so a long folder name stays on
+        // one line.
+        let line = |text: String| div().w_full().text_center().truncate().child(text);
+        let drop_area = v_flex()
+            .my_3()
+            .w(px(440.))
+            .max_w_full()
+            .min_h(px(108.))
+            .px_4()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .rounded(px(t.card_radius))
+            .border_2()
+            .border_dashed()
+            .border_color(t.control_hover)
+            .text_color(t.muted);
+        let drop_area = match &self.import {
+            Import::Running { folder, .. } => drop_area
+                .child(if self.import.spinning(Instant::now()) {
+                    spinner(t, "welcome-import", 24., t.muted)
+                } else {
+                    icon("upload", 24., t.muted).into_any_element()
+                })
+                .child(line(adding_label(folder.as_deref()))),
+            Import::NothingFound { folder } => drop_area
+                .child(icon("circle-alert", 24., t.muted))
+                .child(line(nothing_found(folder.as_deref())).text_color(t.text))
+                .child(round(self.button(
+                    "welcome-choose-folder",
+                    Some("folder-open"),
+                    "Choose Another Folder…",
+                    false,
+                    cx,
+                    |this, w, cx| this.handle(Control::AddFolder, w, cx),
+                ))),
+            Import::Idle => drop_area
+                .child(icon("upload", 24., t.muted))
+                .child("Drop videos, folders, or .torrent files here"),
+        };
         v_flex()
             .items_center()
             .gap_3()
@@ -2287,22 +2570,7 @@ impl Flick {
                     .text_color(t.muted)
                     .child("Play your videos, pick up where you left off, and download or share over BitTorrent."),
             )
-            .child(
-                v_flex()
-                    .my_3()
-                    .w(px(440.))
-                    .h(px(108.))
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .rounded(px(t.card_radius))
-                    .border_2()
-                    .border_dashed()
-                    .border_color(t.control_hover)
-                    .text_color(t.muted)
-                    .child(icon("upload", 24., t.muted))
-                    .child("Drop videos, folders, or .torrent files here"),
-            )
+            .child(drop_area)
             .child(
                 h_flex()
                     .gap_2()
@@ -3596,38 +3864,35 @@ impl Flick {
             .filter(|v| self.store.data.normalized_title(&v.path).is_some())
             .take(cols * 2)
             .collect::<Vec<_>>();
+        // "See All" over nothing leads nowhere.
+        let see_all = (!added.is_empty()).then(|| {
+            self.focusable(
+                div()
+                    .id("see-all")
+                    .relative()
+                    .mb_2()
+                    .text_size(t.font(12.))
+                    .text_color(t.accent_text)
+                    .cursor_pointer()
+                    .child(t.case("See All"))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.show_page(Page::Videos, window, cx)),
+                    ),
+                &"see-all".into(),
+                None,
+                t.radius,
+                (2., 0.),
+                cx,
+            )
+        });
         page = page.child(
             h_flex()
                 .justify_between()
                 .child(section_title(&t, "Recently Added"))
-                .child(
-                    self.focusable(
-                        div()
-                            .id("see-all")
-                            .relative()
-                            .mb_2()
-                            .text_size(t.font(12.))
-                            .text_color(t.accent_text)
-                            .cursor_pointer()
-                            .child(t.case("See All"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_page(Page::Videos, window, cx)
-                            })),
-                        &"see-all".into(),
-                        None,
-                        t.radius,
-                        (2., 0.),
-                        cx,
-                    ),
-                ),
+                .children(see_all),
         );
         if added.is_empty() {
-            page = page.child(empty_state(
-                &t,
-                "library",
-                "No videos in your library yet",
-                "Add videos or a folder, or drop them here.",
-            ));
+            page = page.child(self.library_empty(cx));
         } else {
             let shown = added.len();
             self.register_video_section(
@@ -3718,19 +3983,9 @@ impl Flick {
             );
         if paths.is_empty() {
             return page.child(if self.store.data.library.is_empty() {
-                empty_state(
-                    &t,
-                    "library",
-                    "Add your first videos",
-                    "Add videos or a folder, or drop them here.",
-                )
+                self.library_empty(cx)
             } else {
-                empty_state(
-                    &t,
-                    "library",
-                    "No matching videos",
-                    "Try another filter, or see online results under the search field.",
-                )
+                self.no_matching_videos(cx)
             });
         }
         if view.list {
@@ -3849,12 +4104,7 @@ impl Flick {
             return page;
         }
         if shows.is_empty() {
-            return v_flex().child(empty_state(
-                &t,
-                "library",
-                "No shows yet",
-                "Episodes named like Show S01E02, Show 1x02, or Show/Season 1/02 appear here.",
-            ));
+            return v_flex().child(self.no_shows(cx));
         }
         let gap = 16.;
         let (cols, card) = columns(width - RING_INSET * 2., 180., gap);
@@ -3991,12 +4241,34 @@ impl Flick {
         let t = cx.theme().clone();
         let count = self.store.data.recent.len();
         if count == 0 {
-            return v_flex().child(empty_state(
-                &t,
-                "history",
-                "Nothing watched yet",
-                "Videos you play appear here so you can pick up where you left off.",
-            ));
+            let browse = if self.store.data.library.is_empty() {
+                self.button(
+                    "empty-history-open",
+                    Some("play"),
+                    "Open Video…",
+                    true,
+                    cx,
+                    |this, w, cx| this.handle(Control::Open, w, cx),
+                )
+            } else {
+                self.button(
+                    "empty-history-browse",
+                    Some("library"),
+                    "Browse All Videos",
+                    true,
+                    cx,
+                    |this, w, cx| this.show_page(Page::Videos, w, cx),
+                )
+            };
+            return v_flex().child(
+                empty_state(
+                    &t,
+                    "history",
+                    "Nothing watched yet",
+                    "Videos you play appear here so you can pick up where you left off.",
+                )
+                .child(empty_actions([browse])),
+            );
         }
         let paths = {
             let revision = self.store.data.revision();
@@ -4054,6 +4326,212 @@ impl Flick {
         )
     }
 
+    /// The library's own empty state: an import running into it, an import
+    /// that found nothing, or nothing added yet.
+    fn library_empty(&self, cx: &Context<Self>) -> Div {
+        let t = cx.theme();
+        let add_folder = |id: &'static str, label: &'static str, primary: bool| {
+            self.button(
+                id,
+                Some("folder-plus"),
+                label,
+                primary,
+                cx,
+                |this, w, cx| this.handle(Control::AddFolder, w, cx),
+            )
+        };
+        let add_videos = |primary: bool| {
+            self.button(
+                "empty-add-videos",
+                Some("plus"),
+                "Add Videos…",
+                primary,
+                cx,
+                |this, w, cx| this.handle(Control::AddVideos, w, cx),
+            )
+        };
+        match &self.import {
+            Import::Running { folder, .. } => {
+                let glyph = if self.import.spinning(Instant::now()) {
+                    spinner(t, "import-spinner", 28., t.muted)
+                } else {
+                    icon("library", 40., t.muted).into_any_element()
+                };
+                empty_state_with(
+                    t,
+                    glyph,
+                    adding_label(folder.as_deref()),
+                    "Large folders can take a moment.",
+                )
+            }
+            Import::NothingFound { folder } => empty_state(
+                t,
+                "circle-alert",
+                nothing_found(folder.as_deref()),
+                SUPPORTED_VIDEOS,
+            )
+            .child(empty_actions([
+                add_folder("empty-choose-folder", "Choose Another Folder…", true),
+                add_videos(false),
+            ])),
+            Import::Idle => empty_state(
+                t,
+                "library",
+                "No videos in your library yet",
+                "Add videos or a folder, or drop them here.",
+            )
+            .child(empty_actions([
+                add_folder("empty-add-folder", "Add Folder…", true),
+                add_videos(false),
+            ])),
+        }
+    }
+
+    /// All Videos when the filter or the search words leave nothing.
+    fn no_matching_videos(&self, cx: &Context<Self>) -> Div {
+        let t = cx.theme();
+        let query = if self.query_is_link() {
+            ""
+        } else {
+            self.query.trim()
+        };
+        let (title, detail) = match (query.is_empty(), self.video_filter) {
+            (false, _) => (
+                format!("No videos match \u{201c}{query}\u{201d}"),
+                "Check the spelling, or find it online from the search field.",
+            ),
+            (true, VideoFilter::Unwatched) => (
+                "Everything here has been watched".into(),
+                "Videos you haven't played to the end show under Unwatched.",
+            ),
+            (true, VideoFilter::InProgress) => (
+                "Nothing in progress".into(),
+                "Videos you've started and not finished show under In Progress.",
+            ),
+            (true, VideoFilter::All) => ("No matching videos".into(), ""),
+        };
+        empty_state(t, "library", title, detail).child(empty_actions([self.button(
+            "empty-show-all",
+            None,
+            "Show All Videos",
+            false,
+            cx,
+            |this, _, cx| {
+                this.video_filter = VideoFilter::All;
+                this.search_input
+                    .update(cx, |input, cx| input.set_value("", cx));
+                this.query.clear();
+                cx.notify();
+            },
+        )]))
+    }
+
+    /// Shows with no episodes found, or none matching the search words.
+    fn no_shows(&self, cx: &Context<Self>) -> Div {
+        let t = cx.theme();
+        let query = if self.query_is_link() {
+            ""
+        } else {
+            self.query.trim()
+        };
+        if !query.is_empty() {
+            return empty_state(
+                t,
+                "library",
+                format!("No shows match \u{201c}{query}\u{201d}"),
+                "Check the spelling, or clear the search to see every show.",
+            )
+            .child(empty_actions([self.button(
+                "empty-clear-search",
+                None,
+                "Clear Search",
+                false,
+                cx,
+                |this, _, cx| {
+                    this.search_input
+                        .update(cx, |input, cx| input.set_value("", cx));
+                    this.query.clear();
+                    cx.notify();
+                },
+            )]));
+        }
+        empty_state(
+            t,
+            "library",
+            "No shows yet",
+            "Episodes named like Show S01E02, Show 1x02, or Show/Season 1/02 appear here.",
+        )
+        .child(empty_actions([self.button(
+            "empty-shows-folder",
+            Some("folder-plus"),
+            "Add Folder…",
+            false,
+            cx,
+            |this, w, cx| this.handle(Control::AddFolder, w, cx),
+        )]))
+    }
+
+    /// Downloads with no rows: saved transfers still being restored, the
+    /// transfer service unavailable, or nothing yet.
+    fn downloads_empty(&self, local: &DownloadsEmpty, cx: &Context<Self>) -> Div {
+        let t = cx.theme();
+        match local {
+            DownloadsEmpty::Restoring => empty_state_with(
+                t,
+                spinner(t, "downloads-restoring", 28., t.muted),
+                "Checking saved downloads…",
+                "Transfers from last time appear here once their files are checked.",
+            ),
+            DownloadsEmpty::Unavailable(message) => empty_state(
+                t,
+                "circle-alert",
+                "Downloads are unavailable",
+                unavailable_text(message),
+            )
+            .child(empty_actions([self.retry_transfers_button(cx)])),
+            DownloadsEmpty::Empty => empty_state(
+                t,
+                "download",
+                "No transfers yet",
+                "Search for a video, paste a link, or share your own files.",
+            )
+            .child(empty_actions([
+                self.button(
+                    "empty-paste-link",
+                    Some("magnet"),
+                    "Paste Link",
+                    true,
+                    cx,
+                    |this, w, cx| this.handle(Control::PasteMagnet, w, cx),
+                ),
+                self.button(
+                    "empty-share",
+                    Some("share-2"),
+                    "Share Files…",
+                    false,
+                    cx,
+                    |this, w, cx| this.handle(Control::Share, w, cx),
+                ),
+            ])),
+        }
+    }
+
+    fn retry_transfers_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+        self.button("retry-transfers", None, "Retry", true, cx, |this, _, cx| {
+            this.retry_transfers(cx)
+        })
+    }
+
+    /// Retry downloads after the transfer service failed to start.
+    fn retry_transfers(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        match self.services.send(ServiceCommand::RetryTransfers) {
+            Ok(()) => self.transfer_availability = crate::services::TransferAvailability::Checking,
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
     fn downloads_page(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme().clone();
         let mut page = v_flex().w_full().child(self.seeding_choice(cx));
@@ -4106,19 +4584,25 @@ impl Flick {
         let remote_transfers = machines.iter().any(|m| !m.transfers.is_empty());
         let kept = self.kept_rows(cx);
         let queued = !self.store.data.remote.queued.is_empty();
+        let local = DownloadsEmpty::of(&self.transfer_availability, self.transfers_known);
         if self.downloads.is_empty()
             && self.fetches.is_empty()
             && machines.is_empty()
             && kept.is_none()
             && !queued
         {
-            page = page.child(empty_state(
-                &t,
-                "download",
-                "No transfers yet",
-                "Search for a video, paste a link, or share your own files.",
-            ));
+            page = page.child(self.downloads_empty(&local, cx));
         } else {
+            // Rows from links or other machines show, but this computer's
+            // transfers still say why they're missing, with the Retry the
+            // notices leave to this page.
+            if let DownloadsEmpty::Unavailable(message) = &local {
+                page = page.child(
+                    notice(&t, true, unavailable_text(message))
+                        .mb_4()
+                        .child(self.retry_transfers_button(cx)),
+                );
+            }
             if !self.downloads.is_empty() || remote_transfers {
                 // Pause All and Resume All cover every machine.
                 let all_paused = self
@@ -4389,7 +4873,11 @@ impl Flick {
                 h_flex()
                     .gap_2()
                     .child(icon(
-                        if complete { "share-2" } else { "download" },
+                        match figures.state {
+                            RowState::Error => "circle-alert",
+                            _ if complete => "share-2",
+                            _ => "download",
+                        },
                         18.,
                         color,
                     ))
@@ -4990,21 +5478,86 @@ pub(super) fn is_torrent_link(text: &str) -> bool {
     text.starts_with("magnet:") || (text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn empty_state(t: &Theme, name: &'static str, title: &'static str, detail: &'static str) -> Div {
+/// A full-page empty, waiting, or unavailable state: an icon, what's going
+/// on, and what to do about it. Add its ways out with [`empty_actions`].
+fn empty_state(
+    t: &Theme,
+    name: &'static str,
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+) -> Div {
+    empty_state_with(
+        t,
+        icon(name, 40., t.muted).into_any_element(),
+        title,
+        detail,
+    )
+}
+
+/// An empty state whose icon slot holds `glyph`, such as a spinner. The
+/// slot keeps its 40 pt size, so nothing moves when the glyph changes.
+fn empty_state_with(
+    t: &Theme,
+    glyph: AnyElement,
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+) -> Div {
     v_flex()
         .items_center()
         .gap_2()
         .py_12()
         .text_center()
-        .child(icon(name, 40., t.muted))
+        .child(
+            div()
+                .flex_none()
+                .size(px(40.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph),
+        )
         .child(
             div()
                 .mt_1()
+                .max_w(px(420.))
                 .text_size(t.font(16.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
+                .child(title.into()),
         )
-        .child(div().max_w(px(380.)).text_color(t.muted).child(detail))
+        .child(
+            div()
+                .max_w(px(380.))
+                .text_color(t.muted)
+                .child(detail.into()),
+        )
+}
+
+/// The ways out of an empty state, centered under its text.
+fn empty_actions(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
+    h_flex()
+        .mt_3()
+        .gap_2()
+        .flex_wrap()
+        .justify_center()
+        .children(buttons)
+}
+
+/// Where Flick looks for videos, for "nothing found" messages.
+const SUPPORTED_VIDEOS: &str =
+    "Flick looks for video files such as MP4, MKV, MOV, and WebM, including in subfolders.";
+
+/// Why this computer's downloads are unavailable, and what to do.
+fn unavailable_text(message: &str) -> String {
+    let message = message.trim().trim_end_matches('.');
+    format!("{message}. Restore access to the download folder, then choose Retry.")
+}
+
+/// "Adding videos from Holiday 2024…".
+fn adding_label(folder: Option<&str>) -> String {
+    match folder {
+        Some(folder) => format!("Adding videos from {folder}…"),
+        None => "Adding videos…".into(),
+    }
 }
 
 pub(super) fn checkbox(t: &Theme, checked: bool) -> Div {
@@ -5112,6 +5665,112 @@ impl RowFigures {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn imports_report_what_they_added_or_that_nothing_was_found() {
+        use super::ImportOutcome;
+        let folder = || Some("Holiday 2024".to_owned());
+        assert_eq!(
+            ImportOutcome::of(12, 12, folder(), 0, 0),
+            ImportOutcome::Added(12)
+        );
+        assert_eq!(
+            ImportOutcome::of(12, 12, folder(), 0, 0)
+                .status()
+                .as_deref(),
+            Some("Added 12 videos")
+        );
+        assert_eq!(
+            ImportOutcome::Added(1).status().as_deref(),
+            Some("Added 1 video")
+        );
+        // Found, but every one was already there.
+        assert_eq!(
+            ImportOutcome::of(3, 0, folder(), 0, 0),
+            ImportOutcome::AlreadyAdded
+        );
+        // A folder with no videos says so, by name.
+        let empty = ImportOutcome::of(0, 0, folder(), 0, 0);
+        assert_eq!(
+            empty.status().as_deref(),
+            Some("No supported videos in Holiday 2024")
+        );
+        assert_eq!(
+            ImportOutcome::of(0, 0, None, 0, 0).status().as_deref(),
+            Some("No supported videos found")
+        );
+        // Errors and torrents speak for themselves.
+        assert_eq!(
+            ImportOutcome::of(0, 0, folder(), 1, 0),
+            ImportOutcome::Quiet
+        );
+        assert_eq!(ImportOutcome::of(0, 0, None, 0, 2), ImportOutcome::Quiet);
+        assert_eq!(ImportOutcome::Quiet.status(), None);
+    }
+
+    #[test]
+    fn overlapping_imports_stay_running_until_the_last_one_finishes() {
+        use super::Import;
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut import = Import::default();
+        assert!(import.start(Some("Movies".into()), t0));
+        assert!(import.running());
+        // The spinner waits for the loading delay.
+        assert!(!import.spinning(t0 + Duration::from_millis(100)));
+        assert!(import.spinning(t0 + crate::motion::LOADING_DELAY));
+        // A second import joins; neither folder is named any more.
+        assert!(!import.start(Some("Shows".into()), t0 + Duration::from_millis(50)));
+        assert_eq!(
+            import,
+            Import::Running {
+                since: t0,
+                jobs: 2,
+                folder: None
+            }
+        );
+        assert!(!import.finish());
+        assert!(import.running());
+        assert!(import.finish());
+        assert_eq!(import, Import::Idle);
+        // Starting again after "nothing found" replaces it.
+        import = Import::NothingFound { folder: None };
+        assert!(import.start(None, t0));
+        assert!(import.running());
+    }
+
+    #[test]
+    fn downloads_never_look_empty_while_restoring_or_unavailable() {
+        use super::DownloadsEmpty;
+        use crate::services::TransferAvailability;
+        assert_eq!(
+            DownloadsEmpty::of(&TransferAvailability::Checking, false),
+            DownloadsEmpty::Restoring
+        );
+        // A retry goes back to checking even after transfers were known.
+        assert_eq!(
+            DownloadsEmpty::of(&TransferAvailability::Checking, true),
+            DownloadsEmpty::Restoring
+        );
+        // Started, but the saved list hasn't arrived.
+        assert_eq!(
+            DownloadsEmpty::of(&TransferAvailability::Ready, false),
+            DownloadsEmpty::Restoring
+        );
+        assert_eq!(
+            DownloadsEmpty::of(&TransferAvailability::Ready, true),
+            DownloadsEmpty::Empty
+        );
+        let unavailable = TransferAvailability::Unavailable {
+            message: "The download folder is not readable".into(),
+            roots: Vec::new(),
+            roots_complete: false,
+        };
+        assert_eq!(
+            DownloadsEmpty::of(&unavailable, false),
+            DownloadsEmpty::Unavailable("The download folder is not readable".into())
+        );
+    }
+
     #[test]
     fn app_icon_colors_are_swapped_for_gpui() {
         assert_eq!(

@@ -6,6 +6,104 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Library, import, and Downloads states on 2026-11-29
+
+Batch 3 of the motion and state work, stacked on the workspace layout (#29) and the motion foundation (#30). It fixes the council's library findings.
+- **Posters:** a poster still loading shows its placeholder instead of black. GPUI's `img()` draws nothing for its first 200 ms. The frame now carries the placeholder's own fill, set one pixel in so it can't ring a loaded poster's anti-aliased edge. The image has an ID so `with_loading` works, and gets the placeholder for both `with_loading` and `with_fallback`. The remote card does the same. Its image is already decoded, so it needs only the fallback. Posters don't fade in on arrival. While posters are being extracted, every arrival would keep the root library view drawing at display rate.
+- **Empty states:** `empty_state` takes dynamic text, an icon slot that can hold a spinner without changing size, and a row of actions:
+  - an empty library: Add Folder… and Add Videos…
+  - a filter or search that matches nothing: Show All Videos, or Clear Search on Shows
+  - empty History: Browse All Videos, or Open Video… when the library is empty
+  - empty Downloads: Paste Link and Share Files…
+
+  Home hides "See All" when Recently Added is empty.
+- **Imports:** one `Import` state, idle, running, or nothing found, replaces the `importing` flag in `ui.rs`. It counts overlapping imports.
+  - The welcome screen stays up during an import into an empty library, and its drop area is the only status area. The spinner joins after `LOADING_DELAY`.
+  - An import that found nothing says "No supported videos in *folder*" there, or on the empty library page, with Choose Another Folder.
+  - A finished import calls `show_status("Added N videos")`, or "Already in your library". Batch 2 draws the status in the library.
+  - The notice for an import into a library that has videos waits for `LOADING_DELAY` and stays for `LOADING_MIN`, through `motion::Delayed`.
+  - Dropping only torrent files doesn't touch the import state.
+- **Downloads:** `DownloadsEmpty` picks the page's empty state:
+  - "Checking saved downloads…" with the spinner while transfers are checking, or ready with no list yet
+  - the reason with **Retry** when they're unavailable. The notices area's own "Retry downloads" button is hidden on this page.
+  - "No transfers yet" only once the list has arrived empty
+- **Link download rows:**
+  - Try Again keeps the row's place and its element key, and shows "Retrying…" until the new attempt passes its start. The attempt gets a new service ID, so a late event from the failed attempt can't touch it.
+  - Waits with no percentage show a static dashed track instead of an empty bar, through `motion::Delayed`: starting, processing, verifying, downloading with no known size, and a remote "Starting…" or "Processing…".
+  - Failed local, remote, and torrent rows show `circle-alert`.
+- **Switch:** a click slides the knob over 120 ms with `ease_out`, using a paint-only `motion::Shift` and a `motion::Fade`, so a second click mid-slide turns back from where the knob is. The old track color fades out under it. It never animates when Settings opens, when toggled from the keyboard, or under reduce motion.
+- **Buttons:** `button_frame` has an instant `.active()` style for each of the seven styles:
+  - a step darker than hover on macOS, GNOME, and the company styles
+  - Fluent's lighter tertiary fill with secondary text on Windows
+  - Lemon UI's face pressed onto its frame on PostHog
+
+Outside this batch's files, in `ui.rs` only: the `Flick` struct's `importing` field became `import`, and a `switch_slide` field was added. In `page_body`'s notices: the import notice reads the new state, and the Downloads Retry moved onto the Downloads page.
+
+Tested on branch `t3/polish-library-states` from `d36c8dc`, on the Mac mini:
+
+- **Checks**
+  - `cargo fmt --all -- --check` passed.
+  - `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+  - `cargo test --locked --features runtime-shaders --all-targets` passed: 141 library unit tests and 350 desktop unit tests (17 ignored), plus 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests.
+- **Five new unit tests:**
+  - an import's outcome: added, already there, nothing found by folder name, or quiet for errors and torrents
+  - overlapping imports
+  - Downloads' empty state for checking, ready without a list, ready, and unavailable
+  - link-download fractions for each stage
+  - a clicked switch's slide reversing and starting per switch
+
+  The remote fetch test now also covers the waits with no percentage.
+- **Captures:** a `runtime-shaders` debug build, using IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, a throwaway profile, and the temporary screenshot driver, which was removed before committing. Media were APFS clones of `~/Movies/flick-test/Flick Test 1080p.mp4` under worst-case names. Posters were a real frame, a corrupt file, and a 12000×6750 PNG that decodes slowly. Link downloads used a generated yt-dlp stand-in (`FLICK_YTDLP`) that only contacted a Ruby loopback server answering HTTP 500 on `127.0.0.1`; nothing reached the Internet. Seen in captures:
+  - **The welcome screen:**
+    - idle
+    - importing before the delay: the label with no spinner
+    - importing after the delay, with the spinner
+    - nothing found after a real `import_folder` of a folder with only a text file and a JPEG
+    - a real import of a two-clip folder, landing on Home with posters
+    - a 75-character folder name at 760×500, kept to one truncated line so the drop area keeps its height
+  - **Library pages:**
+    - All Videos with an empty library and with nothing found, at 760×500
+    - Shows empty, with Add Folder…
+    - History empty, with Browse All Videos
+    - "No videos match "zzz budapest"" with Show All Videos
+    - "Nothing in progress"
+  - **Posters:** loading showed the placeholder, never black. The corrupt file showed the placeholder. The huge PNG showed the placeholder, then the image with no colored ring at its edge after the inset fix.
+  - **Downloads:**
+    - checking, with the spinner
+    - unavailable, with the reason and Retry
+    - empty, with Paste Link and Share Files…, reached through a real ready list at startup
+  - **Link rows:**
+    - failed, with `circle-alert`, the reason, and Try Again
+    - waiting before the delay (plain track) and after it (dashed), for starting yt-dlp and for processing
+    - Try Again: the row stayed third with "Retrying…", first with the plain track, then dashed. Seen at 1100×740 in Mac dark and at 760×500 in Mac light.
+  - **The switch:**
+    - slowed 25× temporarily: the knob mid-slide over a fading track, at rest after
+    - a second toggle mid-slide turned back from where the knob was, with no jump
+    - under reduce motion, the knob was at its new place on the first frame
+  - **The import notice** in a library with videos: hidden before the delay, then shown.
+- **Styles and sizes captured:** Mac dark and light, Windows light, and Cloudflare dark; 1100×740 and 760×500; reduce motion on and off.
+- **Driver stand-ins** for clicks:
+  - `import_folder` for Add Folder…'s result
+  - `download_link_here` for a pasted link
+  - the same `retry_fetch` Try Again calls
+  - `set_appearance` for the style, reduce motion, and the autoplay switch, plus the click's `SwitchSlide::toggled`
+  - `show_page` for navigation
+
+  The driver also forced some states directly:
+  - `Import::Running` with a past start time
+  - `Import::NothingFound`
+  - `TransferAvailability::Checking` and `Unavailable`
+
+  A download folder with no permissions didn't make transfers unavailable, so the unavailable state was forced.
+- **Not done:**
+  - No real clicks reached the window, because the screen was locked. The `.active()` press styles weren't seen; they come from code only.
+  - Motion was seen only in still captures, not felt.
+  - The "Added N videos" status can't be seen in the library until batch 2 draws it there.
+  - The notice staying up for `LOADING_MIN` after the import ends wasn't seen conclusively: driver timing is ±150 ms. `motion::Delayed`'s own test covers it.
+  - The remote card poster wasn't captured; it would need a paired loopback server.
+  - No shipping build (full Xcode) and no interactive playback.
+  - In these captures, the shared spinner still draws the default icon set's "skip 10 s" glyph; batch 1 (#33) replaces it.
+
 ### Shared motion foundation on 2026-11-29
 
 `apps/desktop/src/motion.rs` adds what the three motion batches (player, overlays, library states) build on, so they don't each make their own:

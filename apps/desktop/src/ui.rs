@@ -442,7 +442,10 @@ pub struct Flick {
     shared_magnet: Option<String>,
     /// Downloads from pasted web links.
     fetches: fetch_ui::Fetches,
-    importing: bool,
+    /// Adding videos to the library, and what the last import found.
+    import: library_ui::Import,
+    /// The switch the pointer last toggled, which slides its knob.
+    switch_slide: Option<chrome_ui::SwitchSlide>,
     /// Set when a control inside a title bar is pressed, so the title bar
     /// does not start a window move.
     control_pressed: bool,
@@ -778,7 +781,8 @@ impl Flick {
             download_folder,
             shared_magnet: None,
             fetches: Default::default(),
-            importing: false,
+            import: Default::default(),
+            switch_slide: None,
             control_pressed: false,
             titlebar_pressed: false,
             should_move: false,
