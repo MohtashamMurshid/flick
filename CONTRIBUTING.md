@@ -15,6 +15,14 @@ Follow [Getting started](README.md#getting-started) to install Rust, the platfor
 - **Link-download tests use a generated stand-in for yt-dlp and loopback servers**, never the Internet.
 - **Remote-library server tests bind loopback and use generated fixtures** (`tests/remote_server.rs`, `tests/remote_hls.rs`, `tests/remote_pairing.rs`, `tests/remote_transfers.rs`), never Tailscale. Discovery tests parse a generated `tailscale status --json` and pair against a loopback server, and the Wake-on-LAN test sends its packet to a loopback listener, never the LAN. Downloads started through the server use a loopback seed as an explicit peer, with `--local-transfers` for `flick-serve`. Check the real Tailscale address by hand and record it, as described in [Serving a Flick library](docs/REMOTE.md).
 - **Add a changeset** for any change a user would notice: run `knope document-change`, or write `.changeset/<name>.md` by hand. It sets the next version and becomes the changelog entry. Don't edit the version in `Cargo.toml` or `CHANGELOG.md` yourself. [Releasing](docs/RELEASING.md) explains the format.
+- **UI motion and states follow the project skills** in `.claude/skills/`:
+  - `gpui-motion`: when and how to animate in GPUI
+  - `gpui-states`: loading, empty, error, opening, and closing states
+  - `flick-break-ui`: worst-case data
+  - `flick-ui-check`: running the app and capturing it
+  - `gpui-review-motion`: the review bar
+
+  Agents other than Claude Code can read them as plain Markdown.
 - **Record what you actually ran** in [docs/VALIDATION.md](docs/VALIDATION.md). Keep three things distinct: a passing backend test, a desktop build, and actual interactive playback. CI configuration on its own is not evidence that something works.
 
 ## Checks
