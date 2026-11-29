@@ -48,6 +48,7 @@ chrono.workspace = true
 directories.workspace = true
 fs2.workspace = true
 getrandom.workspace = true
+if-addrs.workspace = true
 libc.workspace = true
 libloading.workspace = true
 librqbit.workspace = true

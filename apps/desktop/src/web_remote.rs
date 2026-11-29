@@ -151,25 +151,13 @@ pub fn new_password() -> String {
 /// network reach it: Wi-Fi, Ethernet, and Tailscale among them.
 pub fn addresses() -> Vec<Ipv4Addr> {
     let mut found = Vec::new();
-    #[cfg(unix)]
-    // SAFETY: getifaddrs returns a list freed with freeifaddrs; each entry's
-    // address is read only when it is an AF_INET sockaddr_in.
-    unsafe {
-        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-        if libc::getifaddrs(&mut list) == 0 {
-            let mut entry = list;
-            while !entry.is_null() {
-                let address = (*entry).ifa_addr;
-                if !address.is_null() && i32::from((*address).sa_family) == libc::AF_INET {
-                    let ipv4 = &*(address.cast::<libc::sockaddr_in>());
-                    let ip = Ipv4Addr::from(u32::from_be(ipv4.sin_addr.s_addr));
-                    if !ip.is_loopback() && !ip.is_link_local() && !found.contains(&ip) {
-                        found.push(ip);
-                    }
-                }
-                entry = (*entry).ifa_next;
-            }
-            libc::freeifaddrs(list);
+    for interface in if_addrs::get_if_addrs().unwrap_or_default() {
+        if let std::net::IpAddr::V4(ip) = interface.ip()
+            && !ip.is_loopback()
+            && !ip.is_link_local()
+            && !found.contains(&ip)
+        {
+            found.push(ip);
         }
     }
     found

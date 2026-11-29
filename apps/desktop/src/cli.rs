@@ -168,26 +168,74 @@ fn socket_path() -> PathBuf {
     crate::remote_client::default_data_dir().join("instance.sock")
 }
 
+/// Windows has no Unix sockets in std: the running Flick listens on a
+/// loopback port, written here with a secret that later launches send
+/// first, so other programs can't make it open things.
+#[cfg(not(unix))]
+fn port_path() -> PathBuf {
+    crate::remote_client::default_data_dir().join("instance.port")
+}
+
 /// Sends `media` to a Flick that is already running. True when one took
 /// them, so this launch can end.
 pub fn hand_to_running(media: &[PathBuf]) -> bool {
+    use std::io::Write;
+    let lines: String = media
+        .iter()
+        .map(|path| format!("{}\n", path.to_string_lossy()))
+        .collect();
     #[cfg(unix)]
     {
-        use std::io::Write;
         let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path()) else {
             return false;
         };
-        let lines: String = media
-            .iter()
-            .map(|path| format!("{}\n", path.to_string_lossy()))
-            .collect();
         stream.write_all(lines.as_bytes()).is_ok()
     }
     #[cfg(not(unix))]
     {
-        let _ = media;
-        false
+        let Ok(saved) = std::fs::read_to_string(port_path()) else {
+            return false;
+        };
+        let Some((port, secret)) = saved.trim().split_once(' ') else {
+            return false;
+        };
+        let Ok(port) = port.parse::<u16>() else {
+            return false;
+        };
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let Ok(mut stream) =
+            std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_millis(500))
+        else {
+            return false;
+        };
+        stream
+            .write_all(format!("{secret}\n{lines}").as_bytes())
+            .is_ok()
     }
+}
+
+/// The media lines another launch sent, once it has proved itself with
+/// `secret` when one is set.
+fn read_launch(stream: impl std::io::Read, secret: Option<&str>) -> Vec<PathBuf> {
+    use std::io::{BufRead, BufReader};
+    let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
+    if let Some(secret) = secret
+        && lines.next().as_deref() != Some(secret)
+    {
+        return Vec::new();
+    }
+    lines
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+fn open_launch(paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    tracing::info!(count = paths.len(), "Opening media from another launch");
+    crate::ui::queue_open_paths(paths);
 }
 
 /// Listens for later launches' media and opens them here, through the
@@ -195,7 +243,6 @@ pub fn hand_to_running(media: &[PathBuf]) -> bool {
 pub fn listen_for_launches() {
     #[cfg(unix)]
     {
-        use std::io::{BufRead, BufReader};
         let path = socket_path();
         if let Some(folder) = path.parent() {
             let _ = std::fs::create_dir_all(folder);
@@ -210,14 +257,36 @@ pub fn listen_for_launches() {
             .name("flick-instance".into())
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
-                    let paths: Vec<PathBuf> = BufReader::new(stream)
-                        .lines()
-                        .map_while(Result::ok)
-                        .filter(|line| !line.is_empty())
-                        .map(PathBuf::from)
-                        .collect();
-                    tracing::info!(count = paths.len(), "Opening media from another launch");
-                    crate::ui::queue_open_paths(paths);
+                    open_launch(read_launch(stream, None));
+                }
+            });
+    }
+    #[cfg(not(unix))]
+    {
+        let path = port_path();
+        if let Some(folder) = path.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", 0)) else {
+            tracing::warn!("Could not listen for other launches");
+            return;
+        };
+        let secret = crate::web_remote::new_password();
+        let Ok(address) = listener.local_addr() else {
+            return;
+        };
+        if secret.is_empty()
+            || std::fs::write(&path, format!("{} {secret}", address.port())).is_err()
+        {
+            tracing::warn!(path = %path.display(), "Could not listen for other launches");
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("flick-instance".into())
+            .spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    open_launch(read_launch(stream, Some(secret.as_str())));
                 }
             });
     }
@@ -225,6 +294,23 @@ pub fn listen_for_launches() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn launches_must_know_the_secret_when_there_is_one() {
+        let sent = b"s3cret\n/a/one.mkv\n\nhttps://example.com/two\n";
+        assert_eq!(
+            read_launch(&sent[..], Some("s3cret")),
+            [
+                PathBuf::from("/a/one.mkv"),
+                PathBuf::from("https://example.com/two")
+            ]
+        );
+        assert!(read_launch(&sent[..], Some("other")).is_empty());
+        assert_eq!(
+            read_launch(&b"/a/one.mkv\n"[..], None),
+            [PathBuf::from("/a/one.mkv")]
+        );
+    }
+
     use super::*;
 
     fn args(text: &[&str]) -> Vec<OsString> {
