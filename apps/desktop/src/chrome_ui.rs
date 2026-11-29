@@ -109,6 +109,16 @@ pub(super) struct ButtonLook {
     border: Option<(Rgba, Option<Rgba>)>,
     shadows: Vec<BoxShadow>,
     weight: Option<FontWeight>,
+    press: Press,
+}
+
+/// How a text button looks while the pointer holds it down. GPUI applies
+/// `.active()` instantly, which is the feedback a press needs.
+#[derive(Default)]
+struct Press {
+    bg: Option<Rgba>,
+    fg: Option<Rgba>,
+    shadows: Option<Vec<BoxShadow>>,
 }
 
 pub(super) fn shadow(color: Rgba, y: f32, blur: f32, spread: f32) -> BoxShadow {
@@ -121,6 +131,129 @@ pub(super) fn shadow(color: Rgba, y: f32, blur: f32, spread: f32) -> BoxShadow {
 }
 
 pub(super) fn button_look(t: &Theme, primary: bool) -> ButtonLook {
+    ButtonLook {
+        press: press_look(t, primary),
+        ..resting_look(t, primary)
+    }
+}
+
+/// A step past hover for the translucent fills of the platform styles.
+fn deepen(color: Rgba) -> Rgba {
+    Rgba {
+        a: (color.a * 1.8).min(1.),
+        ..color
+    }
+}
+
+/// A pressed primary fill: `fill` moved `amount` toward black or white,
+/// whichever is farther from its `label`, so a press can only raise the
+/// label's contrast above the theme's target, never drop below it.
+fn press_fill(fill: Rgba, label: Rgba, amount: f32) -> Rgba {
+    let (black, white) = (rgb(0x000000), rgb(0xffffff));
+    let away = if crate::theme::contrast_ratio(label, black)
+        > crate::theme::contrast_ratio(label, white)
+    {
+        black
+    } else {
+        white
+    };
+    crate::theme::mix(fill, away, amount)
+}
+
+/// Whether `label` keeps the theme's text contrast on `fill` drawn over
+/// every page background.
+fn legible(t: &Theme, label: Rgba, fill: Rgba) -> bool {
+    let target = if t.high_contrast {
+        crate::theme::HIGH_TEXT_CONTRAST
+    } else {
+        crate::theme::TEXT_CONTRAST
+    };
+    t.backgrounds()
+        .iter()
+        .all(|bg| crate::theme::contrast_ratio(label, crate::theme::composite(fill, *bg)) >= target)
+}
+
+/// Each style's pressed button, kept legible: where a style's pressed fill
+/// would take its label under the theme's text contrast (high contrast's
+/// 7:1 on a deepened translucent fill), it steps back toward the resting
+/// fill only as far as it must.
+fn press_look(t: &Theme, primary: bool) -> Press {
+    let mut press = styled_press(t, primary);
+    let Some(pressed) = press.bg else {
+        return press;
+    };
+    let resting_label = if primary { t.on_accent } else { t.text };
+    let rest = match (primary, t.style) {
+        (true, _) => t.accent,
+        (false, Style::Cloudflare | Style::Vercel) => t.surface,
+        (false, _) => t.control,
+    };
+    let fill_for = |label: Rgba| {
+        (0..=10)
+            .map(|step| crate::theme::mix(pressed, rest, step as f32 / 10.))
+            .find(|fill| legible(t, label, *fill))
+    };
+    // A pressed label that can't stay legible at all (Fluent's secondary
+    // text under high contrast) gives way to the resting label.
+    let label = press.fg.unwrap_or(resting_label);
+    press.bg = Some(match fill_for(label) {
+        Some(fill) => fill,
+        None => {
+            press.fg = None;
+            fill_for(resting_label).unwrap_or(rest)
+        }
+    });
+    press
+}
+
+/// Each style's pressed button: a step darker (or deeper) than hover, as
+/// macOS, GNOME, and the company styles do, and Lemon UI's face pushed onto
+/// its frame. Fluent's own pressed accent button fades its fill and label
+/// to about 2.5:1, so Windows steps the fill away from its label instead
+/// and keeps the label opaque.
+fn styled_press(t: &Theme, primary: bool) -> Press {
+    let fill = |bg: Rgba| Press {
+        bg: Some(bg),
+        ..Press::default()
+    };
+    match (t.style, primary) {
+        (Style::Mac | Style::Gnome, true) => fill(press_fill(t.accent, t.on_accent, 0.18)),
+        (Style::Mac | Style::Gnome, false) => fill(deepen(t.control_hover)),
+        (Style::Windows, true) => fill(press_fill(t.accent, t.on_accent, 0.14)),
+        (Style::Windows, false) => Press {
+            bg: Some(if t.dark {
+                rgba(0xffffff08)
+            } else {
+                rgba(0xf9f9f94d)
+            }),
+            fg: Some(t.muted),
+            shadows: None,
+        },
+        (Style::Cloudflare, true) => fill(press_fill(t.accent, t.on_accent, 0.1)),
+        (Style::Cloudflare, false) => fill(crate::theme::mix(t.control_hover, t.text, 0.06)),
+        // Geist presses toward the label; a custom accent that can't take
+        // that and stay legible steps away from it instead.
+        (Style::Vercel, true) => {
+            let toward = crate::theme::mix(t.accent, t.on_accent, 0.28);
+            fill(if legible(t, t.on_accent, toward) {
+                toward
+            } else {
+                press_fill(t.accent, t.on_accent, 0.18)
+            })
+        }
+        (Style::Vercel, false) => fill(crate::theme::composite(deepen(t.control_hover), t.surface)),
+        (Style::Linear, true) => fill(press_fill(t.accent, t.on_accent, 0.12)),
+        (Style::Linear, false) => fill(crate::theme::mix(t.control, t.text, 0.11)),
+        (Style::PostHog, primary) => Press {
+            shadows: t
+                .button_frame(primary)
+                .map(|frame| vec![shadow(frame.frame, 1., 0., -1.)]),
+            ..Press::default()
+        },
+    }
+}
+
+fn resting_look(t: &Theme, primary: bool) -> ButtonLook {
     let plain = |fg: Rgba, bg: Rgba, hover: Rgba| ButtonLook {
         fg,
         bg: bg.into(),
@@ -128,6 +261,7 @@ pub(super) fn button_look(t: &Theme, primary: bool) -> ButtonLook {
         border: None,
         shadows: Vec::new(),
         weight: None,
+        press: Press::default(),
     };
     let (fill, fill_hover) = (t.accent, t.accent_tint(0.82));
     match (t.style, primary) {
@@ -168,6 +302,7 @@ pub(super) fn button_look(t: &Theme, primary: bool) -> ButtonLook {
                 border: Some((crate::theme::mix(t.accent, rgb(0), 0.1), None)),
                 shadows: vec![shadow(rgba(0x0000000d), 1., 2., 0.)],
                 weight: Some(FontWeight::MEDIUM),
+                press: Press::default(),
             }
         }
         (Style::Cloudflare, false) => ButtonLook {
@@ -228,6 +363,7 @@ pub(super) fn button_look(t: &Theme, primary: bool) -> ButtonLook {
                 border: Some((frame.border, Some(frame.border_hover))),
                 shadows: vec![shadow(frame.frame, 3., 0., -1.)],
                 weight: Some(FontWeight::MEDIUM),
+                press: Press::default(),
             }
         }
     }
@@ -238,6 +374,8 @@ pub(super) fn button_frame(t: &Theme, el: Stateful<Div>, look: &ButtonLook) -> S
     let (height, pad) = t.spec.button;
     let hover = look.hover;
     let border_hover = look.border.and_then(|(_, hover)| hover);
+    let (press_bg, press_fg, press_shadows) =
+        (look.press.bg, look.press.fg, look.press.shadows.clone());
     el.relative()
         .flex_none()
         .flex()
@@ -259,6 +397,20 @@ pub(super) fn button_frame(t: &Theme, el: Stateful<Div>, look: &ButtonLook) -> S
             let s = s.bg(hover);
             match border_hover {
                 Some(color) => s.border_color(color),
+                None => s,
+            }
+        })
+        .active(move |s| {
+            let s = match press_bg {
+                Some(bg) => s.bg(bg),
+                None => s,
+            };
+            let s = match press_fg {
+                Some(fg) => s.text_color(fg),
+                None => s,
+            };
+            match press_shadows {
+                Some(shadows) => s.shadow(shadows),
                 None => s,
             }
         })
@@ -527,6 +679,133 @@ fn switch_look(t: &Theme, on: bool) -> SwitchLook {
     }
 }
 
+/// The switch the pointer last toggled, so only that switch slides, and
+/// only right after the click. `knob` runs from 0 (off) to 1 (on) and
+/// reverses from wherever it is when clicked again mid-slide.
+pub(super) struct SwitchSlide {
+    id: ElementId,
+    generation: u64,
+    knob: crate::motion::Fade,
+}
+
+impl SwitchSlide {
+    /// The slide for a click that turns a switch `on` from the other side,
+    /// continuing `previous` if it was still moving the same switch.
+    fn toggled(previous: Option<SwitchSlide>, id: ElementId, on: bool, now: Instant) -> Self {
+        let target = if on { 1. } else { 0. };
+        let (generation, mut knob) = match previous {
+            Some(slide) if slide.id == id && slide.knob.running_at(now) => {
+                (slide.generation + 1, slide.knob)
+            }
+            Some(slide) => (slide.generation + 1, crate::motion::Fade::at(1. - target)),
+            None => (0, crate::motion::Fade::at(1. - target)),
+        };
+        knob.retarget_at(target, crate::motion::SWITCH_SLIDE, false, now);
+        Self {
+            id,
+            generation,
+            knob,
+        }
+    }
+
+    /// The slide after a switch is toggled to `on`. A keyboard toggle, or
+    /// one with reduced motion, clears any slide, so the switch snaps to
+    /// its new state even if the pointer had set it moving.
+    fn after_toggle(
+        previous: Option<SwitchSlide>,
+        id: ElementId,
+        on: bool,
+        instant: bool,
+        now: Instant,
+    ) -> Option<Self> {
+        (!instant).then(|| Self::toggled(previous, id, on, now))
+    }
+
+    /// The knob's progress, 0 (off) to 1 (on), while this slide still moves
+    /// switch `id` toward `on`. A switch toggled some other way (a settings
+    /// row, a shortcut) has a different target and draws at rest.
+    fn progress(&self, id: &ElementId, on: bool) -> Option<f32> {
+        let target = if on { 1. } else { 0. };
+        (self.id == *id && self.knob.running() && self.knob.target() == target)
+            .then(|| self.knob.value())
+    }
+}
+
+/// `a` blended toward `b` by `p`, with premultiplied alpha, so a fully
+/// transparent end (Windows' off track, a ring only one state has) takes
+/// the other end's color instead of darkening toward black.
+fn blend(a: Rgba, b: Rgba, p: f32) -> Rgba {
+    let alpha = a.a + (b.a - a.a) * p;
+    if alpha <= 0. {
+        return Rgba {
+            a: 0.,
+            ..crate::theme::mix(a, b, p)
+        };
+    }
+    let channel = |x: f32, y: f32| (x * a.a * (1. - p) + y * b.a * p) / alpha;
+    Rgba {
+        r: channel(a.r, b.r),
+        g: channel(a.g, b.g),
+        b: channel(a.b, b.b),
+        a: alpha,
+    }
+}
+
+/// A switch drawn `p` of the way from off (0) to on (1). The track, its
+/// ring, and the knob's color and position all come from that one value,
+/// so a slide reversed mid-way turns back without a jump.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SwitchFrame {
+    track: Rgba,
+    /// Drawn whenever either state has a ring; transparent where one lacks it.
+    border: Option<Rgba>,
+    knob: Rgba,
+    /// The knob's left edge from the switch's outer edge, ring included.
+    knob_x: f32,
+}
+
+fn switch_frame(t: &Theme, p: f32) -> SwitchFrame {
+    let (off, on) = (switch_look(t, false), switch_look(t, true));
+    let clear = |color: Rgba| Rgba { a: 0., ..color };
+    let border = match (off.border, on.border) {
+        (None, None) => None,
+        (from, to) => {
+            let from = from.or(to.map(clear)).unwrap_or_default();
+            let to = to.or(Some(clear(from))).unwrap_or_default();
+            Some(blend(from, to, p))
+        }
+    };
+    let edge = |look: &SwitchLook, state: bool| {
+        f32::from(u8::from(look.border.is_some())) + knob_offset(t, look, state)
+    };
+    let (from, to) = (edge(&off, false), edge(&on, true));
+    SwitchFrame {
+        track: blend(off.track, on.track, p),
+        border,
+        knob: blend(off.knob, on.knob, p),
+        knob_x: from + (to - from) * p,
+    }
+}
+
+/// The knob's left margin inside the track when on or off.
+fn knob_offset(t: &Theme, look: &SwitchLook, on: bool) -> f32 {
+    let (width, height, knob) = t.spec.switch;
+    let knob_width = look.knob_width.unwrap_or(knob);
+    let inset = (height - knob) / 2.;
+    // The company styles' rings sit inside the track, so the knob keeps the
+    // same gap on both sides.
+    let edge = if t.style.is_company() && look.border.is_some() {
+        1.
+    } else {
+        0.
+    };
+    if on {
+        width - knob_width - inset - edge
+    } else {
+        inset - edge
+    }
+}
+
 /// A slider's track, fill, and knob at `fraction` of the range.
 fn slider_track(t: &Theme, fraction: f32) -> Div {
     let white = rgb(0xffffff);
@@ -643,6 +922,24 @@ pub(super) fn flat_placeholder(t: &Theme) -> Option<(Rgba, Rgba)> {
     matches!(t.style, Style::Vercel | Style::Cloudflare).then_some((t.inset, t.muted))
 }
 
+/// A placeholder's fill: flat when `flat` is given, or else a gradient with
+/// a stable color derived from the title.
+fn placeholder_fill(title: &str, flat: Option<(Rgba, Rgba)>) -> gpui::Background {
+    if let Some((fill, _)) = flat {
+        return fill.into();
+    }
+    let hash = title
+        .bytes()
+        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    let hue = (hash % 360) as f32 / 360.;
+    let shade = ((hash / 360 % 120) as f32 + 180.) % 360. / 360.;
+    linear_gradient(
+        155.,
+        linear_color_stop(hsla(hue, 0.55, 0.42, 1.), 0.),
+        linear_color_stop(hsla((hue + shade * 0.3) % 1., 0.5, 0.14, 1.), 1.),
+    )
+}
+
 /// A placeholder thumbnail: a flat fill when `flat` is given, or else a
 /// gradient with a stable color derived from the title.
 pub(super) fn thumbnail(
@@ -652,12 +949,11 @@ pub(super) fn thumbnail(
     radius: f32,
     flat: Option<(Rgba, Rgba)>,
 ) -> Div {
-    let hash = title
-        .bytes()
-        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
-    let hue = (hash % 360) as f32 / 360.;
-    let shade = ((hash / 360 % 120) as f32 + 180.) % 360. / 360.;
-    let el = div()
+    let icon_color: Hsla = match flat {
+        Some((_, color)) => color.into(),
+        None => hsla(0., 0., 1., 0.55),
+    };
+    div()
         .flex_none()
         .flex()
         .items_center()
@@ -665,18 +961,41 @@ pub(super) fn thumbnail(
         .w(px(width))
         .h(px(height))
         .rounded(px(radius))
-        .overflow_hidden();
-    let icon_size = (height * 0.28).clamp(14., 32.);
-    match flat {
-        Some((fill, color)) => el.bg(fill).child(icon("film", icon_size, color)),
-        None => el
-            .bg(linear_gradient(
-                155.,
-                linear_color_stop(hsla(hue, 0.55, 0.42, 1.), 0.),
-                linear_color_stop(hsla((hue + shade * 0.3) % 1., 0.5, 0.14, 1.), 1.),
-            ))
-            .child(icon("film", icon_size, hsla(0., 0., 1., 0.55))),
-    }
+        .overflow_hidden()
+        .bg(placeholder_fill(title, flat))
+        .child(icon("film", (height * 0.28).clamp(14., 32.), icon_color))
+}
+
+/// A frame for a poster image that is still loading: the placeholder's own
+/// fill, so the frame never shows black before the image draws. GPUI's
+/// `img()` draws nothing for its first 200 ms, then its `with_loading`
+/// element; pass the full [`thumbnail`] to `with_loading` and
+/// `with_fallback`.
+///
+/// The fill sits a pixel inside the frame. The image's anti-aliased rounded
+/// edge would otherwise let a colored ring of it show around every loaded
+/// poster.
+pub(super) fn poster_frame(
+    title: &str,
+    width: f32,
+    height: f32,
+    radius: f32,
+    flat: Option<(Rgba, Rgba)>,
+) -> Div {
+    div()
+        .flex_none()
+        .relative()
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(radius))
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .inset(px(1.))
+                .rounded(px((radius - 1.).max(0.)))
+                .bg(placeholder_fill(title, flat)),
+        )
 }
 
 impl Flick {
@@ -708,31 +1027,31 @@ impl Flick {
         let Some(poster) = video.and_then(|video| video.poster.clone()) else {
             return thumbnail(title, width, height, radius, flat);
         };
-        let fallback = title.to_owned();
+        let placeholder: Rc<str> = title.into();
+        let loading = placeholder.clone();
         let badge = video
             .and_then(|video| video.resolution())
             .filter(|_| width >= 120.);
-        div()
-            .flex_none()
-            .relative()
-            .w(px(width))
-            .h(px(height))
-            .rounded(px(radius))
-            .overflow_hidden()
-            .bg(rgb(0x000000))
+        poster_frame(title, width, height, radius, flat)
             .child(
                 img(poster)
                     .when_some(self.library_ui_state.posters.as_ref(), |image, cache| {
                         image.image_cache(cache)
                     })
+                    // `with_loading` keeps its timer in element state, which
+                    // only an image with an ID has.
+                    .id(("poster", gpui::hash(&path)))
                     .absolute()
                     .inset_0()
                     .size_full()
                     // The container's rounding does not clip its image.
                     .rounded(px(radius))
                     .object_fit(ObjectFit::Cover)
+                    .with_loading(move || {
+                        thumbnail(&loading, width, height, radius, flat).into_any_element()
+                    })
                     .with_fallback(move || {
-                        thumbnail(&fallback, width, height, radius, flat).into_any_element()
+                        thumbnail(&placeholder, width, height, radius, flat).into_any_element()
                     }),
             )
             .when_some(badge, |d, badge| {
@@ -1445,7 +1764,9 @@ impl Flick {
         row
     }
 
-    /// An on/off switch in the selected style.
+    /// An on/off switch in the selected style. Clicking it slides the knob
+    /// across; drawing it for the first time (opening Settings) or toggling
+    /// it from the keyboard doesn't.
     pub(super) fn switch(
         &self,
         id: impl Into<ElementId>,
@@ -1456,16 +1777,53 @@ impl Flick {
         let t = cx.theme();
         let look = switch_look(t, on);
         let (width, height, knob) = t.spec.switch;
-        let knob_width = look.knob_width.unwrap_or(knob);
-        let inset = (height - knob) / 2.;
-        // The company styles' rings sit inside the track, so the knob keeps
-        // the same gap on both sides.
-        let edge = if t.style.is_company() && look.border.is_some() {
-            1.
-        } else {
-            0.
-        };
+        let radius = look.radius.unwrap_or(height / 2.);
         let id = id.into();
+        // Only a click that just happened animates, so the knob never
+        // replays when the switch is drawn again later.
+        let slide = self
+            .switch_slide
+            .as_ref()
+            .filter(|_| !t.reduce_motion)
+            .and_then(|slide| Some((slide.generation, slide.progress(&id, on)?)));
+        let (frame, generation) = match slide {
+            Some((generation, p)) => (switch_frame(t, p), Some(generation)),
+            None => (
+                SwitchFrame {
+                    track: look.track,
+                    border: look.border,
+                    knob: look.knob,
+                    knob_x: f32::from(u8::from(look.border.is_some())) + knob_offset(t, &look, on),
+                },
+                None,
+            ),
+        };
+        let ring = f32::from(u8::from(frame.border.is_some()));
+        let knob_el = div()
+            .ml(px(frame.knob_x - ring))
+            .w(px(look.knob_width.unwrap_or(knob)))
+            .h(px(knob))
+            .rounded(px(look.knob_radius.unwrap_or(knob / 2.)))
+            .bg(frame.knob)
+            .when(look.knob_shadow, |d| d.shadow_sm());
+        let knob_el = match generation {
+            // The frame above is drawn from the slide's own fade, so a click
+            // mid-slide turns back from where the knob is. This animation
+            // only asks for the frames; it ends with the fade.
+            Some(generation) => {
+                use gpui::{Animation, AnimationExt};
+                knob_el
+                    .with_animation(
+                        ("switch-knob", generation),
+                        Animation::new(crate::motion::SWITCH_SLIDE)
+                            .with_easing(crate::motion::ease_out()),
+                        |knob, _| knob,
+                    )
+                    .into_any_element()
+            }
+            None => knob_el.into_any_element(),
+        };
+        let toggled = id.clone();
         let el = div()
             .id(id.clone())
             .relative()
@@ -1474,39 +1832,29 @@ impl Flick {
             .items_center()
             .w(px(width))
             .h(px(height))
-            .rounded(px(look.radius.unwrap_or(height / 2.)))
-            .bg(look.track)
-            .when_some(look.border, |d, color| d.border_1().border_color(color))
+            .rounded(px(radius))
+            .bg(frame.track)
+            .when_some(frame.border, |d, color| d.border_1().border_color(color))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.control_pressed = true),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
+                // Keyboard toggles and reduced motion snap, even mid-slide.
+                let instant = event.is_keyboard() || cx.theme().reduce_motion;
+                this.switch_slide = SwitchSlide::after_toggle(
+                    this.switch_slide.take(),
+                    toggled.clone(),
+                    !on,
+                    instant,
+                    Instant::now(),
+                );
                 on_toggle(this, window, cx);
             }))
-            .child(
-                div()
-                    .ml(px(if on {
-                        width - knob_width - inset
-                    } else {
-                        inset
-                    } - edge))
-                    .w(px(knob_width))
-                    .h(px(knob))
-                    .rounded(px(look.knob_radius.unwrap_or(knob / 2.)))
-                    .bg(look.knob)
-                    .when(look.knob_shadow, |d| d.shadow_sm()),
-            );
-        self.focusable(
-            el,
-            &id,
-            None,
-            look.radius.unwrap_or(height / 2.),
-            (0., 0.),
-            cx,
-        )
+            .child(knob_el);
+        self.focusable(el, &id, None, radius, (0., 0.), cx)
     }
 
     /// A horizontal slider stepping through `range` by `step`. Click or drag
@@ -2196,4 +2544,170 @@ fn resize_edge(
         _ if right => ResizeEdge::Right,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SwitchSlide, button_look, switch_frame, switch_look};
+    use crate::theme::{
+        ACCENTS, Fonts, HIGH_TEXT_CONTRAST, Style, TEXT_CONTRAST, Theme, composite, contrast_ratio,
+    };
+    use std::time::{Duration, Instant};
+
+    const STYLES: [Style; 7] = [
+        Style::Mac,
+        Style::Windows,
+        Style::Gnome,
+        Style::Cloudflare,
+        Style::Vercel,
+        Style::Linear,
+        Style::PostHog,
+    ];
+
+    /// Every style, scheme, accent, and contrast setting.
+    fn themes() -> Vec<(String, Theme, f32)> {
+        let fonts = Fonts::for_tests();
+        let accents = std::iter::once(None).chain(ACCENTS.iter().map(|(_, c)| Some(*c)));
+        let mut themes = Vec::new();
+        for style in STYLES {
+            for dark in [false, true] {
+                for accent in accents.clone() {
+                    for high in [false, true] {
+                        let mut t = Theme::new(style, dark, accent, &fonts);
+                        let target = if high {
+                            t.raise_contrast();
+                            HIGH_TEXT_CONTRAST
+                        } else {
+                            TEXT_CONTRAST
+                        };
+                        let case = format!("{style:?} dark={dark} accent={accent:x?} high={high}");
+                        themes.push((case, t, target));
+                    }
+                }
+            }
+        }
+        themes
+    }
+
+    /// A pressed button's label keeps the theme's text contrast on its
+    /// pressed fill, over every page background, in every style.
+    #[test]
+    fn pressed_buttons_keep_their_label_contrast() {
+        let mut failures = Vec::new();
+        for (case, t, target) in themes() {
+            for primary in [true, false] {
+                let look = button_look(&t, primary);
+                // Styles that only push the face (Lemon UI) keep the resting
+                // colors, which the theme's own palette test covers.
+                let Some(pressed) = look.press.bg else {
+                    continue;
+                };
+                let label = look.press.fg.unwrap_or(look.fg);
+                let worst = t
+                    .backgrounds()
+                    .iter()
+                    .map(|bg| contrast_ratio(label, composite(pressed, *bg)))
+                    .fold(f32::INFINITY, f32::min);
+                if worst < target {
+                    failures.push(format!("{case}: pressed primary={primary} {worst:.2}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn a_switch_track_follows_the_knob_from_off_to_on() {
+        let fonts = Fonts::for_tests();
+        for style in STYLES {
+            for dark in [false, true] {
+                let t = Theme::new(style, dark, None, &fonts);
+                let (off, on) = (switch_look(&t, false), switch_look(&t, true));
+                let (start, end) = (switch_frame(&t, 0.), switch_frame(&t, 1.));
+                assert_eq!(
+                    (start.track, start.knob),
+                    (off.track, off.knob),
+                    "{style:?}"
+                );
+                assert_eq!((end.track, end.knob), (on.track, on.knob), "{style:?}");
+                // A ring only one state has fades instead of switching.
+                if let (Some(_), None) = (off.border, on.border) {
+                    assert_eq!(end.border.map(|b| b.a), Some(0.), "{style:?}");
+                }
+                let mut previous = start.knob_x;
+                for step in 1..=10 {
+                    let x = switch_frame(&t, step as f32 / 10.).knob_x;
+                    assert!(x >= previous, "{style:?} knob moved back at {step}");
+                    previous = x;
+                }
+            }
+        }
+        // Windows' off track is transparent: halfway shows the accent at
+        // half strength, not a darker mix with black.
+        let t = Theme::new(Style::Windows, false, None, &fonts);
+        let half = switch_frame(&t, 0.5).track;
+        assert!((half.a - 0.5).abs() < 1e-4);
+        assert!((half.r - t.accent.r).abs() < 1e-4 && (half.b - t.accent.b).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_switch_reversed_mid_slide_turns_back_from_where_it_is() {
+        let fonts = Fonts::for_tests();
+        let t = Theme::new(Style::Windows, false, None, &fonts);
+        let id: gpui::ElementId = "autoplay".into();
+        let t0 = Instant::now();
+        let on = SwitchSlide::toggled(None, id.clone(), true, t0);
+        let mid = t0 + Duration::from_millis(15);
+        let before = on.knob.value_at(mid);
+        let off = SwitchSlide::toggled(Some(on), id.clone(), false, mid);
+        let after = off.knob.value_at(mid);
+        assert_eq!(off.knob.target(), 0.);
+        assert!(before > 0. && before < 1., "{before}");
+        // At the moment it turns: the same place, and the same track.
+        assert!((after - before).abs() < 1e-4, "{before} -> {after}");
+        let (a, b) = (switch_frame(&t, before), switch_frame(&t, after));
+        assert!((a.track.a - b.track.a).abs() < 0.05);
+        assert!((a.knob_x - b.knob_x).abs() < 1.);
+        // Drawn for the state it is heading to, and not for the old one.
+        assert!(off.progress(&id, false).is_some() || !off.knob.running());
+        assert_eq!(off.progress(&id, true), None);
+        assert_eq!(off.progress(&"labels".into(), false), None);
+    }
+
+    #[test]
+    fn a_keyboard_toggle_mid_slide_snaps() {
+        let id: gpui::ElementId = "autoplay".into();
+        let t0 = Instant::now();
+        let sliding = SwitchSlide::after_toggle(None, id.clone(), true, false, t0);
+        assert!(
+            sliding
+                .as_ref()
+                .is_some_and(|slide| slide.knob.running_at(t0))
+        );
+        // Space on the focused switch while the knob is still moving.
+        let mid = t0 + Duration::from_millis(30);
+        assert!(SwitchSlide::after_toggle(sliding, id.clone(), false, true, mid).is_none());
+        // A click after that slides again, from the side it snapped to.
+        let again = SwitchSlide::after_toggle(None, id, true, false, mid).unwrap();
+        assert_eq!(again.knob.target(), 1.);
+    }
+
+    #[test]
+    fn a_clicked_switch_slides_toward_its_new_state() {
+        let t0 = Instant::now();
+        let on = SwitchSlide::toggled(None, "autoplay".into(), true, t0);
+        assert_eq!(on.generation, 0);
+        assert_eq!(on.knob.target(), 1.);
+        // Clicking again heads back from wherever the knob is.
+        let off = SwitchSlide::toggled(Some(on), "autoplay".into(), false, t0);
+        assert_eq!(off.generation, 1);
+        assert_eq!(off.knob.target(), 0.);
+        // Another switch starts from its own side.
+        let other = SwitchSlide::toggled(Some(off), "labels".into(), true, t0);
+        assert_eq!(other.generation, 2);
+        assert_eq!(other.knob.target(), 1.);
+        assert!(other.knob.running_at(t0));
+        // And it has stopped once the slide's time is up.
+        assert!(!other.knob.running_at(t0 + crate::motion::SWITCH_SLIDE));
+    }
 }
