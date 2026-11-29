@@ -580,6 +580,9 @@ pub struct Flick {
     gapless_next: Option<(PathBuf, String)>,
     /// libmpv went on to the queued song, which is opening.
     gapless_adopting: bool,
+    /// Whether the playing video is standard dynamic range in BT.601 or
+    /// BT.709 color, once libmpv reports it; see `follow_video_color`.
+    sdr_video: Option<bool>,
     /// The browser and VLC-app remote control, while it is on.
     web_remote: Option<crate::web_remote::WebRemote>,
     /// Why the remote control could not start.
@@ -963,6 +966,7 @@ impl Flick {
             video_overlays: Default::default(),
             gapless_next: None,
             gapless_adopting: false,
+            sdr_video: None,
             web_remote: None,
             web_remote_error: None,
             web_remote_library_dirty: true,
@@ -2198,6 +2202,7 @@ impl Flick {
         // Loading replaced libmpv's playlist, or took over the queued song.
         self.gapless_next = None;
         self.gapless_adopting = false;
+        self.sdr_video = None;
         self.streaming = start.streaming;
         self.remote_ui.reset_player();
         if !matches!(source, Source::Remote(_)) {
@@ -2637,11 +2642,28 @@ impl Flick {
             area_aspect: (f32::from(area.height) > 0.)
                 .then(|| (f32::from(area.width) / f32::from(area.height) * 100.).round() / 100.),
         };
-        let shaders = gpu.then(|| ("glsl-shaders", shader_files(&self.video_adjust.shaders())));
+        let shader_list = self.video_adjust.shaders();
+        // libmpv's single-pass renderer draws straight to the screen, with
+        // no intermediate passes: about half the GPU time and less CPU.
+        // It has no tone mapping, gamut mapping, user shaders, or fine
+        // scalers, so HDR, BT.2020, effects, and high quality keep the
+        // full pipeline.
+        let single_pass = !preferences.high_quality_video
+            && self.sdr_video == Some(true)
+            && shader_list.is_empty();
+        let shaders = gpu.then(|| {
+            [
+                ("glsl-shaders", shader_files(&shader_list)),
+                (
+                    "gpu-dumb-mode",
+                    if single_pass { "yes" } else { "auto" }.to_owned(),
+                ),
+            ]
+        });
         self.video_adjust
             .properties(target)
             .into_iter()
-            .chain(shaders)
+            .chain(shaders.into_iter().flatten())
             .map(|(name, value)| {
                 if name == "vf" {
                     (name, preferences.video_filter_chain(&value))
@@ -2651,6 +2673,28 @@ impl Flick {
             })
             .chain([("af", preferences.audio_filter_chain())])
             .collect()
+    }
+
+    /// Learns from libmpv's color facts whether the video is standard
+    /// dynamic range, which lets it draw in one pass; see
+    /// `picture_properties`.
+    fn follow_video_color(&mut self, cx: &mut Context<Self>) {
+        if self.sdr_video.is_some() {
+            return;
+        }
+        let Some(player) = &self.player else {
+            return;
+        };
+        let Some(sdr) = player
+            .media_rows()
+            .into_iter()
+            .find(|(name, _)| *name == "Color")
+            .map(|(_, color)| standard_range(&color))
+        else {
+            return;
+        };
+        self.sdr_video = Some(sdr);
+        self.apply_picture(cx);
     }
 
     /// Turns the 360° view on for a video that is a 2:1 panorama named as
@@ -3506,6 +3550,7 @@ impl Flick {
             self.apply_launch(window, cx);
         }
         if self.file_loaded {
+            self.follow_video_color(cx);
             self.follow_overlays_on_video(target, cx);
             self.apply_visualization(cx);
             self.detect_view360(cx);
@@ -4976,6 +5021,19 @@ fn hint_box(t: &Theme, text: SharedString) -> Div {
     }
 }
 
+/// Whether the media panel's Color row (pixel format · matrix · transfer)
+/// describes standard dynamic range in BT.601 or BT.709 color.
+fn standard_range(color: &str) -> bool {
+    color.split(" · ").all(|part| {
+        let part = part.to_ascii_lowercase();
+        !(part == "pq"
+            || part == "hlg"
+            || part.contains("bt.2020")
+            || part.contains("bt.2100")
+            || part.contains("log"))
+    })
+}
+
 /// Writes libmpv user shaders where libmpv can read them, named by their
 /// content so a changed shader is a new file, and returns their paths as
 /// libmpv's `glsl-shaders` list. A shader that can't be written is left
@@ -5158,6 +5216,16 @@ impl Render for Flick {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_standard_range_video_draws_in_one_pass() {
+        assert!(standard_range("videotoolbox[nv12] · bt.709 · bt.1886"));
+        assert!(standard_range("yuv420p · bt.601 · srgb"));
+        assert!(!standard_range("videotoolbox[p010] · bt.2020-ncl · pq"));
+        assert!(!standard_range("yuv420p10 · bt.2020-ncl · hlg"));
+        assert!(!standard_range("yuv420p10 · bt.2020-ncl · bt.1886"));
+        assert!(!standard_range("yuv420p10 · bt.709 · v-log"));
+    }
 
     #[test]
     fn offscreen_quota_eviction_never_requeues_the_library() {

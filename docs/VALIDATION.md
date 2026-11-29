@@ -29,6 +29,16 @@ On the Mac mini (Apple M6, macOS 27.2, screen locked) with Rust 1.99.0, on branc
 - mpv scripts: a Lua script loaded, showed an on-screen message, wrote a file on `file-loaded`, and its `y` binding ran from a forwarded key; `q` no longer reaches mpv's built-in quit. The JSON IPC socket answered `get_property`.
 - Command line: `--start 20 --volume 50 --speed 1.5 --repeat` with two files applied (checked over IPC); a second launch handed its file to the running Flick and exited in 0.02 s.
 - Network page: Internet Radio lists live radio-browser.info stations with favicons and details; Media Servers says none answered (no DLNA server here). Messages page lists both logs.
+- Single-pass rendering: standard-range video without effects or high-quality scaling now sets libmpv's `gpu-dumb-mode=yes`, which draws straight to the screen. A sample of the render thread had shown its time going to intermediate framebuffer passes (`finish_pass_fbo`), each a separate Metal encoder under OpenGL-on-Metal, even though Flick's settings meet libmpv's automatic conditions for that mode. In the app: the 4K60 clip set `gpu-dumb-mode="yes"` once its Color row read `bt.709 · bt.1886`, the HDR10 clip (`bt.2020-ncl · pq`) kept `"auto"`, and turning on sepia went back to `"auto"` with the shader drawn. A quarter turn, a 4:3 crop, and 2× zoom drew correctly in single pass. `only_standard_range_video_draws_in_one_pass` covers the color rule.
+- Performance against VLC 3.0.24 again, each pair back to back (release builds, 20 s after warm-up, `sample.sh`: CPU time, averaged `IOAccelerator` utilization, `top` energy impact):
+
+  | Clip | Flick CPU / GPU / RSS / energy | VLC CPU / GPU / RSS / energy |
+  | --- | --- | --- |
+  | 1080p30 H.264 | 5.0% / 5% / 191 MB / 8.6 | 4.0% / 9% / 183 MB / 5.1 |
+  | 4K60 H.264 | 10.4% / 5% / 238 MB / 14.3 | 5.6% / 10% / 207 MB / 9.1 |
+  | 4K30 HDR10 HEVC | 6.0% / 9% / 262 MB / 7.4 | 3.5% / 9% / 192 MB / 3.9 |
+
+  Forcing single pass on the 4K60 clip in two alternating pairs took CPU from 15.3% and 14.4% to 13.2% and 13.0% (`split.sh`, 15 s) and GPU from 21–22% to 9–10%. `vd-lavc-threads=1` changed nothing measurable. A render-thread sample put its busy time in libmpv's draw (shader passes, then mapping each VideoToolbox frame into OpenGL with `CGLTexImageIOSurface2D`) and the Core Animation commit.
 - Gapless playback: `real_gapless_songs_join_without_a_break` (libmpv only, generated WAV tones) passes three runs. Two phase-continuous 1.5 s tones queued with `set_next` play as one: no end-of-file for the first, loading the second takes it over (one playlist entry left), the PCM recording is 3.0000 s with no sample jump larger than the tone's, and the real-time null output starts once, where opening the second at the end of the first, as before, starts it twice. In libmpv's log the second song started 2 ms after the first finished decoding, 0.11 s before its sound ended. In the app, an M3U of three songs went 1 → 2 → 3 through the handoff, titles and queue following, with one `starting AO` in `mpv.log`. VLC 3.0.24 with `--aout=afile` over the same two files wrote only the second (3.000 s): its output was reopened for it.
 - Overlays: with a marquee of `$t · $T / $D · $H` at bottom left and an 80% transparent PNG logo at top right, the 1080p clip showed the title, live time, duration, and clock and the logo over the picture on the GPU layer; a centered marquee and a 50% bottom-left logo drew the same on the software renderer (`FLICK_PRESENTATION=software`). Settings › Overlays drew its five rows. Unit tests cover the placeholders, ASS markup stripping, logo corners, and premultiplied BGRA scaling.
 
@@ -39,6 +49,8 @@ On the Mac mini (Apple M6, macOS 27.2, screen locked) with Rust 1.99.0, on branc
 | 1080p30 H.264 | 5.4% / 8% / 191 MB / 8.7 | 4.1% / 10% / 181 MB / 5.4 |
 | 4K60 H.264 | 12.2% / 28% / 237 MB / 16.3 | 5.6% / 8% / 209 MB / 7.0 |
 | 4K30 HEVC 10-bit PQ | 11.6% / 20% / 239 MB / 15.6 | 3.2% / 3%, but 0 frames displayed of 372 decoded |
+
+Correction, the same day: that HEVC fixture (encoded with `hevc_videotoolbox`) is malformed. FFmpeg 9's software decoder rejects its slices ("Invalid slice cx qp offset"), and VideoToolbox decoded it to 8-bit NV12 with no color tags, so Flick showed it as BT.709 SDR without tone mapping, and VLC's empty picture says nothing about HDR. A conformant HDR10 clip (`libx265`, Main 10, BT.2020/PQ, mastering metadata, `ffmpeg -f null` decodes it cleanly) plays in both: VLC displayed 478 frames in 15 s with none lost, and Flick decodes it to 10-bit `p010` tagged `bt.2020/pq` and tone-maps it. The table below replaces these rows.
 
 - Flick's software path, for comparison, took 140.5% of a core at 4K60 H.264 (385 MB). Hidden GPU timer queries saved about 1 point; mpv's own Vulkan output in its own window measured 13.2%.
 - Steady-state drops: 0 over 10 s at 4K60 for Flick; the drops above happen while the window resizes at open. VLC lost none.
