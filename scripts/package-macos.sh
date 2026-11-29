@@ -326,11 +326,11 @@ fi
 # ---------------------------------------------------------------- settings
 
 version=$(awk '
-  /^\[/ { in_package = ($0 == "[package]"); next }
+  /^\[/ { in_package = ($0 == "[workspace.package]" || $0 == "[package]"); next }
   in_package && /^version[[:space:]]*=/ {
     sub(/^version[[:space:]]*=[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit
   }' "$repo_root/Cargo.toml")
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || die "could not read [package] version from Cargo.toml"
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || die "could not read the [workspace.package] version from Cargo.toml"
 short_version=${version%%[-+]*}
 [[ $short_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Cargo.toml version $version has no numeric x.y.z part"
 if [[ $short_version != "$version" ]]; then
@@ -386,7 +386,7 @@ entitlements=$(absolute_path "$entitlements")
 [[ -f $entitlements ]] || die "entitlements file not found: $entitlements"
 icon_source=$packaging_dir/Flick-icon-1024.png
 [[ -f $icon_source ]] || die "icon source not found: $icon_source"
-for notice in "$repo_root/LICENSE" "$repo_root/THIRD_PARTY_NOTICES.md" "$repo_root/assets/fonts/OFL.txt" "$repo_root/assets/fonts/Geist-OFL.txt" "$repo_root/assets/icons/LICENSE" "$repo_root/assets/icons/phosphor/LICENSE" "$repo_root/assets/icons/lucide/LICENSE" "$repo_root/assets/icons/posthog/LICENSE" "$repo_root/assets/icons/posthog/LICENSE-posthog"; do
+for notice in "$repo_root/LICENSE" "$repo_root/THIRD_PARTY_NOTICES.md" "$repo_root/packages/brand/fonts/OFL.txt" "$repo_root/packages/brand/fonts/Geist-OFL.txt" "$repo_root/apps/desktop/assets/icons/LICENSE" "$repo_root/apps/desktop/assets/icons/phosphor/LICENSE" "$repo_root/apps/desktop/assets/icons/lucide/LICENSE" "$repo_root/apps/desktop/assets/icons/posthog/LICENSE" "$repo_root/apps/desktop/assets/icons/posthog/LICENSE-posthog"; do
   [[ -f $notice ]] || die "notice file not found: $notice"
 done
 
@@ -657,7 +657,7 @@ if $skip_build; then
   log "Using the existing release binary"
 else
   log "Building the release binary"
-  cargo build --locked --release --manifest-path "$repo_root/Cargo.toml"
+  cargo build --locked --release --package flick --manifest-path "$repo_root/Cargo.toml"
 fi
 [[ -f $binary ]] || die "release binary not found: $binary"
 is_macho "$binary" || die "not a Mach-O executable: $binary"
@@ -893,13 +893,13 @@ libraries_dir=$licenses/bundled-libraries
 mkdir -p "$libraries_dir"
 cp "$repo_root/LICENSE" "$licenses/Flick-LICENSE.txt"
 cp "$repo_root/THIRD_PARTY_NOTICES.md" "$licenses/Flick-THIRD_PARTY_NOTICES.md"
-cp "$repo_root/assets/fonts/OFL.txt" "$licenses/Inter-OFL.txt"
-cp "$repo_root/assets/fonts/Geist-OFL.txt" "$licenses/Geist-OFL.txt"
-cp "$repo_root/assets/icons/LICENSE" "$licenses/Hugeicons-LICENSE.txt"
-cp "$repo_root/assets/icons/phosphor/LICENSE" "$licenses/Phosphor-LICENSE.txt"
-cp "$repo_root/assets/icons/lucide/LICENSE" "$licenses/Lucide-LICENSE.txt"
-cp "$repo_root/assets/icons/posthog/LICENSE" "$licenses/PostHog-Icons-LICENSE.txt"
-cp "$repo_root/assets/icons/posthog/LICENSE-posthog" "$licenses/PostHog-LICENSE.txt"
+cp "$repo_root/packages/brand/fonts/OFL.txt" "$licenses/Inter-OFL.txt"
+cp "$repo_root/packages/brand/fonts/Geist-OFL.txt" "$licenses/Geist-OFL.txt"
+cp "$repo_root/apps/desktop/assets/icons/LICENSE" "$licenses/Hugeicons-LICENSE.txt"
+cp "$repo_root/apps/desktop/assets/icons/phosphor/LICENSE" "$licenses/Phosphor-LICENSE.txt"
+cp "$repo_root/apps/desktop/assets/icons/lucide/LICENSE" "$licenses/Lucide-LICENSE.txt"
+cp "$repo_root/apps/desktop/assets/icons/posthog/LICENSE" "$licenses/PostHog-Icons-LICENSE.txt"
+cp "$repo_root/apps/desktop/assets/icons/posthog/LICENSE-posthog" "$licenses/PostHog-LICENSE.txt"
 manifest=$libraries_dir/MANIFEST.tsv
 printf 'library\tformula\tversion\tdeclared_license\tsource_url\tlicense_files\n' > "$manifest"
 kegs=$work/kegs.tsv # keg -> formula, version, license, url, files

@@ -13,7 +13,7 @@ Follow [Getting started](README.md#getting-started) to install Rust, the platfor
 - **Keep playback and torrent transfers separate.** The transfer code builds and tests without GPUI or libmpv (`--no-default-features`), and CI checks that no desktop dependency leaks into that build.
 - **Transfer tests use generated local fixtures and explicit local peers**, never public trackers or DHT.
 - **Link-download tests use a generated stand-in for yt-dlp and loopback servers**, never the Internet.
-- **Remote-library server tests bind loopback and use generated fixtures** (`tests/remote_server.rs`, `tests/remote_hls.rs`, `tests/remote_pairing.rs`, `tests/remote_transfers.rs`), never Tailscale. Discovery tests parse a generated `tailscale status --json` and pair against a loopback server, and the Wake-on-LAN test sends its packet to a loopback listener, never the LAN. Downloads started through the server use a loopback seed as an explicit peer, with `--local-transfers` for `flick-serve`. Check the real Tailscale address by hand and record it, as described in [Serving a Flick library](docs/REMOTE.md).
+- **Remote-library server tests bind loopback and use generated fixtures** (`apps/desktop/tests/remote_server.rs`, `apps/desktop/tests/remote_hls.rs`, `apps/desktop/tests/remote_pairing.rs`, `apps/desktop/tests/remote_transfers.rs`), never Tailscale. Discovery tests parse a generated `tailscale status --json` and pair against a loopback server, and the Wake-on-LAN test sends its packet to a loopback listener, never the LAN. Downloads started through the server use a loopback seed as an explicit peer, with `--local-transfers` for `flick-serve`. Check the real Tailscale address by hand and record it, as described in [Serving a Flick library](docs/REMOTE.md).
 - **Add a changeset** for any change a user would notice: run `knope document-change`, or write `.changeset/<name>.md` by hand. It sets the next version and becomes the changelog entry. Don't edit the version in `Cargo.toml` or `CHANGELOG.md` yourself. [Releasing](docs/RELEASING.md) explains the format.
 - **UI motion and states follow the project skills** in `.claude/skills/`:
   - `gpui-motion`: when and how to animate in GPUI
@@ -102,31 +102,31 @@ GPUI 0.2.2 is pinned. Its transitive `xattr` dependency still uses the `ENOATTR`
 
 ## Code layout
 
-- `src/ui.rs`: GPUI window, video image lifecycle, controls, menus, and input.
-- `src/playback.rs`: dynamically loaded libmpv boundary and software presentation.
-- `src/presentation.rs`: physical display sizing without fixed resolution limits.
-- `src/library_ui.rs`: library, history, search results, torrent selection, and Downloads views.
-- `src/palette_ui.rs`: the ⌘K / Ctrl+K command center.
-- `src/store.rs`: local preferences, recent files, and resume positions.
-- `src/model.rs`: time and seek helpers.
-- `src/smoke.rs`: real media playback check without a desktop window.
-- `src/torrent.rs`: native transfer adapter, metadata, sharing, selected-file downloads, verification, and session persistence.
-- `src/services.rs`: desktop background worker and transfer events.
-- `src/catalog.rs`: independent native discovery providers with progressive results.
-- `src/fetch.rs`: link downloads without GPUI, separate from the torrent session: yt-dlp processes, HTTPS files, and Internet Archive file lists.
-- `src/fetch_ui.rs`: Link Downloads on the Downloads page and the Internet Archive file chooser.
-- `src/input.rs`: text fields with Unicode/IME and clipboard support, including selectable read-only values.
-- `src/shortcuts.rs`: rebindable player shortcuts.
-- `src/subtitles.rs`: OpenSubtitles search and download.
-- `src/thumbnails.rs`: poster frames, media details, and timeline previews from background players.
-- `src/theme.rs`: interface styles, WCAG contrast adjustment, and appearance settings.
-- `src/bin/flick-transfer.rs`: development transfer diagnostic without GPUI or libmpv.
-- `src/bin/flick-fetch.rs`: development diagnostic for link downloads.
-- `src/remote/`: remote library protocol and server, without GPUI or libmpv. `src/remote/transfers.rs` holds the command routes for downloads and shares on the server and the headless backend behind them. `src/bin/flick-serve.rs` is the headless server.
-- `src/remote_client.rs`, `src/source.rs`, `src/store/remote.rs`: the desktop side of remote libraries: paired servers, listings, Save to destinations, other machines' transfers, and what the player loads.
-- `src/remote_library_ui.rs`: remote library sections, Save to and Seed from, and Downloads sections for other machines.
-- `src/remote_serve.rs`: the in-app server behind "Share my library on Tailscale", its pairing codes and "Keep this Mac awake while sharing", and its answers to other Flicks' download commands through `src/services.rs`.
-- `src/remote_discovery.rs`, `src/remote_keep.rs`, `src/remote_quality.rs`, `src/notify.rs`: finding Flicks, pairing by code, and Wake; Keep on this Mac; automatic quality; and system notifications. None of them uses GPUI.
-- `src/onboarding_ui.rs`: the four first-launch setup screens.
+- `apps/desktop/src/ui.rs`: GPUI window, video image lifecycle, controls, menus, and input.
+- `apps/desktop/src/playback.rs`: dynamically loaded libmpv boundary and software presentation.
+- `apps/desktop/src/presentation.rs`: physical display sizing without fixed resolution limits.
+- `apps/desktop/src/library_ui.rs`: library, history, search results, torrent selection, and Downloads views.
+- `apps/desktop/src/palette_ui.rs`: the ⌘K / Ctrl+K command center.
+- `apps/desktop/src/store.rs`: local preferences, recent files, and resume positions.
+- `apps/desktop/src/model.rs`: time and seek helpers.
+- `apps/desktop/src/smoke.rs`: real media playback check without a desktop window.
+- `apps/desktop/src/torrent.rs`: native transfer adapter, metadata, sharing, selected-file downloads, verification, and session persistence.
+- `apps/desktop/src/services.rs`: desktop background worker and transfer events.
+- `apps/desktop/src/catalog.rs`: independent native discovery providers with progressive results.
+- `apps/desktop/src/fetch.rs`: link downloads without GPUI, separate from the torrent session: yt-dlp processes, HTTPS files, and Internet Archive file lists.
+- `apps/desktop/src/fetch_ui.rs`: Link Downloads on the Downloads page and the Internet Archive file chooser.
+- `apps/desktop/src/input.rs`: text fields with Unicode/IME and clipboard support, including selectable read-only values.
+- `apps/desktop/src/shortcuts.rs`: rebindable player shortcuts.
+- `apps/desktop/src/subtitles.rs`: OpenSubtitles search and download.
+- `apps/desktop/src/thumbnails.rs`: poster frames, media details, and timeline previews from background players.
+- `apps/desktop/src/theme.rs`: interface styles, WCAG contrast adjustment, and appearance settings.
+- `apps/desktop/src/bin/flick-transfer.rs`: development transfer diagnostic without GPUI or libmpv.
+- `apps/desktop/src/bin/flick-fetch.rs`: development diagnostic for link downloads.
+- `apps/desktop/src/remote/`: remote library protocol and server, without GPUI or libmpv. `apps/desktop/src/remote/transfers.rs` holds the command routes for downloads and shares on the server and the headless backend behind them. `apps/desktop/src/bin/flick-serve.rs` is the headless server.
+- `apps/desktop/src/remote_client.rs`, `apps/desktop/src/source.rs`, `apps/desktop/src/store/remote.rs`: the desktop side of remote libraries: paired servers, listings, Save to destinations, other machines' transfers, and what the player loads.
+- `apps/desktop/src/remote_library_ui.rs`: remote library sections, Save to and Seed from, and Downloads sections for other machines.
+- `apps/desktop/src/remote_serve.rs`: the in-app server behind "Share my library on Tailscale", its pairing codes and "Keep this Mac awake while sharing", and its answers to other Flicks' download commands through `apps/desktop/src/services.rs`.
+- `apps/desktop/src/remote_discovery.rs`, `apps/desktop/src/remote_keep.rs`, `apps/desktop/src/remote_quality.rs`, `apps/desktop/src/notify.rs`: finding Flicks, pairing by code, and Wake; Keep on this Mac; automatic quality; and system notifications. None of them uses GPUI.
+- `apps/desktop/src/onboarding_ui.rs`: the four first-launch setup screens.
 
 The [implementation plan](docs/PLAN.md) tracks what is built and what is planned.

@@ -6,6 +6,31 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Workspace layout, step 1 of 2, on 2026-11-29
+
+Requested by the user: a monorepo layout now that the repository holds a website as well as the app. This step moves files and changes no code.
+- **The workspace:** the root `Cargo.toml` is now a Cargo workspace, with the version and shared metadata in `[workspace.package]` and the build profiles at the root.
+- **The app:** the `flick` package, with its `src/`, `tests/`, and interface icons, is now `apps/desktop/`.
+- **The website** is now `apps/website/`.
+- **Shared brand files:**
+  - `docs/brand/*.svg`, the fonts, and the macOS icon SVG are now in `packages/brand/`.
+  - The app compiles the fonts and the app icon from there.
+  - The website keeps committed copies of the brand files. `npm run sync-brand` refreshes them, and `npm run check-brand` compares them, so it still deploys from its own folder.
+- **Version readers:** `knope.toml`, `scripts/package-macos.sh`, its test, and the release workflows read the version from `[workspace.package]`. CI's path filters follow the new folders.
+
+Tested on branch `t3/monorepo-layout` from `85fd42c`, on the Mac mini:
+
+- **Rust checks**
+  - `cargo fmt --all -- --check` passed.
+  - `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+  - Both test runs passed with the same counts as before the move: 141 library unit tests, 342 desktop unit tests, 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests.
+- **Knope 0.24.0:** `knope --validate` passed. `prepare-release --dry-run` with a throwaway patch changeset would set `Cargo.toml` and the `flick` entry in `Cargo.lock` to 0.1.2.
+- **Packaging script**
+  - `scripts/package-macos.sh --dry-run` reads version 0.1.1 and plans `cargo build --locked --release --package flick`.
+  - `packaging/macos/test-package-script.sh` failed 3 checks before this change: two because it expected `Flick-0.1.0-arm64.dmg` after the 0.1.1 release, and "embedded prefix strings are reported". It now reads the version from `Cargo.toml` and fails only that third check. That check also fails on `4aeb860`, before the release, so it predates this change. CI doesn't run this test.
+- **Website:** `npm run check-brand` reports the website's copies identical to `packages/brand`. The website wasn't rebuilt or deployed from its new folder.
+- **Lint:** ShellCheck 0.11.0 and actionlint 1.7.12 passed on the changed scripts and workflows.
+
 ### GPUI versions of the UI skills on 2026-11-29
 
 Requested by the user: port Emil Kowalski's UI skills to Rust and GPUI for Flick's animation and state work. Six project skills were added to `.claude/skills/`:

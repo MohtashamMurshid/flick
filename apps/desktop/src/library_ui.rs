@@ -4902,7 +4902,7 @@ impl GridStep {
 /// the Dock and the README show it.
 fn app_icon(size: f32) -> Div {
     static ICON: std::sync::LazyLock<Arc<gpui::Image>> = std::sync::LazyLock::new(|| {
-        let svg = swap_red_blue(include_str!("../docs/brand/flick-app-icon.svg"));
+        let svg = swap_red_blue(include_str!("../../../packages/brand/flick-app-icon.svg"));
         Arc::new(gpui::Image::from_bytes(
             gpui::ImageFormat::Svg,
             svg.into_bytes(),
@@ -5118,7 +5118,7 @@ mod tests {
             super::swap_red_blue(r##"<rect fill="#27132F"/><circle fill="#FFB627"/> url(#tile)"##),
             r##"<rect fill="#2F1327"/><circle fill="#27B6FF"/> url(#tile)"##
         );
-        let svg = super::swap_red_blue(include_str!("../docs/brand/flick-app-icon.svg"));
+        let svg = super::swap_red_blue(include_str!("../../../packages/brand/flick-app-icon.svg"));
         assert!(svg.contains("#2F1327") && svg.contains("url(#tile)"));
     }
 

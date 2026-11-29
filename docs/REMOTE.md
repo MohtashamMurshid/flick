@@ -263,7 +263,7 @@ Do not put the token in a URL; only the `Authorization` header is accepted.
 
 ## HTTP interface
 
-All paths are under `/v1` and need the bearer token, except `hello` and `pair`. Every error is JSON, `{"message": "…"}`. The types are in `src/remote/protocol.rs`.
+All paths are under `/v1` and need the bearer token, except `hello` and `pair`. Every error is JSON, `{"message": "…"}`. The types are in `apps/desktop/src/remote/protocol.rs`.
 
 Without the token, rate-limited to 30 requests a minute per address and route (`429` with `Retry-After` beyond that):
 

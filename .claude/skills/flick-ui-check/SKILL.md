@@ -136,7 +136,7 @@ fn shot_force_frames() {
 Rules:
 
 - **Commands call the real methods** the buttons, switches, and menus call (`dismiss_update`, `set_update_checks`, `set_player`, `handle(Control::…)`), so the capture tests real code paths. Record which method stood in for which click.
-- **Commit your feature first** (or keep it in a WIP commit), then add the driver, so removing it is `git checkout <commit> -- src/ui.rs`.
+- **Commit your feature first** (or keep it in a WIP commit), then add the driver, so removing it is `git checkout <commit> -- apps/desktop/src/ui.rs`.
 - **Before committing, check it's gone:** `git diff | grep -n "SHOT\|shot_force_frames"` must print nothing. Undo any visibility changes you made for the driver.
 - **Wait for the right log line**, not just any line that mentions the subject. "Could not check for a newer Flick" contains "newer Flick" too.
 

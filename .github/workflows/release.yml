@@ -51,7 +51,7 @@ jobs:
       - name: Check that this version is unreleased
         id: version
         run: |
-          version=$(awk '/^\[/ { in_package = ($0 == "[package]") } in_package && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }' Cargo.toml)
+          version=$(awk '/^\[/ { in_package = ($0 == "[workspace.package]" || $0 == "[package]") } in_package && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }' Cargo.toml)
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
             echo "::error::v$version is already released. Merge a release pull request to publish a new version."
             exit 1

@@ -59,7 +59,7 @@ jobs:
             # A version with no CHANGELOG.md section was never prepared, which
             # is true only before the first release: ship Cargo.toml's version
             # (0.1.0) instead of skipping past it.
-            current=$(awk '/^\[/ { in_package = ($0 == "[package]") } in_package && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }' Cargo.toml)
+            current=$(awk '/^\[/ { in_package = ($0 == "[workspace.package]" || $0 == "[package]") } in_package && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }' Cargo.toml)
             if ! grep -q "^## $current " CHANGELOG.md; then
               echo "First release: using Cargo.toml's $current"
               echo "override=$current" >> "$GITHUB_OUTPUT"

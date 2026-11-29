@@ -14,16 +14,16 @@ on:
       - 'scripts/package-macos.sh'
       - 'scripts/make-test-video.sh'
       - 'packaging/macos/**'
-      - 'src/playback.rs' # where Flick looks for the bundled libmpv
-      - 'src/smoke.rs' # --smoke-test, which the job runs
+      - 'apps/desktop/src/playback.rs' # where Flick looks for the bundled libmpv
+      - 'apps/desktop/src/smoke.rs' # --smoke-test, which the job runs
       - '.github/workflows/package-macos.yml'
   pull_request:
     paths:
       - 'scripts/package-macos.sh'
       - 'scripts/make-test-video.sh'
       - 'packaging/macos/**'
-      - 'src/playback.rs' # where Flick looks for the bundled libmpv
-      - 'src/smoke.rs' # --smoke-test, which the job runs
+      - 'apps/desktop/src/playback.rs' # where Flick looks for the bundled libmpv
+      - 'apps/desktop/src/smoke.rs' # --smoke-test, which the job runs
       - '.github/workflows/package-macos.yml'
   workflow_dispatch:
 

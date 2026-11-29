@@ -15,7 +15,7 @@ The decision rules are his. The mechanics come from GPUI's source, not from the 
 
 Re-check them if the GPUI version in `Cargo.toml` changes.
 
-Flick's UI code lives in the desktop crate: `src/` today, `apps/desktop/src/` after the workspace move.
+Flick's UI code lives in the desktop crate, `apps/desktop/src/`.
 
 ## 1. Decide before writing code
 

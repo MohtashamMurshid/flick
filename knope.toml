@@ -8,7 +8,12 @@
 # locally would push a branch and open a pull request.
 
 [package]
-versioned_files = ["Cargo.toml", "Cargo.lock"]
+# The version lives in [workspace.package] in the root Cargo.toml; every
+# member inherits it. Cargo.lock lists each member, so each is named here.
+versioned_files = [
+    "Cargo.toml",
+    { path = "Cargo.lock", dependency = "flick" },
+]
 changelog = "CHANGELOG.md"
 # Filled by the release workflow with the macOS DMG and its checksum.
 assets = "artifacts/*"

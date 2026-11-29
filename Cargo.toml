@@ -1,91 +1,17 @@
-[package]
-name = "flick"
+# Flick's Cargo workspace. apps/ holds what ships (the desktop app), crates/
+# will hold shared libraries, and packages/ holds non-Rust assets shared by
+# the app and the website. docs/RELEASING.md explains the version below.
+[workspace]
+resolver = "3"
+members = ["apps/desktop"]
+default-members = ["apps/desktop"]
+
+[workspace.package]
 version = "0.1.1"
 edition = "2024"
 rust-version = "1.99"
-description = "A desktop video player with a built-in library, torrent streaming, and link downloads, built with Rust, GPUI, and libmpv"
 license = "MIT"
 repository = "https://github.com/MohtashamMurshid/flick"
-readme = "README.md"
-keywords = ["video-player", "mpv", "gpui", "bittorrent", "desktop"]
-categories = ["multimedia::video", "gui"]
-publish = false
-default-run = "flick"
-
-[features]
-default = ["desktop"]
-desktop = [
-    "dep:gpui",
-    "dep:image",
-    "dep:notify",
-    "dep:trash",
-    "dep:windows",
-    "dep:windows-core",
-    "dep:raw-window-handle",
-    "dep:objc2",
-    "dep:block2",
-    "dep:zbus",
-]
-# Compile GPUI's Metal shaders at run time, for type-checking and tests on a Mac without full Xcode. Not for shipping builds.
-runtime-shaders = ["gpui/runtime_shaders"]
-
-[[bin]]
-name = "flick"
-path = "src/main.rs"
-required-features = ["desktop"]
-
-[[bin]]
-name = "flick-transfer"
-path = "src/bin/flick-transfer.rs"
-
-[[bin]]
-name = "flick-serve"
-path = "src/bin/flick-serve.rs"
-
-[dependencies]
-anyhow = "1"
-directories = "6"
-gpui = { version = "=0.2.2", optional = true }
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
-raw-window-handle = { version = "0.6", optional = true }
-notify = { version = "=8.2.0", optional = true }
-trash = { version = "=5.2.9", optional = true }
-clap = { version = "4", features = ["derive"] }
-fs2 = "0.4"
-futures-util = { version = "0.3", default-features = false }
-getrandom = "0.3"
-librqbit = { version = "=9.0.1", default-features = false, features = ["rust-tls"] }
-librqbit-bencode = "=9.0.1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "fs", "io-util", "process"] }
-tokio-util = { version = "0.7", features = ["io"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
-unicode-segmentation = "1"
-libloading = "0.8"
-# GPUI 0.2.2 pulls xattr 0.2.3, which needs the ENOATTR alias removed in libc 0.2.190.
-libc = "=0.2.189"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha1 = "0.10"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-# Float on Top, and media keys and Now Playing through MediaPlayer.framework.
-objc2 = { version = "0.6", optional = true }
-block2 = { version = "0.6", optional = true }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# MPRIS media controls and the screensaver inhibitor on the session bus.
-zbus = { version = "5", optional = true, default-features = false, features = ["async-io", "blocking-api"] }
-
-[target.'cfg(windows)'.dependencies]
-windows = { version = "=0.61.3", optional = true, features = ["Foundation", "Media", "Win32_Foundation", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-
-windows-core = { version = "=0.61.2", optional = true }
-
-[dev-dependencies]
-tempfile = "3"
 
 [profile.dev]
 debug = 0

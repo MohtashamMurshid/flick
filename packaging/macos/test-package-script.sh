@@ -281,6 +281,9 @@ export PATH="$stubs:$PATH"
 unset FLICK_CODESIGN_IDENTITY FLICK_NOTARY_KEYCHAIN_PROFILE FLICK_NOTARY_APPLE_ID FLICK_NOTARY_TEAM_ID \
   FLICK_NOTARY_PASSWORD FLICK_NOTARY_KEY FLICK_NOTARY_KEY_ID FLICK_NOTARY_ISSUER FLICK_MPV_PREFIX FLICK_MPV_DYLIB
 script=$repo_root/scripts/package-macos.sh
+# The DMG is named after the workspace version, which changes with every release.
+version=$(awk '/^\[/ { in_package = ($0 == "[workspace.package]" || $0 == "[package]") } in_package && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }' "$repo_root/Cargo.toml")
+dmg_name=Flick-$version-arm64.dmg
 out=$root/out
 
 # ---------------------------------------------------------------- package
@@ -337,8 +340,8 @@ check "missing license files are reported" grep -q 'no license file found in the
 check "embedded prefix strings are reported" grep -q 'libfontconfig.1.dylib' "$root/run.log"
 check "GPL components are named in the summary" grep -q 'GPL components   ffmpeg gettext mpv' "$root/run.log"
 check "the DMG holds the app and an Applications link" \
-  bash -c 'grep -qx "./Flick.app/Contents/Frameworks/libmpv.2.dylib" "$1" && grep -qx "./Applications" "$1"' _ "$out/Flick-0.1.0-arm64.dmg"
-check "no staging directories are left behind" test "$(ls -A "$out" | tr '\n' ' ')" = "Flick-0.1.0-arm64.dmg Flick.app "
+  bash -c 'grep -qx "./Flick.app/Contents/Frameworks/libmpv.2.dylib" "$1" && grep -qx "./Applications" "$1"' _ "$out/$dmg_name"
+check "no staging directories are left behind" test "$(ls -A "$out" | tr '\n' ' ')" = "$dmg_name Flick.app "
 
 # ---------------------------------------------------------------- verify, force
 
