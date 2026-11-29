@@ -2,9 +2,9 @@
 
 use super::*;
 use gpui::{
-    AnyElement, App, CursorStyle, Decorations, FontWeight, HitboxBehavior, Hsla, ResizeEdge, Rgba,
-    Tiling, WindowControlArea, anchored, deferred, hsla, linear_color_stop, linear_gradient, point,
-    transparent_black,
+    AnyElement, App, BoxShadow, CursorStyle, Decorations, FontWeight, HitboxBehavior, Hsla,
+    ResizeEdge, Rgba, Tiling, WindowControlArea, anchored, deferred, hsla, linear_color_stop,
+    linear_gradient, point, transparent_black,
 };
 
 /// Shadow space around client-decorated Linux windows.
@@ -44,10 +44,499 @@ pub(super) fn draws_window_controls(window: &Window) -> bool {
 pub(super) fn pressed(t: &Theme) -> Rgba {
     match t.style {
         Style::Mac if !t.dark => rgb(0xffffff),
+        // The company styles raise the chosen segment onto the card color.
+        Style::Cloudflare | Style::PostHog => t.surface,
+        Style::Linear if t.dark => rgb(0x28282c),
+        Style::Linear => rgb(0xffffff),
+        Style::Vercel => t.inset,
         _ => Rgba {
             a: if t.dark { 0.24 } else { 0.18 },
             ..t.text
         },
+    }
+}
+
+/// How a text button looks in each style.
+pub(super) struct ButtonLook {
+    pub fg: Rgba,
+    bg: gpui::Background,
+    hover: gpui::Background,
+    border: Option<(Rgba, Option<Rgba>)>,
+    shadows: Vec<BoxShadow>,
+    weight: Option<FontWeight>,
+}
+
+fn shadow(color: Rgba, y: f32, blur: f32, spread: f32) -> BoxShadow {
+    BoxShadow {
+        color: color.into(),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+    }
+}
+
+pub(super) fn button_look(t: &Theme, primary: bool) -> ButtonLook {
+    let plain = |fg: Rgba, bg: Rgba, hover: Rgba| ButtonLook {
+        fg,
+        bg: bg.into(),
+        hover: hover.into(),
+        border: None,
+        shadows: Vec::new(),
+        weight: None,
+    };
+    let (fill, fill_hover) = (t.accent, t.accent_tint(0.82));
+    match (t.style, primary) {
+        (Style::Mac, true) | (Style::Windows, true) => plain(t.on_accent, fill, fill_hover),
+        (Style::Gnome, true) => ButtonLook {
+            weight: Some(FontWeight::BOLD),
+            ..plain(t.on_accent, fill, fill_hover)
+        },
+        (Style::Mac, false) => ButtonLook {
+            shadows: vec![shadow(rgba(0x0000000d), 1., 2., 0.)],
+            ..plain(t.text, t.control, t.control_hover)
+        },
+        (Style::Windows, false) => ButtonLook {
+            border: Some((t.border, None)),
+            ..plain(t.text, t.control, t.control_hover)
+        },
+        (Style::Gnome, false) => ButtonLook {
+            weight: Some(FontWeight::BOLD),
+            ..plain(t.text, t.control, t.control_hover)
+        },
+        // Kumo's primary button: a gradient from the brand color mixed
+        // with 15% white down to the brand color, inside a ring of the
+        // brand mixed with 10% black. Secondary: base fill, line ring,
+        // shadow-xs, tint on hover.
+        (Style::Cloudflare, true) => {
+            let white = rgb(0xffffff);
+            let top = crate::theme::mix(t.accent, white, 0.15);
+            ButtonLook {
+                fg: t.on_accent,
+                bg: linear_gradient(
+                    180.,
+                    linear_color_stop(top, 0.),
+                    linear_color_stop(t.accent, 1.),
+                ),
+                hover: linear_gradient(
+                    180.,
+                    linear_color_stop(crate::theme::mix(t.accent, white, 0.3), 0.),
+                    linear_color_stop(t.accent, 1.),
+                ),
+                border: Some((crate::theme::mix(t.accent, rgb(0), 0.1), None)),
+                shadows: vec![shadow(rgba(0x0000000d), 1., 2., 0.)],
+                weight: Some(FontWeight::MEDIUM),
+            }
+        }
+        (Style::Cloudflare, false) => ButtonLook {
+            border: Some((t.border, None)),
+            shadows: vec![shadow(rgba(0x0000000d), 1., 2., 0.)],
+            weight: Some(FontWeight::MEDIUM),
+            ..plain(t.text, t.surface, t.control_hover)
+        },
+        // Geist: gray-1000 on background-100, or background-100 with a
+        // gray-alpha-400 border and gray-alpha-100 on hover.
+        (Style::Vercel, true) => ButtonLook {
+            weight: Some(FontWeight::MEDIUM),
+            ..plain(
+                t.on_accent,
+                fill,
+                crate::theme::mix(t.accent, t.on_accent, 0.15),
+            )
+        },
+        (Style::Vercel, false) => ButtonLook {
+            border: Some((t.border, Some(crate::theme::mix(t.border, t.text, 0.25)))),
+            weight: Some(FontWeight::MEDIUM),
+            ..plain(
+                t.text,
+                t.surface,
+                crate::theme::composite(t.control_hover, t.surface),
+            )
+        },
+        // Linear: indigo, or a translucent fill with a faint border; both
+        // with Linear's shadow-tiny.
+        (Style::Linear, true) => ButtonLook {
+            shadows: vec![shadow(rgba(0x00000017), 1., 1., 0.)],
+            weight: Some(FontWeight::MEDIUM),
+            ..plain(
+                t.on_accent,
+                fill,
+                crate::theme::mix(t.accent, rgb(0xffffff), 0.1),
+            )
+        },
+        (Style::Linear, false) => ButtonLook {
+            border: Some((if t.dark { rgba(0xffffff14) } else { t.border }, None)),
+            shadows: vec![shadow(rgba(0x00000017), 1., 1., 0.)],
+            weight: Some(FontWeight::MEDIUM),
+            ..plain(
+                t.text,
+                t.control,
+                crate::theme::mix(t.control, t.text, 0.06),
+            )
+        },
+        // Lemon UI: a face on a 3 px frame. See `Theme::button_frame`.
+        (Style::PostHog, primary) => {
+            let frame = t
+                .button_frame(primary)
+                .expect("PostHog draws framed buttons");
+            ButtonLook {
+                fg: frame.label,
+                bg: frame.face.into(),
+                hover: frame.face.into(),
+                border: Some((frame.border, Some(frame.border_hover))),
+                shadows: vec![shadow(frame.frame, 3., 0., -1.)],
+                weight: Some(FontWeight::MEDIUM),
+            }
+        }
+    }
+}
+
+/// A text button's frame: size, padding, fill, border, and shadow.
+pub(super) fn button_frame(t: &Theme, el: Stateful<Div>, look: &ButtonLook) -> Stateful<Div> {
+    let (height, pad) = t.spec.button;
+    let hover = look.hover;
+    let border_hover = look.border.and_then(|(_, hover)| hover);
+    el.relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1p5()
+        .h(px(height))
+        .px(px(pad))
+        .rounded(px(t.radius))
+        .bg(look.bg)
+        .text_color(look.fg)
+        .whitespace_nowrap()
+        .when_some(look.weight, |d, weight| d.font_weight(weight))
+        .when_some(look.border, |d, (color, _)| {
+            d.border_1().border_color(color)
+        })
+        .when(!look.shadows.is_empty(), |d| d.shadow(look.shadows.clone()))
+        .hover(move |s| {
+            let s = s.bg(hover);
+            match border_hover {
+                Some(color) => s.border_color(color),
+                None => s,
+            }
+        })
+}
+
+/// The corner radius of one segment, for its focus ring.
+pub(super) fn segment_radius(t: &Theme) -> f32 {
+    match t.style {
+        Style::Mac | Style::Linear => 5.,
+        Style::Windows | Style::Vercel => 4.,
+        Style::Gnome => 8.,
+        Style::Cloudflare | Style::PostHog => 6.,
+    }
+}
+
+/// The row that holds a segmented control's segments.
+pub(super) fn segmented_frame(t: &Theme, row: Div) -> Div {
+    match t.style {
+        Style::Mac => row.p(px(2.)).gap(px(2.)).rounded(px(7.)).bg(t.control),
+        Style::Windows => row.gap_1(),
+        Style::Gnome => row.gap(px(1.)),
+        // Kumo's segmented Tabs list: recessed, rounded-lg, a hairline ring.
+        Style::Cloudflare => row
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(8.))
+            .bg(t.inset)
+            .border_1()
+            .border_color(t.hairline),
+        // Geist's Switch: a gray-alpha-400 ring around 4 px-radius options.
+        Style::Vercel => row
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded(px(6.))
+            .bg(t.surface)
+            .border_1()
+            .border_color(t.border),
+        Style::Linear => row.p(px(2.)).gap(px(2.)).rounded(px(7.)).bg(t.inset),
+        // LemonSegmentedButton: joined secondary buttons on one frame.
+        Style::PostHog => {
+            let frame = t.button_frame(false).expect("PostHog draws framed buttons");
+            row.rounded(px(6.))
+                .border_1()
+                .border_color(frame.border)
+                .shadow(vec![shadow(frame.frame, 3., 0., -1.)])
+                .overflow_hidden()
+        }
+    }
+}
+
+/// One segment. `enabled` segments take hover; disabled ones keep the
+/// caller's dimmed color.
+pub(super) fn segmented_item(
+    t: &Theme,
+    item: Stateful<Div>,
+    on: bool,
+    enabled: bool,
+    index: usize,
+    count: usize,
+) -> Stateful<Div> {
+    let hover = t.control_hover;
+    let (text, muted) = (t.text, t.muted);
+    match t.style {
+        Style::Mac => item
+            .h(px(22.))
+            .px_3()
+            .rounded(px(5.))
+            .text_size(t.font(12.))
+            .when(on, |d| d.bg(pressed(t)).shadow_xs()),
+        Style::Windows => item
+            .relative()
+            .h(px(34.))
+            .px_3()
+            .rounded(px(4.))
+            .when(enabled, |d| {
+                d.text_color(if on { text } else { muted })
+                    .hover(move |s| s.bg(hover))
+            })
+            .when(on, |d| {
+                d.font_weight(FontWeight::SEMIBOLD).child(
+                    div()
+                        .absolute()
+                        .bottom(px(2.))
+                        .w(px(16.))
+                        .h(px(3.))
+                        .rounded_full()
+                        .bg(t.accent),
+                )
+            }),
+        Style::Gnome => item
+            .h(px(34.))
+            .px_3()
+            .font_weight(FontWeight::BOLD)
+            .bg(if on { pressed(t) } else { t.control })
+            .when(enabled, |d| d.hover(move |s| s.bg(hover)))
+            .when(index == 0, |d| d.rounded_l(px(8.)))
+            .when(index + 1 == count, |d| d.rounded_r(px(8.))),
+        Style::Cloudflare => item
+            .h(px(28.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .text_size(t.font(13.))
+            .when(enabled && !on, |d| {
+                d.text_color(muted).hover(move |s| s.text_color(text))
+            })
+            .when(on, |d| {
+                d.text_color(text)
+                    .font_weight(FontWeight::MEDIUM)
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.border)
+                    .shadow_sm()
+            }),
+        Style::Vercel => item
+            .h(px(26.))
+            .px_3()
+            .rounded(px(4.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(enabled && !on, |d| {
+                d.text_color(muted).hover(move |s| s.text_color(text))
+            })
+            .when(on, |d| d.text_color(text).bg(t.inset)),
+        Style::Linear => item
+            .h(px(24.))
+            .px(px(10.))
+            .rounded(px(5.))
+            .text_size(t.font(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .when(enabled && !on, |d| {
+                d.text_color(muted).hover(move |s| s.text_color(text))
+            })
+            .when(on, |d| {
+                d.text_color(text)
+                    .bg(pressed(t))
+                    .shadow(vec![shadow(rgba(0x00000017), 1., 1., 0.)])
+            }),
+        Style::PostHog => {
+            let off = if t.dark { rgb(0x1d1f27) } else { rgb(0xf3f4ef) };
+            item.h(px(30.))
+                .px(px(10.))
+                .font_weight(FontWeight::MEDIUM)
+                .bg(if on { t.surface } else { off })
+                .when(index > 0, |d| d.border_l_1().border_color(t.border))
+                .when(enabled, |d| {
+                    d.text_color(if on { text } else { muted })
+                        .hover(move |s| s.text_color(text))
+                })
+        }
+    }
+}
+
+/// A switch's colors and shape. `None` radii are fully rounded.
+struct SwitchLook {
+    track: Rgba,
+    border: Option<Rgba>,
+    knob: Rgba,
+    knob_shadow: bool,
+    radius: Option<f32>,
+    knob_radius: Option<f32>,
+}
+
+fn switch_look(t: &Theme, on: bool) -> SwitchLook {
+    let white = rgb(0xffffff);
+    let pill = |track, border, knob, knob_shadow| SwitchLook {
+        track,
+        border,
+        knob,
+        knob_shadow,
+        radius: None,
+        knob_radius: None,
+    };
+    match (t.style, on) {
+        (Style::Windows, true) => pill(t.accent, None, t.on_accent, false),
+        (Style::Windows, false) => pill(rgba(0x00000000), Some(t.muted), t.muted, false),
+        (Style::Mac | Style::Gnome, true) => pill(t.accent, None, white, true),
+        (Style::Mac | Style::Gnome, false) => pill(t.control_hover, None, white, true),
+        // Kumo: a rounded-rectangle track with a ring, and a rounded knob.
+        (Style::Cloudflare, on) => SwitchLook {
+            track: match (on, t.dark) {
+                (true, _) => t.accent,
+                (false, false) => rgb(0xebebeb),
+                (false, true) => t.surface,
+            },
+            border: Some(if on {
+                crate::theme::mix(t.accent, rgb(0), 0.1)
+            } else {
+                t.hairline
+            }),
+            knob: match (on, t.dark) {
+                (_, false) | (true, true) => white,
+                (false, true) => rgb(0xa1a1a1),
+            },
+            knob_shadow: true,
+            radius: Some(6.),
+            knob_radius: Some(4.),
+        },
+        // Geist's Toggle: gray-400 off, blue on, behind a white thumb.
+        (Style::Vercel, on) => pill(
+            if on {
+                t.focus_ring
+            } else if t.dark {
+                rgb(0x2e2e2e)
+            } else {
+                rgb(0xd9d9d9)
+            },
+            Some(if t.dark {
+                rgba(0xffffff21)
+            } else {
+                rgba(0x0000001a)
+            }),
+            if t.dark { rgba(0xededede6) } else { white },
+            true,
+        ),
+        (Style::Linear, on) => pill(
+            if on {
+                t.accent
+            } else if t.dark {
+                rgba(0xffffff1f)
+            } else {
+                rgb(0xdcdbdd)
+            },
+            None,
+            white,
+            true,
+        ),
+        // LemonSwitch: --color-bg-fill-switch with a border-primary outline,
+        // accent when on.
+        (Style::PostHog, on) => pill(
+            if on {
+                t.accent
+            } else if t.dark {
+                rgb(0x5e616e)
+            } else {
+                rgb(0xbabcc5)
+            },
+            Some(t.border),
+            if on { t.surface } else { white },
+            false,
+        ),
+    }
+}
+
+/// A slider's track, fill, and knob at `fraction` of the range.
+fn slider_track(t: &Theme, fraction: f32) -> Div {
+    let white = rgb(0xffffff);
+    // A thin track with a fill and a round knob.
+    let thin = |height: f32,
+                track: Rgba,
+                fill: Rgba,
+                knob: f32,
+                knob_fill: Rgba,
+                ring: Option<(Rgba, f32)>| {
+        div()
+            .relative()
+            .w_full()
+            .h(px(height))
+            .rounded_full()
+            .bg(track)
+            .child(div().w(relative(fraction)).h_full().rounded_full().bg(fill))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(height / 2. - knob / 2.))
+                    .left(relative(fraction))
+                    .ml(px(-knob / 2.))
+                    .size(px(knob))
+                    .rounded_full()
+                    .bg(knob_fill)
+                    .when_some(ring, |d, (color, width)| {
+                        d.border(px(width)).border_color(color)
+                    })
+                    .shadow_sm(),
+            )
+    };
+    match t.style {
+        Style::Mac | Style::Windows | Style::Gnome => thin(
+            4.,
+            t.control_hover,
+            t.accent,
+            16.,
+            white,
+            Some((t.border, 1.)),
+        ),
+        // Kumo's Slider: a recessed, rounded-md track holding a raised
+        // range that ends in a grip.
+        Style::Cloudflare => div()
+            .relative()
+            .w_full()
+            .h(px(24.))
+            .p(px(3.))
+            .rounded(px(6.))
+            .bg(t.inset)
+            .border_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .relative()
+                    .h_full()
+                    .w(relative(fraction))
+                    .min_w(px(14.))
+                    .rounded(px(4.))
+                    .bg(t.popover)
+                    .border_1()
+                    .border_color(t.border)
+                    .shadow_sm()
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(6.))
+                            .top(px(4.))
+                            .bottom(px(4.))
+                            .w(px(2.))
+                            .rounded_full()
+                            .bg(Rgba { a: 0.25, ..t.text }),
+                    ),
+            ),
+        // Geist: a gray track and gray-1000 range under a white thumb.
+        Style::Vercel => thin(4., t.inset, t.accent, 16., white, Some((t.border, 1.))),
+        Style::Linear => thin(4., t.inset, t.accent, 12., white, None),
+        // Lemon UI's seekbar thumb: the accent with a surface-colored ring.
+        Style::PostHog => thin(4., t.border, t.accent, 15., t.accent, Some((t.surface, 2.))),
     }
 }
 
@@ -236,38 +725,11 @@ impl Flick {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let t = cx.theme();
-        let (fg, bg, hover) = if primary {
-            (t.on_accent, t.accent, t.accent_tint(0.82))
-        } else {
-            (t.text, t.control, t.control_hover)
-        };
-        let height = match t.style {
-            Style::Mac => 26.,
-            Style::Windows => 32.,
-            Style::Gnome => 34.,
-        };
+        let look = button_look(t, primary);
+        let fg = look.fg;
         let id = id.into();
-        let el = div()
-            .id(id.clone())
-            .relative()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_1p5()
-            .h(px(height))
-            .px(px(if t.style == Style::Mac { 10. } else { 14. }))
-            .rounded(px(t.radius))
-            .bg(bg)
-            .text_color(fg)
-            .whitespace_nowrap()
-            .when(t.style == Style::Gnome, |d| d.font_weight(FontWeight::BOLD))
-            .when(t.style == Style::Windows && !primary, |d| {
-                d.border_1().border_color(t.border)
-            })
-            .when(t.style == Style::Mac && !primary, |d| d.shadow_xs())
+        let el = button_frame(t, div().id(id.clone()), &look)
             .cursor_pointer()
-            .hover(move |s| s.bg(hover))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.control_pressed = true),
@@ -291,16 +753,11 @@ impl Flick {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let t = cx.theme();
-        let size = match t.style {
-            Style::Mac => 28.,
-            Style::Windows => 34.,
-            Style::Gnome => 34.,
-        };
         self.tinted_icon_button(
             id,
             name,
             tooltip,
-            size,
+            t.spec.icon_button,
             t.text,
             t.control_hover,
             None,
@@ -320,15 +777,11 @@ impl Flick {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let t = cx.theme();
-        let size = match t.style {
-            Style::Mac => 28.,
-            Style::Windows | Style::Gnome => 34.,
-        };
         self.tinted_icon_button(
             id,
             name,
             tooltip,
-            size,
+            t.spec.icon_button,
             t.text,
             t.control_hover,
             on.then(|| pressed(t).into()),
@@ -527,30 +980,62 @@ impl Flick {
                     .child(icon("x", 14., fg))
                     .into_any_element()
             }
+            // The company styles are web apps with no window controls of
+            // their own; these are their ghost icon buttons.
+            Style::Cloudflare | Style::Vercel | Style::Linear | Style::PostHog => {
+                let size = t.spec.icon_button;
+                let radius = t.radius;
+                let hover = if overlay {
+                    rgba(0xffffff1f)
+                } else {
+                    t.control_hover
+                };
+                let danger = t.danger;
+                let ghost = |area, id, name: &'static str, icon_size: f32| {
+                    control(area, id)
+                        .size(px(size))
+                        .rounded(px(radius))
+                        .hover(move |s| s.bg(hover))
+                        .child(icon(name, icon_size, fg))
+                };
+                h_flex()
+                    .gap_0p5()
+                    .px_2()
+                    .child(ghost(
+                        WindowControlArea::Min,
+                        "window-minimize",
+                        "minus",
+                        15.,
+                    ))
+                    .child(ghost(
+                        WindowControlArea::Max,
+                        "window-maximize",
+                        "square",
+                        13.,
+                    ))
+                    .child(
+                        ghost(WindowControlArea::Close, "window-close", "x", 15.)
+                            .hover(move |s| s.bg(danger).text_color(rgb(0xffffff))),
+                    )
+                    .into_any_element()
+            }
         })
     }
 
-    /// The search field, styled for the current platform.
+    /// The search field, styled for the current platform or design system.
     pub(super) fn search_field(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.theme();
         let focused = self.search_input.read(cx).focused(window);
         let search_icon = icon("search", 16., t.muted);
         // The command center's shortcut, shown until the field is used.
         let hint = (!focused && self.query.is_empty()).then(|| {
-            div()
+            kbd(t, crate::shortcuts::command("k"))
                 .id("search-shortcut")
                 .cursor_pointer()
                 .on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_palette(window, cx)),
                 )
                 .flex_none()
-                .px_1()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(t.border)
-                .text_size(t.font(11.))
-                .text_color(t.muted)
-                .child(crate::shortcuts::command("k"))
         });
         let field = div()
             .id("search-field")
@@ -584,50 +1069,105 @@ impl Flick {
                 }
             }))
             .children(self.search_menu(window, cx));
+        let input = div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .child(self.search_input.clone());
+        let field = field.h(px(t.spec.field));
         match t.style {
             Style::Mac => field
-                .h(px(28.))
                 .rounded(px(8.))
                 .bg(t.control)
                 .when(focused, |d| d.border_2().border_color(t.accent_tint(0.6)))
                 .child(search_icon)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h_full()
-                        .child(self.search_input.clone()),
-                )
+                .child(input)
                 .children(hint),
             Style::Windows => field
-                .h(px(32.))
                 .rounded(px(4.))
                 .bg(t.control)
                 .border_1()
                 .border_color(t.border)
                 .when(focused, |d| d.border_b_2().border_color(t.accent))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h_full()
-                        .child(self.search_input.clone()),
-                )
+                .child(input)
                 .children(hint)
                 .child(search_icon),
             Style::Gnome => field
-                .h(px(34.))
                 .rounded(px(8.))
                 .bg(t.control)
                 .when(focused, |d| d.border_2().border_color(t.accent_tint(0.5)))
                 .child(search_icon)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h_full()
-                        .child(self.search_input.clone()),
-                )
+                .child(input)
+                .children(hint),
+            // Kumo's Input: control fill, a line ring that thickens to
+            // focus/50 on focus.
+            Style::Cloudflare => field
+                .px_3()
+                .rounded(px(8.))
+                .bg(t.control)
+                .border_1()
+                .border_color(t.border)
+                .when(focused, |d| {
+                    d.shadow(vec![shadow(
+                        Rgba {
+                            a: 0.5,
+                            ..t.focus_ring
+                        },
+                        0.,
+                        0.,
+                        1.5,
+                    )])
+                })
+                .child(search_icon)
+                .child(input)
+                .children(hint),
+            // Geist's Input: a gray-alpha-400 ring, gray-alpha-600 and a
+            // 4 px halo on focus.
+            Style::Vercel => field
+                .rounded(px(6.))
+                .bg(t.control)
+                .border_1()
+                .border_color(t.border)
+                .when(focused, |d| {
+                    d.border_color(crate::theme::mix(t.border, t.text, 0.3))
+                        .shadow(vec![shadow(
+                            if t.dark {
+                                rgba(0xffffff3d)
+                            } else {
+                                rgba(0x00000029)
+                            },
+                            0.,
+                            0.,
+                            4.,
+                        )])
+                })
+                .child(search_icon)
+                .child(input)
+                .children(hint),
+            Style::Linear => field
+                .gap_1p5()
+                .px_2()
+                .rounded(px(6.))
+                .bg(t.control)
+                .border_1()
+                .border_color(t.border)
+                .when(focused, |d| d.border_color(t.accent))
+                .child(icon("search", 14., t.muted))
+                .child(input)
+                .children(hint),
+            // LemonInput: input fill, border-primary, border-secondary on
+            // focus.
+            Style::PostHog => field
+                .px_2()
+                .rounded(px(6.))
+                .bg(t.control)
+                .border_1()
+                .border_color(t.border)
+                .when(focused, |d| {
+                    d.border_color(crate::theme::mix(t.border, t.text, 0.3))
+                })
+                .child(search_icon)
+                .child(input)
                 .children(hint),
         }
     }
@@ -636,12 +1176,17 @@ impl Flick {
     /// one such as a magnet link or a path.
     pub(super) fn text_field(&self, input: &Entity<TextInput>, cx: &Context<Self>) -> Div {
         let t = cx.theme();
+        let height = if t.style.is_company() {
+            t.spec.field
+        } else {
+            28.
+        };
         div()
             .flex()
             .items_center()
             .min_w(px(0.))
-            .h(px(28.))
-            .px_2()
+            .h(px(height))
+            .px(px(if t.style.is_company() { 10. } else { 8. }))
             .rounded(px(t.radius))
             .bg(t.control)
             .border_1()
@@ -651,7 +1196,8 @@ impl Flick {
     }
 
     /// A segmented control: a macOS segmented control, a Windows selector
-    /// bar, or GNOME linked toggle buttons.
+    /// bar, GNOME linked toggle buttons, Kumo's segmented tabs, Geist's
+    /// Switch, Linear's view switcher, or Lemon UI's segmented button.
     pub(super) fn segmented<T: Copy + PartialEq + 'static>(
         &self,
         id: &'static str,
@@ -663,12 +1209,7 @@ impl Flick {
         let t = cx.theme();
         let on_select = Rc::new(on_select);
         let count = options.len();
-        let mut row = h_flex().flex_none();
-        row = match t.style {
-            Style::Mac => row.p(px(2.)).gap(px(2.)).rounded(px(7.)).bg(t.control),
-            Style::Windows => row.gap_1(),
-            Style::Gnome => row.gap(px(1.)),
-        };
+        let mut row = segmented_frame(t, h_flex().flex_none());
         for (index, (value, label)) in options.iter().copied().enumerate() {
             let on = value == selected;
             let on_select = on_select.clone();
@@ -689,50 +1230,8 @@ impl Flick {
                     cx.stop_propagation();
                     on_select(this, value, window, cx);
                 }));
-            let radius = match t.style {
-                Style::Mac => 5.,
-                Style::Windows => 4.,
-                Style::Gnome => 8.,
-            };
-            let item = self.focusable(item, &item_id, None, radius, (0., 0.), cx);
-            row = row.child(match t.style {
-                Style::Mac => item
-                    .h(px(22.))
-                    .px_3()
-                    .rounded(px(5.))
-                    .text_size(t.font(12.))
-                    .when(on, |d| d.bg(pressed(t)).shadow_xs())
-                    .child(label),
-                Style::Windows => item
-                    .relative()
-                    .h(px(34.))
-                    .px_3()
-                    .rounded(px(4.))
-                    .text_color(if on { t.text } else { t.muted })
-                    .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .hover(|s| s.bg(t.control_hover))
-                    .child(label)
-                    .when(on, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .bottom(px(2.))
-                                .w(px(16.))
-                                .h(px(3.))
-                                .rounded_full()
-                                .bg(t.accent),
-                        )
-                    }),
-                Style::Gnome => item
-                    .h(px(34.))
-                    .px_3()
-                    .font_weight(FontWeight::BOLD)
-                    .bg(if on { pressed(t) } else { t.control })
-                    .hover(|s| s.bg(t.control_hover))
-                    .when(index == 0, |d| d.rounded_l(px(8.)))
-                    .when(index + 1 == count, |d| d.rounded_r(px(8.)))
-                    .child(label),
-            });
+            let item = self.focusable(item, &item_id, None, segment_radius(t), (0., 0.), cx);
+            row = row.child(segmented_item(t, item, on, true, index, count).child(label));
         }
         row
     }
@@ -740,31 +1239,23 @@ impl Flick {
     /// An on/off switch in the selected style.
     pub(super) fn switch(
         &self,
-        id: &'static str,
+        id: impl Into<ElementId>,
         on: bool,
         cx: &Context<Self>,
         on_toggle: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let t = cx.theme();
-        let (width, height, knob) = match t.style {
-            Style::Mac => (34., 20., 16.),
-            Style::Windows => (40., 20., 12.),
-            Style::Gnome => (46., 26., 22.),
-        };
+        let look = switch_look(t, on);
+        let (width, height, knob) = t.spec.switch;
         let inset = (height - knob) / 2.;
-        let id = ElementId::from(id);
-        let (track, knob_color) = match (t.style, on) {
-            (_, true) => (
-                t.accent,
-                if t.style == Style::Windows {
-                    t.on_accent
-                } else {
-                    rgb(0xffffff)
-                },
-            ),
-            (Style::Windows, false) => (rgba(0x00000000), t.muted),
-            (_, false) => (t.control_hover, rgb(0xffffff)),
+        // The company styles' rings sit inside the track, so the knob keeps
+        // the same gap on both sides.
+        let edge = if t.style.is_company() && look.border.is_some() {
+            1.
+        } else {
+            0.
         };
+        let id = id.into();
         let el = div()
             .id(id.clone())
             .relative()
@@ -773,11 +1264,9 @@ impl Flick {
             .items_center()
             .w(px(width))
             .h(px(height))
-            .rounded_full()
-            .bg(track)
-            .when(t.style == Style::Windows && !on, |d| {
-                d.border_1().border_color(t.muted)
-            })
+            .rounded(px(look.radius.unwrap_or(height / 2.)))
+            .bg(look.track)
+            .when_some(look.border, |d, color| d.border_1().border_color(color))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -789,13 +1278,20 @@ impl Flick {
             }))
             .child(
                 div()
-                    .ml(px(if on { width - knob - inset } else { inset }))
+                    .ml(px(if on { width - knob - inset } else { inset } - edge))
                     .size(px(knob))
-                    .rounded_full()
-                    .bg(knob_color)
-                    .when(t.style != Style::Windows, |d| d.shadow_sm()),
+                    .rounded(px(look.knob_radius.unwrap_or(knob / 2.)))
+                    .bg(look.knob)
+                    .when(look.knob_shadow, |d| d.shadow_sm()),
             );
-        self.focusable(el, &id, None, height / 2., (0., 0.), cx)
+        self.focusable(
+            el,
+            &id,
+            None,
+            look.radius.unwrap_or(height / 2.),
+            (0., 0.),
+            cx,
+        )
     }
 
     /// A horizontal slider stepping through `range` by `step`. Click or drag
@@ -837,7 +1333,6 @@ impl Flick {
         let (down, moved, keyed) = (on_change.clone(), on_change.clone(), on_change);
         let at_move = at.clone();
         let element_id = ElementId::from(id);
-        let knob = 16.;
         let el = div()
             .id(element_id.clone())
             .relative()
@@ -852,34 +1347,7 @@ impl Flick {
                     .absolute()
                     .size_full(),
             )
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(4.))
-                    .rounded_full()
-                    .bg(t.control_hover)
-                    .child(
-                        div()
-                            .w(relative(fraction))
-                            .h_full()
-                            .rounded_full()
-                            .bg(t.accent),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(2. - knob / 2.))
-                            .left(relative(fraction))
-                            .ml(px(-knob / 2.))
-                            .size(px(knob))
-                            .rounded_full()
-                            .bg(rgb(0xffffff))
-                            .border_1()
-                            .border_color(t.border)
-                            .shadow_sm(),
-                    ),
-            )
+            .child(slider_track(t, fraction))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
@@ -997,7 +1465,7 @@ impl Flick {
 }
 
 /// A modal dialog: a dimmed backdrop that takes every click and scroll,
-/// and a centered panel with a title, body, and right-aligned actions.
+/// and a panel with a title, body, and right-aligned actions.
 pub(super) fn dialog(
     t: &Theme,
     id: &'static str,
@@ -1005,6 +1473,105 @@ pub(super) fn dialog(
     body: Vec<AnyElement>,
     actions: Div,
 ) -> AnyElement {
+    let title = title.into();
+    // Kumo dims with its recessed color and places dialogs near the top;
+    // the others center them over black.
+    let backdrop = match t.style {
+        Style::Cloudflare => Rgba { a: 0.8, ..t.inset },
+        Style::Vercel | Style::Linear | Style::PostHog => rgba(0x00000066),
+        _ => rgba(0x00000080),
+    };
+    let panel = v_flex()
+        .w(t.font(480.))
+        .max_w_full()
+        .rounded(px(t.card_radius))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.popover)
+        .shadow_lg()
+        .text_color(t.text);
+    let panel = match t.style {
+        // Geist's Modal: a 12 px material with a background-200 footer.
+        Style::Vercel => panel
+            .overflow_hidden()
+            .rounded(px(12.))
+            .bg(t.surface)
+            .child(
+                v_flex()
+                    .p_6()
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_size(t.font(24.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .children(body),
+            )
+            .child(
+                actions
+                    .px_6()
+                    .py_4()
+                    .bg(t.window)
+                    .border_t_1()
+                    .border_color(t.border),
+            ),
+        // LemonModal: header and footer divided by border-primary.
+        Style::PostHog => panel
+            .overflow_hidden()
+            .rounded(px(10.))
+            .bg(t.surface)
+            .child(
+                div()
+                    .px_4()
+                    .pt_4()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(t.border)
+                    .text_size(t.font(18.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(title),
+            )
+            .child(v_flex().p_4().gap_3().children(body))
+            .child(actions.px_4().py_3().border_t_1().border_color(t.border)),
+        Style::Cloudflare => panel
+            .w(t.font(512.))
+            .rounded(px(12.))
+            .bg(t.surface)
+            .p_6()
+            .gap_4()
+            .child(
+                div()
+                    .text_size(t.font(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .children(body)
+            .child(actions),
+        Style::Linear => panel
+            .rounded(px(12.))
+            .p_5()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(t.font(15.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title),
+            )
+            .children(body)
+            .child(actions.mt_1()),
+        _ => panel
+            .p_5()
+            .gap_4()
+            .child(
+                div()
+                    .text_size(t.font(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .children(body)
+            .child(actions),
+    };
     // Deferred above menus, tooltips, and the command center, which are
     // deferred too, so nothing can be clicked over a dialog.
     let overlay = div()
@@ -1015,54 +1582,40 @@ pub(super) fn dialog(
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgba(0x00000080))
+        .when(t.style == Style::Cloudflare, |d| d.items_start().pt_16())
+        .bg(backdrop)
         .occlude()
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(
-            v_flex()
-                .w(t.font(480.))
-                .max_w_full()
-                .p_5()
-                .gap_4()
-                .rounded(px(t.card_radius))
-                .border_1()
-                .border_color(t.border)
-                .bg(t.popover)
-                .shadow_lg()
-                .text_color(t.text)
-                .child(
-                    div()
-                        .text_size(t.font(18.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title.into()),
-                )
-                .children(body)
-                .child(actions),
-        );
+        .child(panel);
     deferred(overlay).with_priority(5).into_any_element()
 }
 
-/// A grouped list: a macOS inset group, Windows settings cards, or a GNOME
-/// boxed list.
+/// A grouped list: a macOS inset group, Windows settings cards, a GNOME
+/// boxed list, Kumo's layer card, a Geist card, or a bordered Linear or
+/// Lemon UI container.
 pub(super) fn group(t: &Theme, rows: Vec<AnyElement>) -> Div {
     let mut list = v_flex().w_full();
+    let card = |list: Div, radius: f32| {
+        list.rounded(px(radius))
+            .bg(t.surface)
+            .border_1()
+            .border_color(t.border)
+            .overflow_hidden()
+    };
     list = match t.style {
-        Style::Mac => list
-            .rounded(px(10.))
-            .bg(t.surface)
-            .border_1()
-            .border_color(t.border)
-            .overflow_hidden(),
+        Style::Mac => card(list, 10.),
         Style::Windows => list.gap_1(),
-        Style::Gnome => list
-            .rounded(px(12.))
-            .bg(t.surface)
-            .border_1()
-            .border_color(t.border)
-            .shadow_xs()
-            .overflow_hidden(),
+        Style::Gnome => card(list, 12.).shadow_xs(),
+        Style::Cloudflare => card(list, 8.).shadow_xs(),
+        Style::Vercel => card(list, 6.),
+        Style::Linear => card(list, 8.),
+        Style::PostHog => card(list, 6.),
+    };
+    let divider = match t.style {
+        Style::Cloudflare | Style::Vercel | Style::Linear => t.hairline,
+        _ => t.border,
     };
     for (index, row) in rows.into_iter().enumerate() {
         let cell = div().w_full();
@@ -1074,7 +1627,7 @@ pub(super) fn group(t: &Theme, rows: Vec<AnyElement>) -> Div {
                 .border_color(t.border)
                 .child(row),
             _ => cell
-                .when(index > 0, |d| d.border_t_1().border_color(t.border))
+                .when(index > 0, |d| d.border_t_1().border_color(divider))
                 .child(row),
         });
     }
@@ -1089,10 +1642,13 @@ pub(super) fn row(
     detail: Option<SharedString>,
     trailing: impl IntoElement,
 ) -> Div {
-    let (x, y, min_height) = match t.style {
-        Style::Mac => (12., 9., 44.),
-        Style::Windows => (16., 12., 64.),
-        Style::Gnome => (14., 10., 56.),
+    let (x, y, min_height) = t.spec.row;
+    let (title_weight, detail_size) = match t.style {
+        Style::Mac | Style::Windows | Style::Gnome => (None, t.text_size - 1.5),
+        Style::Cloudflare => (Some(FontWeight::MEDIUM), 13.),
+        Style::Vercel => (Some(FontWeight::MEDIUM), 14.),
+        Style::Linear => (Some(FontWeight::MEDIUM), 12.),
+        Style::PostHog => (Some(FontWeight::SEMIBOLD), 13.),
     };
     h_flex()
         .w_full()
@@ -1113,12 +1669,13 @@ pub(super) fn row(
                     div()
                         .overflow_hidden()
                         .whitespace_nowrap()
+                        .when_some(title_weight, |d, weight| d.font_weight(weight))
                         .child(title.into()),
                 )
                 .when_some(detail, |d, detail| {
                     d.child(
                         div()
-                            .text_size(t.font(t.text_size - 1.5))
+                            .text_size(t.font(detail_size))
                             .text_color(t.muted)
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -1141,40 +1698,65 @@ pub(super) fn section_title(t: &Theme, text: impl Into<SharedString>) -> Div {
             .text_size(t.font(14.))
             .font_weight(FontWeight::SEMIBOLD),
         Style::Gnome => heading.text_size(t.font(15.)).font_weight(FontWeight::BOLD),
+        // Kumo's heading3: text-lg, semibold.
+        Style::Cloudflare => heading
+            .mb_3()
+            .text_size(t.font(16.))
+            .font_weight(FontWeight::SEMIBOLD),
+        // Geist's heading-20.
+        Style::Vercel => heading
+            .mb_3()
+            .text_size(t.font(20.))
+            .font_weight(FontWeight::SEMIBOLD),
+        Style::Linear => heading
+            .text_size(t.font(14.))
+            .font_weight(FontWeight::SEMIBOLD),
+        Style::PostHog => heading.text_size(t.font(16.)).font_weight(FontWeight::BOLD),
     }
     .child(text.into())
 }
 
-/// An inline message: an InfoBar on Windows, a banner elsewhere.
+/// An inline message: an InfoBar on Windows, Kumo's Banner, Geist's Note,
+/// Lemon UI's LemonBanner, or a banner elsewhere.
 pub(super) fn notice(t: &Theme, error: bool, text: impl Into<SharedString>) -> Div {
-    let (tint, accent) = if error {
-        (
-            Rgba {
-                a: 0.14,
-                ..t.danger
-            },
-            t.danger,
-        )
-    } else {
-        (t.accent_tint(0.12), t.accent)
+    let tone = if error { t.danger } else { t.accent };
+    let tint = |alpha: f32| Rgba { a: alpha, ..tone };
+    let (tint, border, radius, icon_color) = match t.style {
+        Style::Mac => (tint(if error { 0.14 } else { 0.12 }), t.border, 8., tone),
+        Style::Windows => (tint(if error { 0.14 } else { 0.12 }), t.border, 6., tone),
+        Style::Gnome => (tint(if error { 0.14 } else { 0.12 }), t.border, 12., tone),
+        // Kumo's info banner is blue-tinted and borderless.
+        Style::Cloudflare => (tint(0.1), tint(0.), 8., tone),
+        // Geist's Note: a tinted fill with a stronger border of the same hue;
+        // the default note is gray.
+        Style::Vercel if error => (tint(0.08), tint(0.35), 6., tone),
+        Style::Vercel => (t.surface, t.border, 6., t.text),
+        Style::Linear => (t.surface, t.border, 8., if error { tone } else { t.muted }),
+        // LemonBanner: an info banner is a plain bordered fill.
+        Style::PostHog if error => (tint(0.1), tint(0.5), 6., tone),
+        Style::PostHog => (t.surface, t.border, 6., t.muted),
+    };
+    let (x, y) = match t.style {
+        Style::Cloudflare => (16., 12.),
+        Style::PostHog => (12., 10.),
+        _ => (12., 8.),
     };
     h_flex()
         .w_full()
         .gap_3()
-        .px_3()
-        .py_2()
-        .rounded(px(match t.style {
-            Style::Mac => 8.,
-            Style::Windows => 6.,
-            Style::Gnome => 12.,
-        }))
+        .px(px(x))
+        .py(px(y))
+        .rounded(px(radius))
         .bg(tint)
         .border_1()
-        .border_color(t.border)
+        .border_color(border)
+        .when(t.style == Style::PostHog, |d| {
+            d.font_weight(FontWeight::MEDIUM)
+        })
         .child(icon(
             if error { "circle-alert" } else { "info" },
             16.,
-            accent,
+            icon_color,
         ))
         .child(
             div()
@@ -1183,6 +1765,88 @@ pub(super) fn notice(t: &Theme, error: bool, text: impl Into<SharedString>) -> D
                 .text_size(t.font(t.text_size - 1.))
                 .child(text.into()),
         )
+}
+
+/// A keyboard shortcut hint, such as ⌘K.
+pub(super) fn kbd(t: &Theme, text: impl Into<SharedString>) -> Div {
+    let base = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(t.font(11.))
+        .text_color(t.muted);
+    match t.style {
+        Style::Mac | Style::Windows | Style::Gnome => base
+            .px_1()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(t.border),
+        Style::Cloudflare => base
+            .px_1p5()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.surface),
+        // Geist's KeyboardInput: Geist Mono on background-100.
+        Style::Vercel => base
+            .h(px(20.))
+            .px_1()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.surface)
+            .font_family(t.mono.clone())
+            .text_size(t.font(12.)),
+        Style::Linear => base.h(px(18.)).px_1().rounded(px(4.)).bg(t.inset),
+        Style::PostHog => base
+            .px_1()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(t.border)
+            .border_b_2()
+            .bg(t.surface),
+    }
+    .child(text.into())
+}
+
+/// A menu or popover panel in the selected style.
+pub(super) fn popover(t: &Theme) -> Div {
+    let panel = v_flex()
+        .bg(t.popover)
+        .border_1()
+        .border_color(t.border)
+        .rounded(px(t.spec.menu_radius))
+        .text_color(t.text);
+    match t.style {
+        // Kumo's dropdown: rounded-lg, shadow-lg, a line ring, 6 px inset.
+        Style::Cloudflare => panel.p_1p5().shadow_lg(),
+        // Geist's material-menu: 12 px corners, 8 px inset.
+        Style::Vercel => panel.p_2().shadow_lg(),
+        Style::Linear => panel
+            .p_1()
+            .when(t.dark, |d| d.border_color(rgba(0xffffff14)))
+            .shadow_lg(),
+        Style::PostHog => panel.p_1().shadow_md(),
+        _ => panel.p_1().shadow_lg(),
+    }
+}
+
+/// One row of a [`popover`] menu: padding, corners, and hover.
+pub(super) fn menu_item(t: &Theme, item: Stateful<Div>) -> Stateful<Div> {
+    let hover = t.selection;
+    let item = item.hover(move |s| s.bg(hover)).cursor_pointer();
+    match t.style {
+        Style::Cloudflare => item.gap_2().px_2().py_1p5().rounded(px(6.)),
+        Style::Vercel => item.gap_2().px_2().h(px(40.)).rounded(px(6.)),
+        Style::Linear => item
+            .gap_2()
+            .px_2()
+            .h(px(30.))
+            .rounded(px(5.))
+            .text_size(t.font(13.)),
+        Style::PostHog => item.gap_1p5().px_1p5().h(px(30.)).rounded(px(6.)),
+        _ => item.gap_2().px_2().py_1p5().rounded(px(t.radius)),
+    }
 }
 
 /// Vertical hit-area padding that brings an icon button of `size` to

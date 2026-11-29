@@ -6,6 +6,58 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Company design systems on 2026-11-29
+
+Tested branch `t3/add-tech-company-themes`, based on `ebd325f` and then rebased onto `5260f9b` (the picture-in-picture fix). After the rebase, `cargo fmt --all -- --check`, both clippy configurations with `-D warnings`, and both test runs passed again with the same counts as below; nothing was captured or played again after the rebase. It adds four interface styles beside macOS, Windows 11, and GNOME. Each follows a company's product, not just its colors.
+
+| Style | Shell | Controls | Type and icons |
+|---|---|---|---|
+| Cloudflare (Kumo) | 260 px sidebar with a 58 px header, labeled groups, and a footer; breadcrumb bar with search; page title with a description | Gradient blue primary buttons, squircle switches, recessed segmented tabs, raised-range slider, top-anchored dialogs over a gray scrim | Inter, Phosphor |
+| Vercel (Geist) | Sidebar with a scope switcher; slash breadcrumbs; 32 px page titles on a background-200 canvas | Black and white buttons, Geist's segmented Switch, blue toggles, a modal with a footer bar, inverted tooltips | Geist, Geist Mono, Lucide |
+| Linear | Sidebar on the window background with a workspace switcher; the page as an inset, bordered, rounded panel | 28 px controls, indigo accents, a compact view switcher | Inter at 13 px, Lucide |
+| PostHog (Lemon UI) | 215 px navigation bar with a project switcher; scene header with breadcrumbs; title section with a divider | Framed Lemon buttons, LemonSwitch, joined segmented buttons, LemonModal, LemonBanner | System font or RoundHog, PostHog's icons |
+
+Each style also has its own player bar:
+- Cloudflare: a floating Kumo bar with a Meter-style timeline.
+- Vercel: a Geist panel with Geist Mono times.
+- Linear: one compact bar.
+- PostHog: a docked bar modeled on its session replay controller, with the seekbar across the top.
+
+Menus, the search menu, the command palette, cards' small buttons, checkboxes, notices, onboarding, and the Settings previews follow each style too. In every style, the app now draws its real icon, the firefly from `docs/brand/flick-app-icon.svg`, where it used to draw a gradient square with a play triangle.
+
+Sizes that differ between styles moved into `theme::Spec`, and a test keeps the platform styles' values unchanged. Sources, read on 2026-11-29:
+- Kumo: `theme-kumo.css` and components in `cloudflare/kumo`.
+- Geist: the `--ds-*` tokens and component markup on vercel.com/geist.
+- Linear: the tokens in linear.app's stylesheets.
+- PostHog: `base.scss`, the navigation bar, button primitives, Lemon UI, and session replay controller in `PostHog/posthog`.
+
+Vercel's changelog says its dashboard moved to a sidebar in February 2026 but gives no visual specs, so that layout is built from Geist's components. Same Mac mini as the entries below: no Xcode, no installed libmpv, and the screen was locked.
+
+- `cargo fmt --all -- --check`, `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings`, and `cargo clippy --locked --no-default-features --all-targets -- -D warnings`: passed.
+- `cargo test --locked --features runtime-shaders --all-targets`: 141 library unit tests (1 ignored), 334 desktop unit tests (17 ignored), 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests, all passed. `cargo test --locked --no-default-features --all-targets` also passed. Earlier on this branch, `remote_serve::tests::an_opened_code_pairs_through_v1_pair_once` failed once in a full run. It passed five times alone and in every later run, and this branch does not change `src/remote_serve.rs`. New or extended tests:
+  - `palettes_meet_wcag_aa` covers all seven styles, light and dark, every accent, and high contrast, including PostHog's framed button labels.
+  - Each company style keeps its own tokens, fonts, and icon set.
+  - The platform styles' sizes are unchanged.
+  - Every icon loads in every icon set, falling back where PostHog has none.
+  - The app icon's colors are swapped for GPUI's SVG path (see below).
+- `packaging/macos/test-package-script.sh`: 34 checks passed and 1 failed. The passing checks include the license check, which now also expects `Geist-OFL.txt` and the four icon licenses. The failing check is "embedded prefix strings are reported", and it fails the same way on an unmodified copy of `ebd325f`.
+- Desktop build and playback: `cargo build --features runtime-shaders --bin flick` ran with temporary `FLICK_SETTINGS_PATH` and `FLICK_DATA_DIR`. A temporary, uncommitted hook in `ui.rs` set the style, scheme, and page from a command file, opened videos, and forced frames while the screen was locked. The hook has been removed and the tree rebuilt.
+  - libmpv came from IINA 1.5.1's DMG (SHA-256 `f414507e…598cd`, Developer ID signature verified, team `67CQ77V27R`). It was copied to a temporary folder and used through `FLICK_MPV_LIBRARY` and `DYLD_LIBRARY_PATH`. Launching through `/usr/bin/nohup` strips `DYLD_*`, so libmpv failed to load that way; starting Flick directly worked.
+  - Seven local clips came from `scripts/make-test-video.sh`. Posters were drawn from them, and the player played them with null audio.
+  - Captured in every company style: Home and Settings in light and dark, the player bar in light and dark while a clip played, All Videos, the Delete File dialog, and the first onboarding step.
+- Found and fixed while checking:
+  - Linear's page panel sat in a block wrapper, so rows did not span its width and their controls hugged the labels. It is now a flex row.
+  - The small Remove and Delete buttons on cards were full height in the company styles. They now use each system's small button size.
+  - PostHog's seek buttons mixed icon families, and its fullscreen button showed an expand icon. They now use PostHog's own `IconSkipBackward` (mirrored for forward) and `IconFullScreen`.
+  - The converted PostHog checkmark drew its clip rectangle as a filled square. The converter now drops clip paths.
+  - Geist Mono was bundled but never registered, so Vercel's times fell back to another font. It is now registered, and a later capture of the Vercel player shows its times in Geist Mono.
+  - GPUI 0.2.2 converts PNG and JPEG frames to BGRA but not SVG ones, so the app icon first drew with red and blue exchanged: a blue play button and pink wings. The icon's colors are now exchanged before drawing, and the welcome page shows the amber and lavender of the Dock icon.
+- Not done:
+  - Nothing was clicked, hovered, or typed. Hover, pressed, and keyboard focus states were not seen.
+  - Not captured in the company styles: the search menu, the card menu, the command palette, and the Downloads, History, Shows, and Keyboard Shortcuts pages.
+  - The PostHog player icons were captured again after their fixes, but the PostHog checkmark was not.
+  - Windows and Linux are unverified, including the drawn window controls these styles use there and whether those platforms' text systems pick the bundled static weights.
+
 ### Picture in picture stayed open after Back to Flick on 2026-11-29
 
 Reported on the MacBook Pro: after Back to Flick in the picture-in-picture window, the main window played the video, but the small window stayed open and kept drawing frames. That window's Back to Flick button and Escape run inside GPUI's update of that same window, so `close_pip`'s `handle.update(...remove_window())` failed silently. GPUI takes a window out of its map while updating it. Flick had already cleared `pip`. The window is now removed in an `App::defer` callback, after the event is handled.
@@ -22,6 +74,8 @@ Tested on branch `t3/fix-pip-stays-open` from `ebd325f`, on the Mac mini, whose 
   - `cargo clippy --locked --no-default-features --all-targets -- -D warnings` and `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` passed.
   - The `--no-default-features` and `runtime-shaders` test runs passed: 141 library unit tests (1 ignored), 329 desktop unit tests (17 ignored), 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests. No test covers this window; GPUI's test support is not enabled in this crate.
 - Not done: nobody clicked the real window, and nothing played. The MacBook Pro was in use, so the fix was not installed there.
+
+### Search menu, delete dialog, and Downloads rows on 2026-11-28
 
 Tested branch `t3/fix-delete-search-download-ux`, rebased onto `2e266b2` after the IINA parity work merged. It fixes four reported problems:
 

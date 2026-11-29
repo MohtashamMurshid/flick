@@ -1,8 +1,11 @@
-//! Interface styles that follow macOS, Windows 11, and GNOME conventions.
+//! Interface styles. Three follow the macOS, Windows 11, and GNOME
+//! conventions. Four follow a company's design system: Cloudflare's Kumo,
+//! Vercel's Geist, Linear's app, and PostHog's Lemon UI.
 //!
-//! A style changes window chrome, controls, colors, typography, and metrics.
-//! Pages and playback behavior stay the same in every style.
+//! A style changes the window shell, controls, colors, typography, icons,
+//! and metrics. Pages and playback behavior stay the same in every style.
 
+use crate::assets::IconSet;
 use gpui::{App, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px, rgb, rgba};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -15,6 +18,11 @@ pub enum StyleChoice {
     Mac,
     Windows,
     Gnome,
+    Cloudflare,
+    Vercel,
+    Linear,
+    #[serde(rename = "posthog")]
+    PostHog,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -207,11 +215,29 @@ fn finite_clamp(value: f32, (min, max): (f32, f32), fallback: f32) -> f32 {
     }
 }
 
+/// The design an interface follows.
+///
+/// The company styles come from each company's published sources, read on
+/// 2026-11-29:
+/// - Cloudflare: Kumo, Cloudflare's component library (github.com/cloudflare/kumo):
+///   `theme-kumo.css` and the button, sidebar, tabs, switch, slider,
+///   dialog, dropdown, tooltip, and layer card components.
+/// - Vercel: Geist, from the `--ds-*` tokens and component markup on
+///   vercel.com/geist.
+/// - Linear: the `--color-*`, type, and radius tokens in linear.app's
+///   stylesheets.
+/// - PostHog: `frontend/src/styles/base.scss`, the navigation bar, button
+///   primitives, Lemon UI components, and session replay controller in
+///   github.com/PostHog/posthog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
     Mac,
     Windows,
     Gnome,
+    Cloudflare,
+    Vercel,
+    Linear,
+    PostHog,
 }
 
 impl Style {
@@ -230,6 +256,28 @@ impl Style {
             Self::Mac => "macOS",
             Self::Windows => "Windows",
             Self::Gnome => "GNOME",
+            Self::Cloudflare => "Cloudflare",
+            Self::Vercel => "Vercel",
+            Self::Linear => "Linear",
+            Self::PostHog => "PostHog",
+        }
+    }
+
+    /// Whether this style follows a company's design system rather than a
+    /// platform's.
+    pub fn is_company(self) -> bool {
+        matches!(
+            self,
+            Self::Cloudflare | Self::Vercel | Self::Linear | Self::PostHog
+        )
+    }
+
+    pub fn icons(self) -> IconSet {
+        match self {
+            Self::Mac | Self::Windows | Self::Gnome => IconSet::Default,
+            Self::Cloudflare => IconSet::Phosphor,
+            Self::Vercel | Self::Linear => IconSet::Lucide,
+            Self::PostHog => IconSet::PostHog,
         }
     }
 }
@@ -241,6 +289,10 @@ impl StyleChoice {
             Self::Mac => Style::Mac,
             Self::Windows => Style::Windows,
             Self::Gnome => Style::Gnome,
+            Self::Cloudflare => Style::Cloudflare,
+            Self::Vercel => Style::Vercel,
+            Self::Linear => Style::Linear,
+            Self::PostHog => Style::PostHog,
         }
     }
 }
@@ -413,6 +465,11 @@ pub struct Fonts {
     mac: SharedString,
     windows: SharedString,
     gnome: SharedString,
+    /// PostHog's RoundHog when installed, else the next font in PostHog's
+    /// stack that this platform has: -apple-system, then Inter.
+    posthog: SharedString,
+    /// A monospaced family for times and key hints.
+    mono: SharedString,
 }
 
 impl Global for Fonts {}
@@ -435,6 +492,16 @@ impl Fonts {
                 .find(|family| names.contains(**family))
                 .map_or_else(|| "Inter".into(), |family| (*family).to_owned().into())
         };
+        let mono = [
+            "SF Mono",
+            "Menlo",
+            "Cascadia Mono",
+            "Consolas",
+            "DejaVu Sans Mono",
+        ]
+        .iter()
+        .find(|family| names.contains(**family))
+        .map_or_else(|| "Geist Mono".into(), |family| (*family).to_owned().into());
         Self {
             mac: pick(cfg!(target_os = "macos"), &["SF Pro Text", "SF Pro"]),
             windows: pick(
@@ -442,6 +509,143 @@ impl Fonts {
                 &["Segoe UI Variable Text", "Segoe UI"],
             ),
             gnome: pick(false, &["Adwaita Sans", "Cantarell"]),
+            posthog: if names.contains("RoundHog") {
+                "RoundHog".into()
+            } else {
+                pick(cfg!(target_os = "macos"), &[])
+            },
+            mono,
+        }
+    }
+
+    /// The interface font and monospaced font for a style.
+    fn for_style(&self, style: Style) -> (SharedString, SharedString) {
+        let mono = self.mono.clone();
+        match style {
+            Style::Mac => (self.mac.clone(), mono),
+            Style::Windows => (self.windows.clone(), mono),
+            Style::Gnome => (self.gnome.clone(), mono),
+            // Kumo's documentation and Linear set Inter, which Flick bundles.
+            Style::Cloudflare | Style::Linear => ("Inter".into(), mono),
+            // Geist and Geist Mono are bundled.
+            Style::Vercel => ("Geist".into(), "Geist Mono".into()),
+            Style::PostHog => (self.posthog.clone(), mono),
+        }
+    }
+}
+
+/// Sizes that differ between design systems, used by the shared controls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spec {
+    /// Text button height and horizontal padding.
+    pub button: (f32, f32),
+    /// Square icon button size.
+    pub icon_button: f32,
+    /// Text field and search field height.
+    pub field: f32,
+    /// Switch width, height, and knob size.
+    pub switch: (f32, f32, f32),
+    /// Checkbox size and corner radius.
+    pub checkbox: (f32, f32),
+    /// Sidebar item height, corner radius, gap before the label, and icon
+    /// size.
+    pub nav: (f32, f32, f32, f32),
+    /// Grouped-list row padding, horizontal and vertical, and minimum height.
+    pub row: (f32, f32, f32),
+    /// Corner radius of menus and popovers.
+    pub menu_radius: f32,
+    /// Size of the page title above page content, or 0 where the toolbar or
+    /// header bar shows it.
+    pub page_title: f32,
+}
+
+impl Spec {
+    pub fn of(style: Style) -> Self {
+        match style {
+            Style::Mac => Self {
+                button: (26., 10.),
+                icon_button: 28.,
+                field: 28.,
+                switch: (34., 20., 16.),
+                checkbox: (14., 4.),
+                nav: (28., 7., 8., 16.),
+                row: (12., 9., 44.),
+                menu_radius: 9.,
+                page_title: 0.,
+            },
+            Style::Windows => Self {
+                button: (32., 14.),
+                icon_button: 34.,
+                field: 32.,
+                switch: (40., 20., 12.),
+                checkbox: (20., 4.),
+                nav: (36., 4., 14., 18.),
+                row: (16., 12., 64.),
+                menu_radius: 8.,
+                page_title: 28.,
+            },
+            Style::Gnome => Self {
+                button: (34., 14.),
+                icon_button: 34.,
+                field: 34.,
+                switch: (46., 26., 22.),
+                checkbox: (18., 5.),
+                nav: (36., 6., 12., 18.),
+                row: (14., 10., 56.),
+                menu_radius: 12.,
+                page_title: 0.,
+            },
+            // Kumo: h-9 buttons and inputs, size-8.5 icon buttons, a
+            // 42x26 switch, min-h-8.5 sidebar items, text-2xl page titles.
+            Style::Cloudflare => Self {
+                button: (36., 12.),
+                icon_button: 34.,
+                field: 36.,
+                switch: (42., 26., 20.),
+                checkbox: (16., 4.),
+                nav: (34., 8., 10., 18.),
+                row: (16., 14., 56.),
+                menu_radius: 8.,
+                page_title: 24.,
+            },
+            // Geist: 32 px small buttons and inputs, a 36x20 toggle,
+            // heading-32 page titles.
+            Style::Vercel => Self {
+                button: (32., 12.),
+                icon_button: 32.,
+                field: 32.,
+                switch: (36., 20., 16.),
+                checkbox: (16., 4.),
+                nav: (32., 6., 8., 16.),
+                row: (24., 16., 64.),
+                menu_radius: 12.,
+                page_title: 32.,
+            },
+            // Linear: 28 px controls, 13 px type, a small pill toggle.
+            Style::Linear => Self {
+                button: (28., 12.),
+                icon_button: 28.,
+                field: 28.,
+                switch: (28., 16., 12.),
+                checkbox: (14., 4.),
+                nav: (28., 6., 8., 16.),
+                row: (16., 12., 52.),
+                menu_radius: 8.,
+                page_title: 20.,
+            },
+            // Lemon UI: 30 px button faces on a 3 px frame, LemonSwitch's
+            // 13 px handle, the 215 px navigation bar.
+            Style::PostHog => Self {
+                button: (30., 10.),
+                icon_button: 30.,
+                field: 34.,
+                switch: (28., 15., 13.),
+                checkbox: (16., 4.),
+                nav: (30., 6., 8., 16.),
+                row: (16., 12., 52.),
+                menu_radius: 6.,
+                page_title: 20.,
+            },
         }
     }
 }
@@ -451,6 +655,8 @@ pub struct Theme {
     pub style: Style,
     pub dark: bool,
     pub font: SharedString,
+    /// Times, sizes, and key hints.
+    pub mono: SharedString,
     /// Body text size before [`Theme::font`] applies the text scale.
     pub text_size: f32,
     /// The user's text size, as a multiple of each style's sizes.
@@ -458,6 +664,7 @@ pub struct Theme {
     pub high_contrast: bool,
     /// Show changes without fades or slides.
     pub reduce_motion: bool,
+    pub spec: Spec,
     /// Page content background.
     pub window: Rgba,
     /// Title bar and Windows Mica backdrop.
@@ -470,7 +677,11 @@ pub struct Theme {
     pub control: Rgba,
     pub control_hover: Rgba,
     pub selection: Rgba,
+    /// A recessed fill behind segmented controls and slider tracks.
+    pub inset: Rgba,
     pub border: Rgba,
+    /// A fainter divider than [`Theme::border`].
+    pub hairline: Rgba,
     pub text: Rgba,
     pub muted: Rgba,
     /// Fills behind [`Theme::on_accent`] labels, selection marks, and bars.
@@ -540,11 +751,35 @@ pub fn apply(cx: &mut App, appearance: &Appearance) {
             .try_global::<SystemPreferences>()
             .is_some_and(|prefs| prefs.reduce_motion),
     };
+    crate::assets::set_icon_set(theme.style.icons());
     cx.set_global(theme);
 }
 
 impl Theme {
     pub fn new(style: Style, dark: bool, accent: Option<u32>, fonts: &Fonts) -> Self {
+        let mut theme = if style.is_company() {
+            Self::company(style, dark)
+        } else {
+            Self::platform(style, dark)
+        };
+        (theme.font, theme.mono) = fonts.for_style(style);
+        if let Some(accent) = accent {
+            theme.accent = rgb(accent);
+            theme.on_accent = rgb(if luminance(accent) > 0.55 {
+                0x000000
+            } else {
+                0xffffff
+            });
+        }
+        // Company styles keep their own link color unless an accent is chosen.
+        if accent.is_some() || !style.is_company() {
+            theme.accent_text = theme.accent;
+        }
+        theme.meet_contrast(TEXT_CONTRAST);
+        theme
+    }
+
+    fn platform(style: Style, dark: bool) -> Self {
         let mut theme = match (style, dark) {
             (Style::Mac, true) => Self {
                 window: rgb(0x1e1e20),
@@ -642,22 +877,226 @@ impl Theme {
                 on_accent: rgb(0xffffff),
                 ..Self::base(style, dark)
             },
+            _ => return Self::company(style, dark),
         };
-        theme.font = match style {
-            Style::Mac => fonts.mac.clone(),
-            Style::Windows => fonts.windows.clone(),
-            Style::Gnome => fonts.gnome.clone(),
-        };
-        if let Some(accent) = accent {
-            theme.accent = rgb(accent);
-            theme.on_accent = rgb(if luminance(accent) > 0.55 {
-                0x000000
-            } else {
-                0xffffff
-            });
-        }
-        theme.meet_contrast(TEXT_CONTRAST);
+        theme.inset = theme.control;
+        theme.hairline = theme.border;
         theme
+    }
+
+    /// Each company's own tokens, named in the comments. `accent_text` is
+    /// the company's link color.
+    fn company(style: Style, dark: bool) -> Self {
+        let base = Self::base(style, dark);
+        match (style, dark) {
+            // Kumo. Interactive fills are `kumo-brand` blue, as in
+            // Cloudflare's dashboard; the orange is kept for the logo.
+            (Style::Cloudflare, false) => Self {
+                window: rgb(0xfbfbfb),        // kumo-canvas
+                chrome: rgb(0xfbfbfb),        // kumo-canvas
+                sidebar: rgb(0xffffff),       // kumo-base
+                surface: rgb(0xffffff),       // kumo-base
+                popover: rgb(0xffffff),       // kumo-control
+                control: rgb(0xffffff),       // kumo-control
+                control_hover: rgb(0xf5f5f5), // kumo-tint
+                selection: rgb(0xf5f5f5),     // kumo-tint
+                inset: rgb(0xf2f2f2),         // kumo-recessed
+                border: rgba(0x0a0a0a1a),     // kumo-line
+                hairline: rgb(0xe9e9e9),      // kumo-hairline
+                text: rgb(0x171717),          // neutral-900
+                muted: rgb(0x737373),         // kumo-subtle
+                accent: rgb(0x056dff),        // kumo-brand
+                on_accent: rgb(0xffffff),
+                accent_text: rgb(0x193cb8), // kumo-link
+                danger: rgb(0xc10007),      // kumo-danger text
+                ..base
+            },
+            (Style::Cloudflare, _) => Self {
+                window: rgb(0x030303),        // kumo-canvas
+                chrome: rgb(0x030303),        // kumo-canvas
+                sidebar: rgb(0x0f0f0f),       // kumo-base
+                surface: rgb(0x0f0f0f),       // kumo-base
+                popover: rgb(0x171717),       // kumo-control
+                control: rgb(0x171717),       // kumo-control
+                control_hover: rgb(0x262626), // kumo-tint
+                selection: rgb(0x262626),     // kumo-tint
+                inset: rgb(0x0b0b0b),         // kumo-recessed
+                border: rgb(0x333333),        // kumo-line
+                hairline: rgb(0x262626),      // kumo-hairline
+                text: rgb(0xf5f5f5),          // neutral-100
+                muted: rgb(0xa1a1a1),         // kumo-subtle
+                accent: rgb(0x0462e6),        // kumo-brand
+                on_accent: rgb(0xffffff),
+                accent_text: rgb(0x51a2ff), // kumo-link
+                danger: rgb(0xff6467),      // kumo-danger text
+                ..base
+            },
+            // Geist is monochrome: primary buttons are gray-1000 on
+            // background-100. Pages sit on background-200; cards, the
+            // sidebar, and the header on background-100.
+            (Style::Vercel, false) => Self {
+                window: rgb(0xfafafa),           // background-200
+                chrome: rgb(0xffffff),           // background-100
+                sidebar: rgb(0xffffff),          // background-100
+                surface: rgb(0xffffff),          // background-100
+                popover: rgb(0xffffff),          // material-menu
+                control: rgb(0xffffff),          // background-100
+                control_hover: rgba(0x0000000d), // gray-alpha-100
+                selection: rgba(0x00000014),     // gray-alpha-200
+                inset: rgb(0xf2f2f2),            // gray-100
+                border: rgba(0x00000014),        // gray-alpha-400
+                hairline: rgba(0x0000000d),      // gray-alpha-100
+                text: rgb(0x171717),             // gray-1000
+                muted: rgb(0x4d4d4d),            // gray-900
+                accent: rgb(0x171717),           // gray-1000
+                on_accent: rgb(0xffffff),
+                accent_text: rgb(0x0068d6), // blue-900
+                danger: rgb(0xcb2a2f),      // red-900
+                ..base
+            },
+            (Style::Vercel, _) => Self {
+                window: rgb(0x000000),           // background-200
+                chrome: rgb(0x0a0a0a),           // background-100
+                sidebar: rgb(0x0a0a0a),          // background-100
+                surface: rgb(0x0a0a0a),          // background-100
+                popover: rgb(0x0a0a0a),          // material-menu
+                control: rgb(0x0a0a0a),          // background-100
+                control_hover: rgba(0xffffff0f), // gray-alpha-100
+                selection: rgba(0xffffff17),     // gray-alpha-200
+                inset: rgb(0x1a1a1a),            // gray-100
+                border: rgba(0xffffff24),        // gray-alpha-400
+                hairline: rgba(0xffffff17),      // gray-alpha-200
+                text: rgb(0xededed),             // gray-1000
+                muted: rgb(0xa1a1a1),            // gray-900
+                accent: rgb(0xededed),           // gray-1000
+                on_accent: rgb(0x0a0a0a),
+                accent_text: rgb(0x52a8ff), // blue-900
+                danger: rgb(0xff6166),      // red-900
+                ..base
+            },
+            // Linear: the sidebar sits on the window background and the page
+            // is an inset panel with a border.
+            (Style::Linear, false) => Self {
+                window: rgb(0xffffff),  // bg-primary
+                chrome: rgb(0xf4f2f4),  // bg-tertiary
+                sidebar: rgb(0xf4f2f4), // bg-tertiary
+                surface: rgb(0xf9f8f9), // bg-secondary
+                popover: rgb(0xffffff), // bg-primary
+                control: rgb(0xffffff), // bg-primary
+                control_hover: rgba(0x0000000a),
+                selection: rgba(0x0000000f),
+                inset: rgb(0xeeedef),       // bg-quaternary
+                border: rgb(0xe4e2e4),      // border-secondary
+                hairline: rgb(0xe9e8ea),    // border-primary
+                text: rgb(0x282a30),        // text-primary
+                muted: rgb(0x6f6e77),       // text-tertiary
+                accent: rgb(0x5e6ad2),      // brand-bg
+                on_accent: rgb(0xffffff),   // brand-text
+                accent_text: rgb(0x5e6ad2), // brand-bg
+                ..base
+            },
+            (Style::Linear, _) => Self {
+                window: rgb(0x0f1011),     // bg-panel
+                chrome: rgb(0x08090a),     // bg-primary
+                sidebar: rgb(0x08090a),    // bg-primary
+                surface: rgb(0x141516),    // bg-level-2
+                popover: rgb(0x1c1c1f),    // bg-secondary
+                control: rgba(0xffffff0d), // bg-translucent
+                control_hover: rgba(0xffffff0d),
+                selection: rgba(0xffffff12),
+                inset: rgb(0x191a1b),       // bg-level-3
+                border: rgb(0x23252a),      // border-primary
+                hairline: rgb(0x18191a),    // line-tertiary
+                text: rgb(0xf7f8f8),        // text-primary
+                muted: rgb(0x8a8f98),       // text-tertiary
+                accent: rgb(0x5e6ad2),      // brand-bg
+                on_accent: rgb(0xffffff),   // brand-text
+                accent_text: rgb(0x828fff), // link-primary
+                danger: rgb(0xeb5757),
+                ..base
+            },
+            // PostHog swaps its orange accent for yellow in dark mode.
+            (Style::PostHog, false) => Self {
+                window: rgb(0xf3f4f0),           // bg-primary
+                chrome: rgb(0xf3f4f0),           // bg-primary
+                sidebar: rgb(0xe5e7df),          // bg-surface-tertiary
+                surface: rgb(0xffffff),          // bg-surface-primary
+                popover: rgb(0xffffff),          // bg-surface-popover
+                control: rgb(0xffffff),          // bg-fill-input
+                control_hover: rgba(0x00000013), // bg-fill-highlight-75
+                selection: rgba(0x0000000d),     // bg-fill-button-tertiary-active
+                inset: rgba(0x0000000d),         // bg-fill-highlight-50
+                border: rgb(0xdbded4),           // border-primary
+                hairline: rgb(0xdbded4),         // border-primary
+                text: rgb(0x0d0d0d),             // text-primary
+                muted: rgb(0x666666),            // text-tertiary
+                accent: rgb(0xf54e00),           // accent
+                on_accent: rgb(0xffffff),
+                accent_text: rgb(0xf54e00), // link-3000-light
+                ..base
+            },
+            (_, _) => Self {
+                window: rgb(0x17171c),           // bg-surface-secondary
+                chrome: rgb(0x17171c),           // bg-surface-secondary
+                sidebar: rgb(0x131316),          // bg-surface-tertiary
+                surface: rgb(0x232429),          // bg-surface-primary
+                popover: rgb(0x232429),          // bg-surface-popover
+                control: rgb(0x17171c),          // bg-fill-input
+                control_hover: rgba(0xffffff13), // bg-fill-highlight-inverse-75
+                selection: rgba(0xffffff0d),     // bg-fill-button-tertiary-active
+                inset: rgba(0xffffff0d),         // bg-fill-highlight-inverse-50
+                border: rgb(0x2f3037),           // border-primary
+                hairline: rgb(0x2f3037),         // border-primary
+                text: rgb(0xe6e6e6),             // text-primary
+                muted: rgb(0x999999),            // text-tertiary
+                accent: rgb(0xf8be2a),           // accent
+                on_accent: rgb(0x000000),
+                accent_text: rgb(0xf1a82c), // link-3000-dark
+                ..base
+            },
+        }
+    }
+
+    /// PostHog's Lemon UI buttons stand on a darker frame, like a key.
+    /// Other themes draw flat buttons.
+    pub fn button_frame(&self, primary: bool) -> Option<ButtonFrame> {
+        if self.style != Style::PostHog {
+            return None;
+        }
+        // From --primary-3000-* and --secondary-3000-* in base.scss. The
+        // light primary button is white on an amber frame.
+        Some(match (primary, self.dark) {
+            // `surface` is white and one of the backgrounds text meets
+            // contrast on, so `text` reads on this face.
+            (true, false) => ButtonFrame {
+                face: rgb(0xffffff),
+                label: self.text,
+                border: rgb(0xb17816),
+                border_hover: rgb(0x8e5b03),
+                frame: rgb(0xeb9d2a),
+            },
+            (true, true) => ButtonFrame {
+                face: self.accent,
+                label: self.on_accent,
+                border: rgb(0xb17816),
+                border_hover: rgb(0x8e5b03),
+                frame: rgb(0x926826),
+            },
+            (false, false) => ButtonFrame {
+                face: self.surface,
+                label: self.text,
+                border: rgb(0xcccccc),
+                border_hover: rgb(0xaaaaaa),
+                frame: rgb(0xe1dddd),
+            },
+            (false, true) => ButtonFrame {
+                face: self.surface,
+                label: self.text,
+                border: rgb(0x4a4c52),
+                border_hover: rgb(0x5e6064),
+                frame: rgb(0x323232),
+            },
+        })
     }
 
     /// Adjusts lightness, keeping each hue, until text reaches `text` contrast
@@ -667,7 +1106,7 @@ impl Theme {
         let backgrounds = self.backgrounds();
         self.text = ensure_contrast(self.text, &backgrounds, text);
         self.muted = ensure_contrast(self.muted, &backgrounds, text);
-        self.accent_text = ensure_contrast(self.accent, &backgrounds, text);
+        self.accent_text = ensure_contrast(self.accent_text, &backgrounds, text);
         // Accent fills carry labels and also mark progress and selection, so
         // they need contrast with both. Flip the label color if one fill
         // cannot satisfy both with the preferred label.
@@ -687,13 +1126,17 @@ impl Theme {
         } else {
             self.accent = ensure_contrast(self.accent, &[self.on_accent], text);
         }
-        // Fluent draws a high-contrast primary-color focus visual; macOS and
-        // libadwaita tint it with the accent.
+        // Fluent draws a high-contrast primary-color focus visual. Geist's
+        // ring is always blue (blue-700, or blue-900 in dark mode). The other
+        // styles, Kumo's `ring-kumo-brand` among them, tint it with the accent.
         self.focus_ring = match self.style {
             Style::Windows => self.text,
-            Style::Mac | Style::Gnome => {
-                ensure_contrast(self.accent, &backgrounds, GRAPHIC_CONTRAST)
-            }
+            Style::Vercel => ensure_contrast(
+                rgb(if self.dark { 0x52a8ff } else { 0x0072f5 }),
+                &backgrounds,
+                GRAPHIC_CONTRAST,
+            ),
+            _ => ensure_contrast(self.accent, &backgrounds, GRAPHIC_CONTRAST),
         };
     }
 
@@ -732,15 +1175,30 @@ impl Theme {
             Style::Mac => (6., 9., 12., 52., 208.),
             Style::Windows => (4., 8., 8., 40., 232.),
             Style::Gnome => (6., 12., 12., 46., 220.),
+            // Kumo: rounded-lg controls and cards, a 48 px breadcrumb bar,
+            // and a 16.25rem sidebar.
+            Style::Cloudflare => (8., 8., 12., 48., 260.),
+            // Geist: --geist-radius 6 px, 12 px raised materials.
+            Style::Vercel => (6., 12., 12., 48., 240.),
+            // Linear: 6 px controls, 8 px cards, a 232 px sidebar.
+            Style::Linear => (6., 8., 12., 44., 232.),
+            // Lemon UI: --radius 6 px, --radius-lg 10 px, a 215 px navbar.
+            Style::PostHog => (6., 10., 10., 40., 215.),
+        };
+        let text_size = match style {
+            Style::Mac | Style::Linear => 13.,
+            _ => 14.,
         };
         Self {
             style,
             dark,
             font: "Inter".into(),
-            text_size: if style == Style::Mac { 13. } else { 14. },
+            mono: "Geist Mono".into(),
+            text_size,
             text_scale: 1.,
             high_contrast: false,
             reduce_motion: false,
+            spec: Spec::of(style),
             window: rgb(0),
             chrome: rgb(0),
             sidebar: rgb(0),
@@ -749,7 +1207,9 @@ impl Theme {
             control: rgb(0),
             control_hover: rgb(0),
             selection: rgb(0),
+            inset: rgb(0),
             border: rgb(0),
+            hairline: rgb(0),
             text: rgb(0),
             muted: rgb(0),
             accent: rgb(0),
@@ -779,12 +1239,34 @@ impl Theme {
     }
 }
 
+/// Colors for a button drawn on a frame. See [`Theme::button_frame`].
+#[derive(Clone, Copy)]
+pub struct ButtonFrame {
+    pub face: Rgba,
+    pub label: Rgba,
+    pub border: Rgba,
+    pub border_hover: Rgba,
+    /// The edge shown below the face.
+    pub frame: Rgba,
+}
+
 /// WCAG AA contrast for normal-size text.
 pub const TEXT_CONTRAST: f32 = 4.5;
 /// WCAG AAA contrast, used by the high-contrast option.
 pub const HIGH_TEXT_CONTRAST: f32 = 7.;
 /// WCAG contrast for focus indicators and other meaningful graphics.
 pub const GRAPHIC_CONTRAST: f32 = 3.;
+
+/// `a` mixed with `amount` of `b`, as CSS `color-mix` does in sRGB.
+pub fn mix(a: Rgba, b: Rgba, amount: f32) -> Rgba {
+    let lerp = |x: f32, y: f32| x + (y - x) * amount;
+    Rgba {
+        r: lerp(a.r, b.r),
+        g: lerp(a.g, b.g),
+        b: lerp(a.b, b.b),
+        a: lerp(a.a, b.a),
+    }
+}
 
 /// `fg` drawn over an opaque `bg`.
 pub fn composite(fg: Rgba, bg: Rgba) -> Rgba {
@@ -902,17 +1384,106 @@ mod tests {
         );
     }
 
+    fn test_fonts() -> Fonts {
+        Fonts {
+            mac: "Inter".into(),
+            windows: "Inter".into(),
+            gnome: "Inter".into(),
+            posthog: "Inter".into(),
+            mono: "Geist Mono".into(),
+        }
+    }
+
+    const STYLES: [Style; 7] = [
+        Style::Mac,
+        Style::Windows,
+        Style::Gnome,
+        Style::Cloudflare,
+        Style::Vercel,
+        Style::Linear,
+        Style::PostHog,
+    ];
+
+    #[test]
+    fn company_styles_round_trip() {
+        for (choice, name, style) in [
+            (StyleChoice::Cloudflare, "cloudflare", Style::Cloudflare),
+            (StyleChoice::Vercel, "vercel", Style::Vercel),
+            (StyleChoice::Linear, "linear", Style::Linear),
+            (StyleChoice::PostHog, "posthog", Style::PostHog),
+        ] {
+            let json = serde_json::to_string(&choice).unwrap();
+            assert_eq!(json, format!("\"{name}\""));
+            assert_eq!(serde_json::from_str::<StyleChoice>(&json).unwrap(), choice);
+            assert_eq!(choice.resolve(), style);
+            assert!(style.is_company());
+        }
+        assert!(!StyleChoice::System.resolve().is_company());
+    }
+
+    #[test]
+    fn company_styles_keep_their_tokens_fonts_and_icons() {
+        let fonts = test_fonts();
+        let vercel = Theme::new(Style::Vercel, false, None, &fonts);
+        // Geist: gray-1000 fills, blue-900 links, a blue-700 focus ring.
+        assert_eq!(vercel.accent, rgb(0x171717));
+        assert_eq!(vercel.accent_text, rgb(0x0068d6));
+        assert_eq!(vercel.focus_ring, rgb(0x0072f5));
+        assert_eq!(vercel.font, SharedString::from("Geist"));
+        assert_eq!(vercel.mono, SharedString::from("Geist Mono"));
+        assert_eq!(vercel.spec.page_title, 32.);
+        // A chosen accent is used for links too, as in the platform styles.
+        let pink = Theme::new(Style::Vercel, false, Some(0xe2508f), &fonts);
+        assert_eq!(
+            pink.accent_text,
+            ensure_contrast(rgb(0xe2508f), &pink.backgrounds(), TEXT_CONTRAST)
+        );
+        let linear = Theme::new(Style::Linear, true, None, &fonts);
+        assert_eq!(linear.accent, rgb(0x5e6ad2));
+        assert_eq!(linear.accent_text, rgb(0x828fff));
+        assert_eq!(linear.font, SharedString::from("Inter"));
+        assert_eq!(linear.text_size, 13.);
+        let cloudflare = Theme::new(Style::Cloudflare, true, None, &fonts);
+        assert_eq!(cloudflare.accent, rgb(0x0462e6));
+        assert_eq!(cloudflare.focus_ring, cloudflare.accent);
+        assert_eq!(cloudflare.sidebar_width, 260.);
+        let posthog = Theme::new(Style::PostHog, true, None, &fonts);
+        assert_eq!(posthog.accent, rgb(0xf8be2a));
+        assert!(posthog.button_frame(true).is_some());
+        assert!(linear.button_frame(true).is_none());
+        assert_eq!(Style::Cloudflare.icons(), IconSet::Phosphor);
+        assert_eq!(Style::PostHog.icons(), IconSet::PostHog);
+        assert_eq!(Style::Mac.icons(), IconSet::Default);
+    }
+
+    /// The platform styles' sizes are the ones their controls used before
+    /// they moved into [`Spec`].
+    #[test]
+    fn platform_specs_are_unchanged() {
+        let mac = Spec::of(Style::Mac);
+        assert_eq!(
+            (mac.button, mac.switch, mac.nav),
+            ((26., 10.), (34., 20., 16.), (28., 7., 8., 16.))
+        );
+        let windows = Spec::of(Style::Windows);
+        assert_eq!(
+            (windows.button, windows.row, windows.checkbox),
+            ((32., 14.), (16., 12., 64.), (20., 4.))
+        );
+        let gnome = Spec::of(Style::Gnome);
+        assert_eq!(
+            (gnome.switch, gnome.row, gnome.icon_button),
+            ((46., 26., 22.), (14., 10., 56.), 34.)
+        );
+    }
+
     /// Every style, scheme, and accent meets WCAG AA for text, and 3:1 for
     /// the focus ring, in both normal and high-contrast modes.
     #[test]
     fn palettes_meet_wcag_aa() {
-        let fonts = Fonts {
-            mac: "Inter".into(),
-            windows: "Inter".into(),
-            gnome: "Inter".into(),
-        };
+        let fonts = test_fonts();
         let accents = std::iter::once(None).chain(ACCENTS.iter().map(|(_, c)| Some(*c)));
-        for style in [Style::Mac, Style::Windows, Style::Gnome] {
+        for style in STYLES {
             for dark in [false, true] {
                 for accent in accents.clone() {
                     for high in [false, true] {
@@ -924,6 +1495,12 @@ mod tests {
                             TEXT_CONTRAST
                         };
                         let case = format!("{style:?} dark={dark} accent={accent:x?} high={high}");
+                        for primary in [false, true] {
+                            if let Some(frame) = t.button_frame(primary) {
+                                let label = contrast_ratio(frame.label, frame.face);
+                                assert!(label >= target, "{case}: button {primary} {label:.2}");
+                            }
+                        }
                         for bg in t.backgrounds() {
                             for (name, fg) in [
                                 ("text", t.text),
@@ -1013,12 +1590,7 @@ mod tests {
 
     #[test]
     fn text_scale_rounds_to_half_pixels() {
-        let fonts = Fonts {
-            mac: "Inter".into(),
-            windows: "Inter".into(),
-            gnome: "Inter".into(),
-        };
-        let mut theme = Theme::new(Style::Mac, false, None, &fonts);
+        let mut theme = Theme::new(Style::Mac, false, None, &test_fonts());
         assert_eq!(theme.font(13.), px(13.));
         theme.text_scale = 1.25;
         assert_eq!(theme.font(13.), px(16.5));

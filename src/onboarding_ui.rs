@@ -12,7 +12,7 @@
 //! functions at the bottom of this file, with tests.
 
 use super::{
-    chrome_ui::{group, notice, pressed, row},
+    chrome_ui::{group, notice, row, segment_radius, segmented_frame, segmented_item},
     *,
 };
 use crate::remote_client::{ServerView, Status};
@@ -450,9 +450,10 @@ impl Flick {
             .max_w_full()
             .gap_4()
             .p(px(match t.style {
-                Style::Mac => 24.,
+                Style::Mac | Style::Cloudflare | Style::Vercel | Style::Linear => 24.,
                 Style::Windows => 28.,
                 Style::Gnome => 30.,
+                Style::PostHog => 20.,
             }))
             .rounded(px(t.card_radius.max(10.)))
             .bg(t.surface)
@@ -463,10 +464,14 @@ impl Flick {
             .child(
                 div()
                     .text_size(t.font(match t.style {
-                        Style::Gnome => 24.,
+                        Style::Gnome | Style::Cloudflare | Style::Vercel => 24.,
+                        Style::Linear | Style::PostHog => 20.,
                         _ => 22.,
                     }))
-                    .font_weight(FontWeight::BOLD)
+                    .font_weight(match t.style {
+                        Style::Cloudflare | Style::Vercel | Style::Linear => FontWeight::SEMIBOLD,
+                        _ => FontWeight::BOLD,
+                    })
                     .child(step.title()),
             )
             .child(body)
@@ -588,8 +593,8 @@ impl Flick {
         let t = cx.theme();
         let id = ElementId::from(id);
         let radius = match t.style {
-            Style::Mac => 8.,
-            Style::Windows => 6.,
+            Style::Mac | Style::Cloudflare => 8.,
+            Style::Windows | Style::Vercel | Style::Linear | Style::PostHog => 6.,
             Style::Gnome => 12.,
         };
         let el = div()
@@ -808,12 +813,7 @@ impl Flick {
     fn destination_picker(&self, list: &[Destination], chosen: &str, cx: &Context<Self>) -> Div {
         let t = cx.theme();
         let count = list.len();
-        let mut picker = h_flex().flex_wrap();
-        picker = match t.style {
-            Style::Mac => picker.p(px(2.)).gap(px(2.)).rounded(px(7.)).bg(t.control),
-            Style::Windows => picker.gap_1(),
-            Style::Gnome => picker.gap(px(1.)),
-        };
+        let mut picker = segmented_frame(t, h_flex().flex_wrap());
         for (index, destination) in list.iter().enumerate() {
             let on = destination.id == chosen && destination.unavailable.is_none();
             let item_id = ElementId::from(("onboarding-destination", index));
@@ -826,11 +826,7 @@ impl Flick {
                 .gap_1p5()
                 .whitespace_nowrap()
                 .child(destination.name.clone());
-            let radius = match t.style {
-                Style::Mac => 5.,
-                Style::Windows => 4.,
-                Style::Gnome => 8.,
-            };
+            let radius = segment_radius(t);
             if let Some(reason) = &destination.unavailable {
                 item = item.text_color(t.muted).opacity(0.6).child(
                     div()
@@ -853,43 +849,8 @@ impl Flick {
                     }));
                 item = self.focusable(item, &item_id, None, radius, (0., 0.), cx);
             }
-            picker = picker.child(match t.style {
-                Style::Mac => item
-                    .h(px(22.))
-                    .px_3()
-                    .rounded(px(5.))
-                    .text_size(t.font(12.))
-                    .when(on, |d| d.bg(pressed(t)).shadow_xs()),
-                Style::Windows => item
-                    .h(px(34.))
-                    .px_3()
-                    .rounded(px(4.))
-                    .when(destination.unavailable.is_none(), |d| {
-                        d.text_color(if on { t.text } else { t.muted })
-                            .hover(|s| s.bg(t.control_hover))
-                    })
-                    .when(on, |d| {
-                        d.font_weight(FontWeight::SEMIBOLD).child(
-                            div()
-                                .absolute()
-                                .bottom(px(2.))
-                                .w(px(16.))
-                                .h(px(3.))
-                                .rounded_full()
-                                .bg(t.accent),
-                        )
-                    }),
-                Style::Gnome => item
-                    .h(px(34.))
-                    .px_3()
-                    .font_weight(FontWeight::BOLD)
-                    .bg(if on { pressed(t) } else { t.control })
-                    .when(destination.unavailable.is_none(), |d| {
-                        d.hover(|s| s.bg(t.control_hover))
-                    })
-                    .when(index == 0, |d| d.rounded_l(px(8.)))
-                    .when(index + 1 == count, |d| d.rounded_r(px(8.))),
-            });
+            let available = destination.unavailable.is_none();
+            picker = picker.child(segmented_item(t, item, on, available, index, count));
         }
         picker
     }
@@ -962,18 +923,15 @@ fn step_dots(t: &Theme, step: Step) -> Div {
 /// Next while its step is not answered yet, or any button that cannot be
 /// used yet: dimmed and not focusable.
 pub(super) fn disabled_button(t: &Theme, label: &'static str) -> Div {
-    let height = match t.style {
-        Style::Mac => 26.,
-        Style::Windows => 32.,
-        Style::Gnome => 34.,
-    };
+    let (height, pad) = t.spec.button;
     div()
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .h(px(height))
-        .px(px(if t.style == Style::Mac { 10. } else { 14. }))
+        .px(px(pad))
+        .when(t.style.is_company(), |d| d.font_weight(FontWeight::MEDIUM))
         .when(t.style == Style::Gnome, |d| {
             d.rounded_full().px_5().font_weight(FontWeight::BOLD)
         })

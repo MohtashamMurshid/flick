@@ -97,13 +97,27 @@ fn main() -> anyhow::Result<()> {
         // macOS shows Quit in the app menu, where people look for it, beside
         // the player's own menus.
         menus::init(cx);
-        if let Err(error) =
-            cx.text_system()
-                .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
-                    "../assets/fonts/Inter.ttf"
-                ))])
-        {
-            tracing::warn!(%error, "Could not load the bundled Inter font");
+        // Inter is the fallback interface font; Geist and Geist Mono are the
+        // Vercel style's, and Geist Mono is also the fallback for times.
+        // GPUI draws a variable font only at its default weight, so the
+        // medium, semibold, and bold weights are separate static files.
+        if let Err(error) = cx.text_system().add_fonts(
+            [
+                include_bytes!("../assets/fonts/Inter.ttf").as_slice(),
+                include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+                include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+                include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+                include_bytes!("../assets/fonts/Geist.ttf"),
+                include_bytes!("../assets/fonts/Geist-Medium.ttf"),
+                include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
+                include_bytes!("../assets/fonts/Geist-Bold.ttf"),
+                include_bytes!("../assets/fonts/GeistMono.ttf"),
+            ]
+            .into_iter()
+            .map(std::borrow::Cow::Borrowed)
+            .collect(),
+        ) {
+            tracing::warn!(%error, "Could not load the bundled fonts");
         }
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {

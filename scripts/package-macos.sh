@@ -386,7 +386,7 @@ entitlements=$(absolute_path "$entitlements")
 [[ -f $entitlements ]] || die "entitlements file not found: $entitlements"
 icon_source=$packaging_dir/Flick-icon-1024.png
 [[ -f $icon_source ]] || die "icon source not found: $icon_source"
-for notice in "$repo_root/LICENSE" "$repo_root/THIRD_PARTY_NOTICES.md" "$repo_root/assets/fonts/OFL.txt" "$repo_root/assets/icons/LICENSE"; do
+for notice in "$repo_root/LICENSE" "$repo_root/THIRD_PARTY_NOTICES.md" "$repo_root/assets/fonts/OFL.txt" "$repo_root/assets/fonts/Geist-OFL.txt" "$repo_root/assets/icons/LICENSE" "$repo_root/assets/icons/phosphor/LICENSE" "$repo_root/assets/icons/lucide/LICENSE" "$repo_root/assets/icons/posthog/LICENSE" "$repo_root/assets/icons/posthog/LICENSE-posthog"; do
   [[ -f $notice ]] || die "notice file not found: $notice"
 done
 
@@ -894,7 +894,12 @@ mkdir -p "$libraries_dir"
 cp "$repo_root/LICENSE" "$licenses/Flick-LICENSE.txt"
 cp "$repo_root/THIRD_PARTY_NOTICES.md" "$licenses/Flick-THIRD_PARTY_NOTICES.md"
 cp "$repo_root/assets/fonts/OFL.txt" "$licenses/Inter-OFL.txt"
+cp "$repo_root/assets/fonts/Geist-OFL.txt" "$licenses/Geist-OFL.txt"
 cp "$repo_root/assets/icons/LICENSE" "$licenses/Hugeicons-LICENSE.txt"
+cp "$repo_root/assets/icons/phosphor/LICENSE" "$licenses/Phosphor-LICENSE.txt"
+cp "$repo_root/assets/icons/lucide/LICENSE" "$licenses/Lucide-LICENSE.txt"
+cp "$repo_root/assets/icons/posthog/LICENSE" "$licenses/PostHog-Icons-LICENSE.txt"
+cp "$repo_root/assets/icons/posthog/LICENSE-posthog" "$licenses/PostHog-LICENSE.txt"
 manifest=$libraries_dir/MANIFEST.tsv
 printf 'library\tformula\tversion\tdeclared_license\tsource_url\tlicense_files\n' > "$manifest"
 kegs=$work/kegs.tsv # keg -> formula, version, license, url, files
@@ -977,8 +982,10 @@ cat > "$licenses/README.txt" <<README
 Flick $version for macOS ($arch)
 
 Flick is released under the MIT License (Flick-LICENSE.txt). Its third-party
-notices are in Flick-THIRD_PARTY_NOTICES.md, with the Inter font license
-(Inter-OFL.txt) and the Hugeicons license (Hugeicons-LICENSE.txt).
+notices are in Flick-THIRD_PARTY_NOTICES.md, with the Inter and Geist font
+licenses (Inter-OFL.txt, Geist-OFL.txt), and the icon licenses
+(Hugeicons-LICENSE.txt, Phosphor-LICENSE.txt, Lucide-LICENSE.txt,
+PostHog-Icons-LICENSE.txt, PostHog-LICENSE.txt).
 
 Contents/Frameworks holds libmpv and the libraries it needs, copied unmodified
 except for install names and code signatures from $([[ -n $cellar ]] && printf 'the Homebrew installation in %s' "$prefix" || printf '%s' "$(dirname "$libmpv_real")").

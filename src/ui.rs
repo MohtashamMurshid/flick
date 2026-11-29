@@ -132,6 +132,19 @@ impl Page {
             Self::Shortcuts => "Keyboard Shortcuts",
         }
     }
+
+    /// One line under the title, in styles whose pages describe themselves.
+    fn description(self) -> &'static str {
+        match self {
+            Self::Home => "Pick up where you left off, and see what was added.",
+            Self::Videos => "Every video in your library.",
+            Self::History => "What you have watched, newest first.",
+            Self::Shows => "Episodes grouped into series and seasons.",
+            Self::Downloads => "Torrents and links you are downloading or sharing.",
+            Self::Settings => "Appearance, playback, transfers, and remote libraries.",
+            Self::Shortcuts => "Keys for the player and the library.",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3574,19 +3587,49 @@ impl Render for Hint {
 
 /// A tooltip's appearance, shared by hover and keyboard-focus tooltips.
 fn hint_box(t: &Theme, text: SharedString) -> Div {
-    div()
+    let tip = div()
         .px_2()
         .py_1()
         .rounded(px(t.radius))
-        .border_1()
-        .border_color(t.border)
-        .bg(t.popover)
-        .text_color(t.text)
         .font_family(t.font.clone())
         .text_size(t.font(12.))
         .whitespace_nowrap()
-        .shadow_md()
-        .child(text)
+        .child(text);
+    match t.style {
+        // Geist's Tooltip and PostHog's are inverted: gray-1000 or dark gray
+        // with light text.
+        Style::Vercel => tip
+            .rounded(px(6.))
+            .bg(t.text)
+            .text_color(t.window)
+            .text_size(t.font(13.)),
+        Style::PostHog => tip
+            .rounded(px(6.))
+            .bg(if t.dark { rgb(0x3b3d45) } else { rgb(0x23242a) })
+            .text_color(rgb(0xffffff))
+            .text_size(t.font(13.)),
+        // Kumo's Tooltip: rounded-md, base fill, text-sm, an outline.
+        Style::Cloudflare => tip
+            .px_2p5()
+            .py_1p5()
+            .rounded(px(6.))
+            .bg(t.surface)
+            .text_color(t.text)
+            .text_size(t.font(13.))
+            .border_1()
+            .border_color(t.border)
+            .shadow_md(),
+        _ => tip
+            .border_1()
+            .border_color(if t.style == Style::Linear && t.dark {
+                rgba(0xffffff14)
+            } else {
+                t.border
+            })
+            .bg(t.popover)
+            .text_color(t.text)
+            .shadow_md(),
+    }
 }
 
 impl Render for Flick {

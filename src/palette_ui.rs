@@ -731,8 +731,16 @@ impl Flick {
             .w(px(width))
             .bg(t.popover)
             .border_1()
-            .border_color(t.border)
-            .rounded(px(14.))
+            .border_color(if t.style == Style::Linear && t.dark {
+                rgba(0xffffff14)
+            } else {
+                t.border
+            })
+            .rounded(px(match t.style {
+                Style::PostHog => 10.,
+                Style::Cloudflare | Style::Vercel | Style::Linear => 12.,
+                _ => 14.,
+            }))
             .shadow_lg()
             .overflow_hidden()
             .text_color(t.text)
