@@ -199,3 +199,12 @@ bash packaging/macos/test-package-script.sh
 - `packages/brand/flick-macos-icon.svg`: the app icon, a firefly whose body is a play button, drawn for Flick. `Flick-icon-1024.png` is rendered from it with `rsvg-convert -w 1024 -h 1024` (librsvg 2.62.1). Re-render after editing the SVG.
 - `packaging/macos/test-package-script.sh`: the stand-in test described above.
 - `scripts/install-macos.sh`: installs the latest release DMG without the quarantine prompt, described in [Distributing without a Developer ID](#distributing-without-a-developer-id).
+
+## Intel Macs, Windows, and Linux
+
+`package-macos.yml` and `release.yml` build the DMG on an Intel runner (`macos-15-intel`) as well, from Homebrew's `/usr/local`, with the same checks: no Homebrew paths left, and the DMG plays a generated video with Homebrew's libraries hidden. The release publishes `Flick-macOS-x86_64.dmg` beside `Flick-macOS-arm64.dmg`, and the install script picks by the Mac's hardware.
+
+`scripts/package-windows.ps1` builds `flick.exe` and packs it in a zip with `libmpv-2.dll` from shinchiro's mpv-winbuild-cmake release `20261111`, pinned by SHA-256 (one DLL with FFmpeg built in), its license, and a notice naming the sources of the bundled libraries. Flick finds the DLL beside itself. `scripts/package-linux.sh` builds a tarball and a `.deb` that use the system's libmpv (`libmpv2`); the `.deb` depends on it and on the libraries the binary links, read with `ldd` and `dpkg -S`. `package-windows-linux.yml` runs both on pull requests that change them, and each packed Flick plays a generated video headless with `--smoke-test`.
+
+In `release.yml`, only the Apple-silicon DMG can hold back a release: the Intel, Windows, and Linux jobs may fail without stopping it, and the publish step attaches whichever were built.
+

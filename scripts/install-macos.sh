@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs the latest Flick release on a Mac with Apple silicon:
+# Installs the latest Flick release on a Mac, Apple silicon or Intel:
 #
 #   curl -fsSL https://flick.mohtasham.dev/install.sh | bash
 #
@@ -16,15 +16,16 @@
 set -euo pipefail
 
 repo=MohtashamMurshid/flick
-asset=Flick-macOS-arm64.dmg
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'flick install: %s\n' "$*" >&2; exit 1; }
 
 [ "$(uname -s)" = Darwin ] || die "this installer is for macOS; see https://github.com/$repo#getting-started"
 # Rosetta reports x86_64 to translated shells, so ask the hardware.
-if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" != 1 ]; then
-  die "release builds need a Mac with Apple silicon; on an Intel Mac, build from source: https://github.com/$repo#getting-started"
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
+  asset=Flick-macOS-arm64.dmg
+else
+  asset=Flick-macOS-x86_64.dmg
 fi
 
 if [ -n "${FLICK_RELEASE_URL:-}" ]; then

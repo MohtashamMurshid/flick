@@ -1,0 +1,130 @@
+name: Windows and Linux packages
+
+# Builds the Windows zip and the Linux tarball and .deb, and has each packed
+# Flick play a generated video headless with only its own libmpv (Windows)
+# or the system's (Linux). Runs when the packaging changes; release.yml
+# builds the same for releases.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/package-windows.ps1'
+      - 'scripts/package-linux.sh'
+      - 'apps/desktop/src/playback.rs' # where Flick looks for libmpv
+      - 'apps/desktop/src/smoke.rs' # --smoke-test, which the jobs run
+      - '.github/workflows/package-windows-linux.yml'
+  pull_request:
+    paths:
+      - 'scripts/package-windows.ps1'
+      - 'scripts/package-linux.sh'
+      - 'apps/desktop/src/playback.rs'
+      - 'apps/desktop/src/smoke.rs'
+      - '.github/workflows/package-windows-linux.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-windows-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Package / Windows zip
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Locate the Windows SDK shader compiler
+        shell: pwsh
+        run: |
+          $kitRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $fxc = Get-ChildItem -Path "$kitRoot\*\x64\fxc.exe" -File |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $fxc) { throw 'Windows SDK fxc.exe is required by GPUI 0.2.2 release builds.' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install FFmpeg for the test video
+        run: choco install ffmpeg --no-progress -y
+
+      - name: Generate a test video
+        shell: bash
+        run: scripts/make-test-video.sh "$RUNNER_TEMP/flick-test.mp4"
+
+      - name: Package and play the test video
+        shell: pwsh
+        run: scripts/package-windows.ps1 -OutputDir "$env:RUNNER_TEMP/out" -SmokeVideo "$env:RUNNER_TEMP/flick-test.mp4"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flick-windows
+          path: ${{ runner.temp }}/out/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  linux:
+    name: Package / Linux tarball and .deb
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies, libmpv, and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential pkg-config clang cmake shellcheck \
+            libfontconfig-dev libwayland-dev libx11-xcb-dev \
+            libxkbcommon-x11-dev libssl-dev libvulkan1 libmpv2 ffmpeg
+
+      - name: Check the packaging script
+        run: shellcheck scripts/package-linux.sh
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Generate a test video
+        run: scripts/make-test-video.sh "$RUNNER_TEMP/flick-test.mp4"
+
+      - name: Package and play the test video
+        run: scripts/package-linux.sh --output-dir "$RUNNER_TEMP/out" --smoke-video "$RUNNER_TEMP/flick-test.mp4"
+
+      - name: Check the .deb
+        run: |
+          dpkg-deb --info "$RUNNER_TEMP"/out/flick_*_amd64.deb
+          dpkg-deb --contents "$RUNNER_TEMP"/out/flick_*_amd64.deb
+          sudo apt-get install -y "$RUNNER_TEMP"/out/flick_*_amd64.deb
+          FLICK_AUDIO=null flick --smoke-test "$RUNNER_TEMP/flick-test.mp4"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flick-linux
+          path: |
+            ${{ runner.temp }}/out/*.tar.gz
+            ${{ runner.temp }}/out/*.deb
+          if-no-files-found: error
+          retention-days: 14

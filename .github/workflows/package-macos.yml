@@ -39,8 +39,17 @@ env:
 
 jobs:
   macos-package:
-    name: Package / macOS app and DMG
-    runs-on: macos-latest
+    name: Package / macOS app and DMG (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          # Intel Macs, from Homebrew's /usr/local.
+          - runner: macos-15-intel
+            arch: x86_64
     timeout-minutes: 75
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -177,7 +186,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: flick-macos-adhoc
+          name: flick-macos-adhoc-${{ matrix.arch }}
           path: |
             ${{ runner.temp }}/adhoc/*.dmg
             ${{ runner.temp }}/adhoc/Flick.app/Contents/Resources/Licenses/bundled-libraries/MANIFEST.tsv
@@ -188,7 +197,7 @@ jobs:
         if: ${{ !cancelled() && env.HAS_DEVELOPER_ID == 'true' }}
         uses: actions/upload-artifact@v7
         with:
-          name: flick-macos-signed
+          name: flick-macos-signed-${{ matrix.arch }}
           path: ${{ runner.temp }}/signed/*.dmg
           if-no-files-found: error
           retention-days: 14

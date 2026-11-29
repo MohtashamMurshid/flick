@@ -32,15 +32,15 @@ Built in Rust with [GPUI](https://crates.io/crates/gpui) and libmpv. Flick is ea
 
 ## Install
 
-On a Mac with Apple silicon:
+On a Mac:
 
 ```sh
 curl -fsSL https://flick.mohtasham.dev/install.sh | bash
 ```
 
-Or download the [DMG](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-arm64.dmg). Flick isn't notarized, so the first launch needs **System Settings → Privacy & Security → Open Anyway**. The script skips that and checks the download's checksum; [read it](scripts/install-macos.sh) first. [Why it isn't notarized](docs/PACKAGING.md#distributing-without-a-developer-id).
+Or download the DMG for [Apple silicon](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-arm64.dmg) or [Intel](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-x86_64.dmg). Flick isn't notarized, so the first launch needs **System Settings → Privacy & Security → Open Anyway**. The script skips that and checks the download's checksum; [read it](scripts/install-macos.sh) first. [Why it isn't notarized](docs/PACKAGING.md#distributing-without-a-developer-id).
 
-Intel Macs, Windows, and Linux build from source.
+On Windows, download the [zip](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Windows-x86_64.zip), unzip it, and run `flick.exe`; libmpv is inside. On Debian or Ubuntu, install the [.deb](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Linux-amd64.deb) (`sudo apt install ./Flick-Linux-amd64.deb`); elsewhere, the [tarball](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Linux-x86_64.tar.gz) runs with the system's libmpv. Intel, Windows, and Linux builds are published from release 0.2 on; on Windows and Linux, video is drawn in software, which costs more power than on a Mac.
 
 ## Build from source
 

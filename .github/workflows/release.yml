@@ -26,13 +26,23 @@ concurrency:
 
 jobs:
   macos:
-    name: Package / macOS (Apple silicon)
+    name: Package / macOS (${{ matrix.arch }})
     if: >-
       github.event_name == 'workflow_dispatch' || (
         github.event.pull_request.merged == true &&
         github.event.pull_request.head.ref == 'release' &&
         github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          # Intel Macs. A failure here doesn't hold back the release.
+          - runner: macos-15-intel
+            arch: x86_64
+    continue-on-error: ${{ matrix.arch != 'arm64' }}
     timeout-minutes: 75
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -143,28 +153,133 @@ jobs:
         run: security delete-keychain "$FLICK_CODESIGN_KEYCHAIN"
 
       # Stable names, so https://github.com/<repo>/releases/latest/download/Flick-macOS-arm64.dmg
-      # always points at the newest release. The version is in the release title and tag.
+      # (and -x86_64.dmg) always point at the newest release. The version is in the
+      # release title and tag.
       - name: Stage the release files
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p release-assets
-          dmgs=("$RUNNER_TEMP"/out/Flick-*-arm64.dmg)
-          [ "${#dmgs[@]}" -eq 1 ] && [ -f "${dmgs[0]}" ] || { echo "::error::expected one arm64 DMG, found: ${dmgs[*]}"; exit 1; }
-          cp "${dmgs[0]}" release-assets/Flick-macOS-arm64.dmg
+          dmgs=("$RUNNER_TEMP"/out/Flick-*-"$ARCH".dmg)
+          [ "${#dmgs[@]}" -eq 1 ] && [ -f "${dmgs[0]}" ] || { echo "::error::expected one $ARCH DMG, found: ${dmgs[*]}"; exit 1; }
+          cp "${dmgs[0]}" "release-assets/Flick-macOS-$ARCH.dmg"
           cd release-assets
-          shasum -a 256 Flick-macOS-arm64.dmg > Flick-macOS-arm64.dmg.sha256
-          cat Flick-macOS-arm64.dmg.sha256
+          shasum -a 256 "Flick-macOS-$ARCH.dmg" > "Flick-macOS-$ARCH.dmg.sha256"
+          cat "Flick-macOS-$ARCH.dmg.sha256"
           ls -l
 
       - uses: actions/upload-artifact@v7
         with:
-          name: release-macos
+          name: release-macos-${{ matrix.arch }}
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Windows and Linux builds; a failure in either doesn't hold back the release.
+  windows:
+    name: Package / Windows
+    needs: macos
+    if: needs.macos.result == 'success'
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.macos.outputs.commit }}
+          persist-credentials: false
+
+      - name: Locate the Windows SDK shader compiler
+        shell: pwsh
+        run: |
+          $kitRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $fxc = Get-ChildItem -Path "$kitRoot\*\x64\fxc.exe" -File |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $fxc) { throw 'Windows SDK fxc.exe is required by GPUI 0.2.2 release builds.' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+
+      - name: Install FFmpeg for the test video
+        run: choco install ffmpeg --no-progress -y
+
+      - name: Generate a test video
+        shell: bash
+        run: scripts/make-test-video.sh "$RUNNER_TEMP/flick-test.mp4"
+
+      - name: Package and play the test video
+        shell: pwsh
+        run: scripts/package-windows.ps1 -OutputDir "$env:RUNNER_TEMP/out" -SmokeVideo "$env:RUNNER_TEMP/flick-test.mp4"
+
+      - name: Stage the release files
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          cp "$RUNNER_TEMP"/out/Flick-*-windows-x86_64.zip release-assets/Flick-Windows-x86_64.zip
+          cd release-assets
+          sha256sum Flick-Windows-x86_64.zip > Flick-Windows-x86_64.zip.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Package / Linux
+    needs: macos
+    if: needs.macos.result == 'success'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.macos.outputs.commit }}
+          persist-credentials: false
+
+      - name: Install build dependencies, libmpv, and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential pkg-config clang cmake \
+            libfontconfig-dev libwayland-dev libx11-xcb-dev \
+            libxkbcommon-x11-dev libssl-dev libvulkan1 libmpv2 ffmpeg
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+
+      - name: Generate a test video
+        run: scripts/make-test-video.sh "$RUNNER_TEMP/flick-test.mp4"
+
+      - name: Package and play the test video
+        run: scripts/package-linux.sh --output-dir "$RUNNER_TEMP/out" --smoke-video "$RUNNER_TEMP/flick-test.mp4"
+
+      - name: Stage the release files
+        run: |
+          mkdir -p release-assets
+          cp "$RUNNER_TEMP"/out/Flick-*-linux-x86_64.tar.gz release-assets/Flick-Linux-x86_64.tar.gz
+          cp "$RUNNER_TEMP"/out/flick_*_amd64.deb release-assets/Flick-Linux-amd64.deb
+          cd release-assets
+          sha256sum Flick-Linux-x86_64.tar.gz Flick-Linux-amd64.deb > Flick-Linux.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
           path: release-assets/
           if-no-files-found: error
           retention-days: 7
 
   publish:
     name: Tag and publish the GitHub release
-    needs: macos
+    needs: [macos, windows, linux]
+    # The Apple-silicon DMG is required; the other platforms join when built.
+    if: always() && needs.macos.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -179,8 +294,12 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: release-macos
+          pattern: release-*
+          merge-multiple: true
           path: artifacts # knope.toml attaches artifacts/*
+
+      - name: Require the Apple-silicon DMG
+        run: test -f artifacts/Flick-macOS-arm64.dmg && ls -l artifacts
 
       - uses: knope-dev/action@v2.1.2
         with:

@@ -324,7 +324,7 @@ With VoiceOver on, Flick speaks what changes in the player: the title when a vid
 
 ## Updates
 
-When a newer Flick is out, the library shows **Flick X is available** above the page. **Download** opens the new version's DMG in your browser on a Mac with Apple silicon; on other computers there's no download to offer, so use **What's New** for the release page and build from source. Closing the notice hides it until a later version comes out. A downloaded DMG needs **Open Anyway** again, as described in [Install on macOS](../README.md#install-on-macos); the `curl` install command avoids that.
+When a newer Flick is out, the library shows **Flick X is available** above the page. **Download** opens the new version's file for this computer in your browser: the DMG for Apple silicon or Intel Macs, the zip for Windows, or the tarball for Linux. Where a release has no file for this computer, use **What's New** for the release page. Closing the notice hides it until a later version comes out. A downloaded DMG needs **Open Anyway** again, as described in [Install on macOS](../README.md#install-on-macos); the `curl` install command avoids that.
 
 To find out, Flick asks GitHub for the latest release when it opens and every 12 hours while it stays open. That is one request to `api.github.com`, which sees your IP address and Flick's version. Nothing is downloaded or installed on its own. Turn it off in **Settings → Updates → Check for updates**, which also shows the version you have. `flick --version` prints it too.
 
