@@ -51,6 +51,17 @@ The tag tests build WAV, FLAC, and MP3 files in memory. They check properties, t
 
 Desktop build and interactive playback were outside these checks.
 
+### Network media library on 2026-11-30
+
+The backend checks ran on macOS arm64 with Rust 1.99.0.
+
+- `cargo test -p flick-network` passed and refreshed `Cargo.lock`.
+- `cargo fmt --all -- --check` and `cargo clippy --locked -p flick-network --all-targets -- -D warnings` passed.
+- `cargo test --locked -p flick-network` passed 15 fixture tests and one compile-only documentation example. The tests used loopback HTTP servers for UPnP descriptions, SOAP browsing and renderer actions, Radio Browser, podcast feeds, and iTunes search. SSDP and mDNS tests used in-memory packets and records.
+- `cargo check --locked --workspace --exclude flick` passed. The locked dependency tree for `flick-network` contained no GPUI or libmpv packages.
+
+Live multicast, public directory requests, desktop builds, and interactive playback were outside this validation.
+
 ### Player motion and states on 2026-11-29
 
 Batch 1 of the motion and state work, the player, on `motion.rs`:

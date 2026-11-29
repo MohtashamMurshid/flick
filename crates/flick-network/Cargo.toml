@@ -1,0 +1,27 @@
+[package]
+name = "flick-network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Network media discovery, DLNA control, radio, and podcasts for Flick"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+dns-lookup.workspace = true
+html5ever.workspace = true
+if-addrs.workspace = true
+mdns-sd.workspace = true
+reqwest.workspace = true
+roxmltree.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+tokio = { workspace = true, features = ["net"] }
+
+[dev-dependencies]
+axum.workspace = true
+futures-util = { workspace = true, features = ["std"] }
