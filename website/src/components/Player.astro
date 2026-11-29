@@ -1,0 +1,80 @@
+---
+import SectionHead from "./SectionHead.astro";
+import { onGitHub } from "../consts";
+
+// Rows marked "Have" in docs/IINA_PARITY.md.
+const chips = [
+  "Hardware decoding",
+  "Timeline previews",
+  "Chapters",
+  "A–B loop",
+  "0.25× to 16× speed",
+  "Queue, shuffle, repeat",
+  "Resume positions",
+  "Streaming web links",
+  "Subtitles that load on their own",
+  "OpenSubtitles search",
+  "A second subtitle track",
+  "Subtitle styling",
+  "Audio and subtitle delay",
+  "10-band equalizer",
+  "Volume up to 200%",
+  "Output devices",
+  "Aspect, crop, rotate, flip",
+  "Deinterlacing and color",
+  "Screenshots",
+  { label: "Live Text", note: "macOS" },
+  "Media information",
+  "Picture in picture",
+  "Float on top",
+  "Media keys and Now Playing",
+  "Keeps the display awake",
+  "Phone videos play upright",
+];
+
+// Default keys from the README's shortcut table.
+const keys = [
+  { caps: ["Space"], action: "Play or pause" },
+  { caps: ["←", "→"], action: "Seek 10 seconds" },
+  { caps: ["F"], action: "Fullscreen" },
+  { caps: ["P"], action: "Picture in picture" },
+  { caps: ["S"], action: "Save a screenshot" },
+  { caps: ["B"], action: "A–B loop" },
+  { caps: ["Z", "X"], action: "Subtitle delay" },
+  { caps: ["?"], action: "Every shortcut" },
+];
+---
+
+<section class="section player" id="player" aria-labelledby="player-title">
+  <div class="player-grid">
+    <SectionHead id="player-title" eyebrow="The player" title="A full player." quiet="On a par with IINA.">
+      <p class="section-lede">
+        Like IINA, Flick plays through mpv, so it handles nearly anything mpv can, with the platform's hardware decoder when there is one. Most of IINA's player features are here too, on Windows and Linux as well as the Mac.
+      </p>
+      <a class="text-link" href={onGitHub("docs/IINA_PARITY.md")}>Compare with IINA, feature by feature <span aria-hidden="true">→</span></a>
+    </SectionHead>
+    <ul class="chips" aria-label="Player features">
+      {
+        chips.map((chip) =>
+          typeof chip === "string" ? (
+            <li>{chip}</li>
+          ) : (
+            <li>
+              {chip.label} <span class="chip-note">{chip.note}</span>
+            </li>
+          ),
+        )
+      }
+    </ul>
+  </div>
+
+  <ul class="keys" aria-label="A few player shortcuts">
+    {
+      keys.map((key) => (
+        <li>
+          <span class="keycaps">{key.caps.map((cap) => <kbd>{cap}</kbd>)}</span> {key.action}
+        </li>
+      ))
+    }
+  </ul>
+</section>

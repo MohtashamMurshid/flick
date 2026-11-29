@@ -6,6 +6,43 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Website at flick.mohtasham.dev on 2026-11-29
+
+Requested by the user: a website for Flick, hosted on Vercel at flick.mohtasham.dev, with a download section that matches the release setup above. The site lives in `website/`: an Astro 7.4.12 static site with one landing page and a 404 page. It is the Vercel project `flick` in the `mohtashams-projects` team, deployed with `vercel deploy --prod` from `website/`. [website/README.md](../website/README.md) describes it.
+
+Tested on branch `t3/flick-website` from `a54cd8b`, on the Mac mini. Nothing outside `website/` changed except a row in the README and this entry. Nothing here touches the app, so no Rust checks were run.
+
+Checks:
+
+- **Build.** `npm ci` and `npm run build` passed with Node 24.21. The output has no inline scripts or styles, which the Content-Security-Policy forbids. TypeScript 5.9.3 (`tsc --noEmit --strict`) passed on `src/scripts/*.ts` and `src/consts.ts`.
+- **Rendering.** Playwright drove Chrome for Testing 159, at device scale 2, against the local build and then the live site. Pages were captured in light mode at 1920×1080, 1440×900, 1280×800, 1024×768, 820×1180, 390×844, and 360×740, and in dark mode at 1440×900 and 390×844. At every size:
+  - The page did not scroll sideways (`scrollWidth` equal to the viewport).
+  - Geist loaded from the site.
+  - The only cross-origin request was `api.github.com/repos/MohtashamMurshid/flick/releases/latest`.
+  - The screenshots were read by eye. In the hero, the app screenshot bleeds off the panel's right and bottom edges, and the headline stays on two lines from 1024 px up.
+- **Download states, with GitHub's answer mocked:**
+  - A release with `Flick-macOS-arm64.dmg`: the section showed "Flick 0.2.0 · November 30, 2026", the size, and the digest. The button linked to `releases/latest/download/Flick-macOS-arm64.dmg`, and the hero badge changed to "Flick 0.2.0 for Mac is out".
+  - A release without the DMG, a 403, a failed request, and a request that never answers (after the 8-second timeout) all fell back to "Build from source", linked to the README's Getting started. They also showed the note that the macOS steps apply once a release exists.
+  - A reload within ten minutes reused the `sessionStorage` answer and made no API request.
+- **Controls.**
+  - The copy button put `curl -fsSL https://flick.mohtasham.dev/install.sh | bash` on the clipboard.
+  - The screenshot tabs switched on click and with the arrow keys, and focus followed.
+- **Live site, from this Mac, after the last deploy:**
+  - `vercel domains verify` reported flick.mohtasham.dev configured correctly, by A records on Vercel's nameservers.
+  - `https://flick.mohtasham.dev/` answered 200 over valid TLS, with the CSP, `Referrer-Policy`, `X-Content-Type-Options`, and `Permissions-Policy` headers.
+  - `/install.sh` answered 307 to `raw.githubusercontent.com/MohtashamMurshid/flick/main/scripts/install-macos.sh`, which answered 200 with the script #20 merged.
+  - An unknown path answered 404 with the site's 404 page.
+  - GitHub's latest-release API answered 404, since nothing is released yet, and the page showed the build-from-source state. The browser console showed that 404 and no CSP violations.
+- **Vercel setup.** `vercel link` connected the GitHub repository to the new project on its own. Git-triggered builds would have started from the repository root and failed, so the connection was removed with `vercel git disconnect`. The project deploys only from the CLI.
+
+Not done:
+
+- The site was not opened in Safari or Firefox, or on a real phone; phone widths were emulated in Chromium.
+- No screen reader was used. Headings, landmarks, tab roles, and alt text were written for one, but were not checked with one.
+- The "available" download state has only run against a mocked GitHub answer. Nobody has downloaded a DMG from the site, because no release exists.
+- `curl -fsSL https://flick.mohtasham.dev/install.sh | bash` was not run. Without a release it can only stop at the download step.
+- No Lighthouse or other performance audit was run. Page weight was measured instead, with the DevTools protocol in the same browser against the live site, scrolled to the bottom. It came to 187 KB in 10 requests at 1440 px and at 390 px: 99 KB for the hero screenshot, 67 KB for the two fonts, and 8 KB of HTML. The other two screenshots load only when their tab is chosen.
+
 ### Versions, changesets, and macOS release downloads on 2026-11-29
 
 Requested by the user: a versioning system with changesets, and a way to ship the macOS app without notarizing it, since they have no Apple Developer account. Before this change, Flick had never been released or tagged. `Cargo.toml` said 0.1.0, nothing recorded changes, and the binaries had no `--version`.

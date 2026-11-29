@@ -1,0 +1,40 @@
+---
+import SectionHead from "./SectionHead.astro";
+import GitHubMark from "./GitHubMark.astro";
+import { GETTING_STARTED, GITHUB, REPO, onGitHub } from "../consts";
+
+const docs = [
+  { title: "User guide", text: "Every screen, shortcut, and setting.", href: onGitHub("docs/USER_GUIDE.md") },
+  { title: "Getting started", text: "Build and run Flick from source.", href: GETTING_STARTED },
+  { title: "IINA parity", text: "How the player compares, feature by feature.", href: onGitHub("docs/IINA_PARITY.md") },
+  { title: "Validation", text: "Every check that has been run, by date and platform.", href: onGitHub("docs/VALIDATION.md") },
+  { title: "Changelog", text: "What changed in each release.", href: onGitHub("CHANGELOG.md") },
+  { title: "Contributing", text: "Running the checks, and how the code is laid out.", href: onGitHub("CONTRIBUTING.md") },
+];
+---
+
+<section class="section docs" id="docs" aria-labelledby="docs-title">
+  <SectionHead id="docs-title" eyebrow="Docs" title="Read the docs." quiet="Or read the code." />
+
+  <ul class="doc-grid">
+    <li class="doc doc-github">
+      <a href={GITHUB}>
+        <GitHubMark class="doc-mark" />
+        <span class="doc-title">{REPO}</span>
+        <span class="doc-text">The source, issues, and releases. Bug reports and pull requests are welcome.</span>
+        <span class="doc-arrow" aria-hidden="true">→</span>
+      </a>
+    </li>
+    {
+      docs.map((doc) => (
+        <li class="doc">
+          <a href={doc.href}>
+            <span class="doc-title">{doc.title}</span>
+            <span class="doc-text" set:html={doc.text} />
+            <span class="doc-arrow" aria-hidden="true">→</span>
+          </a>
+        </li>
+      ))
+    }
+  </ul>
+</section>

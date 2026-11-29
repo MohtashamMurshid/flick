@@ -1,0 +1,13 @@
+---
+// The horizontal Flick logo from docs/brand, reversed in dark mode.
+interface Props {
+  width: number;
+  height: number;
+}
+const { width, height } = Astro.props;
+---
+
+<picture>
+  <source srcset="/images/flick-logo-reversed.svg" media="(prefers-color-scheme: dark)" />
+  <img src="/images/flick-logo.svg" alt="Flick" width={width} height={height} />
+</picture>
