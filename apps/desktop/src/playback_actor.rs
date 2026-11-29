@@ -265,7 +265,7 @@ impl Shared {
         state.queue.close(reason);
         state.reset_media();
         if let Some(error) = error {
-            state.event(None, PlayerEvent::Error(error));
+            state.event(None, PlayerEvent::Failed(error));
         }
         self.wake.notify_all();
     }
@@ -662,7 +662,7 @@ fn run(
         }
         let file_failed = events
             .iter()
-            .any(|event| matches!(event, PlayerEvent::Error(_)));
+            .any(|event| matches!(event, PlayerEvent::Error(_) | PlayerEvent::Failed(_)));
         if file_failed {
             seek_fence = None;
         }
@@ -767,6 +767,9 @@ fn run(
             }
         };
         if let Some(Job { request, work }) = job {
+            // A load libmpv refuses never plays; a refused command leaves
+            // playback as it was.
+            let load = matches!(work, Work::Load(_));
             let result = match work {
                 Work::Load(source) => {
                     seek_fence = None;
@@ -923,9 +926,15 @@ fn run(
                 }
             };
             if let Err(error) = result {
-                shared
-                    .lock()
-                    .event(Some(request), PlayerEvent::Error(format!("{error:#}")));
+                let error = format!("{error:#}");
+                shared.lock().event(
+                    Some(request),
+                    if load {
+                        PlayerEvent::Failed(error)
+                    } else {
+                        PlayerEvent::Error(error)
+                    },
+                );
             }
         }
         let (request, revision, target, publish) = {
@@ -1268,7 +1277,7 @@ mod tests {
         assert!(proxy.load("x").is_err());
         assert!(proxy.seek(1., true).is_err());
         assert!(
-            matches!(proxy.poll_events().last(), Some(PlayerEvent::Error(error)) if error == "startup failed")
+            matches!(proxy.poll_events().last(), Some(PlayerEvent::Failed(error)) if error == "startup failed")
         );
     }
 

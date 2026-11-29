@@ -525,7 +525,7 @@ fn preview(
             for event in player.poll_events() {
                 match event {
                     PlayerEvent::FileLoaded => loaded = true,
-                    PlayerEvent::Error(error) => bail!(error),
+                    PlayerEvent::Error(error) | PlayerEvent::Failed(error) => bail!(error),
                     PlayerEvent::OperationCompleted {
                         result: crate::playback::OperationResult::Failed(error),
                         ..
@@ -557,7 +557,7 @@ fn preview(
 fn check_events(player: &Player) -> Result<()> {
     for event in player.poll_events() {
         match event {
-            PlayerEvent::Error(error) => bail!(error),
+            PlayerEvent::Error(error) | PlayerEvent::Failed(error) => bail!(error),
             PlayerEvent::OperationCompleted {
                 result: crate::playback::OperationResult::Failed(error),
                 ..
@@ -650,7 +650,7 @@ fn capture(
         for event in player.poll_events() {
             match event {
                 PlayerEvent::FileLoaded => loaded_at = Some(Instant::now()),
-                PlayerEvent::Error(error) => bail!(error),
+                PlayerEvent::Error(error) | PlayerEvent::Failed(error) => bail!(error),
                 PlayerEvent::EndFile if loaded_at.is_none() => {
                     bail!("The video ended before it loaded")
                 }

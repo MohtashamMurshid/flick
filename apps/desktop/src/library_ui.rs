@@ -3103,8 +3103,11 @@ impl Flick {
             .w(px(width))
             .gap_1()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open(path.clone(), window, cx)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.open(path.clone(), window, cx);
+                if event.is_keyboard() {
+                    this.mark_keyboard_open();
+                }
             }))
             .child(
                 self.poster(&menu_path, title, width, height, t.card_radius, cx)
@@ -3327,8 +3330,11 @@ impl Flick {
             .py_2()
             .cursor_pointer()
             .hover(|s| s.bg(t.selection))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open(open_path.clone(), window, cx)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.open(open_path.clone(), window, cx);
+                if event.is_keyboard() {
+                    this.mark_keyboard_open();
+                }
             }))
             .child(self.poster(path, title, 80., 45., t.radius, cx))
             .child(

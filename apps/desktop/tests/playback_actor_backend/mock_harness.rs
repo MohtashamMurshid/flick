@@ -165,7 +165,7 @@ pub mod playback {
                 self.idle.set(true);
                 *self.snapshot.borrow_mut() = PlaybackSnapshot::default();
                 self.events.borrow_mut().extend([
-                    PlayerEvent::Error("injected load error".into()),
+                    PlayerEvent::Failed("injected load error".into()),
                     PlayerEvent::EndFile,
                 ]);
                 return Ok(());
@@ -787,7 +787,7 @@ mod worker_checks {
         proxy.load("broken")?;
         wait(|| {
             proxy.poll_events().iter().any(
-                |event| matches!(event, PlayerEvent::Error(error) if error == "injected load error"),
+                |event| matches!(event, PlayerEvent::Failed(error) if error == "injected load error"),
             )
         })?;
         assert!(receive(proxy.stop_for_delete())?.is_ok());
@@ -1002,7 +1002,7 @@ mod worker_checks {
             proxy
                 .poll_events()
                 .iter()
-                .any(|e| matches!(e, PlayerEvent::Error(_)))
+                .any(|e| matches!(e, PlayerEvent::Failed(_)))
         );
         Ok(())
     }
@@ -1102,7 +1102,7 @@ mod worker_checks {
             proxy
                 .poll_events()
                 .iter()
-                .all(|e| !matches!(e, PlayerEvent::Error(_)))
+                .all(|e| !matches!(e, PlayerEvent::Error(_) | PlayerEvent::Failed(_)))
         );
         proxy.command(&["fail"])?;
         let mut found = false;

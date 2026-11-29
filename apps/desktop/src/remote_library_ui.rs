@@ -2151,11 +2151,12 @@ impl Flick {
                                 auto.refused(playing, std::time::Instant::now());
                             }
                             self.status = None;
-                            self.error = Some(format!(
+                            let reason = format!(
                                 "Could not play this video at {}. {}",
                                 pending.remote.quality.label(),
                                 sentence(&message)
-                            ));
+                            );
+                            self.open_refused(&Source::Remote(pending.remote), reason);
                             cx.notify();
                         }
                     }

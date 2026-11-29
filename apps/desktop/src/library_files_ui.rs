@@ -540,7 +540,11 @@ impl Flick {
         self.streaming = false;
         self.scrubbing = false;
         self.scrub_target = None;
-        self.hover = None;
+        self.timeline_hover.clear();
+        self.open_state = player_ui::OpenState::Idle;
+        self.open_delay.reset();
+        self.buffering_delay.reset();
+        self.buffering_fade = crate::motion::Fade::at(0.);
         self.preview_generation = self.preview_generation.wrapping_add(1);
         self.preview_shown = self.preview_generation;
         if let Some(previews) = &self.previews {

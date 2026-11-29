@@ -35,10 +35,13 @@ pub const NOTICE_IN: Duration = Duration::from_millis(160);
 pub const NOTICE_OUT: Duration = Duration::from_millis(120);
 /// The player's controls appearing.
 pub const HUD_IN: Duration = Duration::from_millis(120);
-/// The player's controls hiding.
-pub const HUD_OUT: Duration = Duration::from_millis(180);
+/// The player's controls hiding: faster than they appear.
+pub const HUD_OUT: Duration = Duration::from_millis(100);
 /// A loading indicator waits this long, so fast operations never flash one.
 pub const LOADING_DELAY: Duration = Duration::from_millis(250);
+/// "Opening …" waits this long after a load starts, so a local video that
+/// opens at once never flashes it (`gpui-states` §6).
+pub const OPEN_DELAY: Duration = Duration::from_millis(300);
 /// Once shown, a loading indicator stays at least this long, so it doesn't flicker.
 pub const LOADING_MIN: Duration = Duration::from_millis(400);
 /// Buffering must last this long before it's shown.
@@ -365,6 +368,18 @@ impl Delayed {
         )
     }
 
+    /// The same with its own delay, such as [`OPEN_DELAY`] for opening a
+    /// video. Once shown, it still stays at least [`LOADING_MIN`].
+    pub fn update_after(&mut self, busy: bool, show_after: Duration) -> bool {
+        self.update_at(
+            busy,
+            Instant::now(),
+            show_after,
+            LOADING_MIN,
+            Duration::ZERO,
+        )
+    }
+
     /// Hysteresis on both edges, for signals that flicker (mpv's
     /// `paused-for-cache` on a network stream): the indicator comes up once
     /// the work has lasted `show_after` without a break, and goes away only
@@ -519,6 +534,35 @@ mod tests {
             Duration::ZERO
         ));
         assert!(!loading.visible());
+    }
+
+    #[test]
+    fn opening_waits_longer_than_other_loading() {
+        assert_eq!(OPEN_DELAY, Duration::from_millis(300));
+        assert!(OPEN_DELAY > LOADING_DELAY);
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut opening = Delayed::default();
+        let mut feed = |busy: bool, at: u64| {
+            opening.update_at(busy, t0 + ms(at), OPEN_DELAY, LOADING_MIN, ms(0))
+        };
+        // A local video opening in 280 ms shows nothing, where a 250 ms
+        // loading delay would have flashed the card.
+        assert!(!feed(true, 0));
+        assert!(!feed(true, 280));
+        assert!(!feed(false, 290));
+        // A slow open shows it at 300 ms and keeps it the usual minimum.
+        assert!(!feed(true, 1000));
+        assert!(!feed(true, 1299));
+        assert!(feed(true, 1300));
+        assert!(feed(false, 1310));
+        assert!(!feed(false, 1300 + 400));
+    }
+
+    #[test]
+    fn controls_leave_faster_than_they_arrive() {
+        assert!(HUD_OUT < HUD_IN);
+        assert!(HUD_IN <= Duration::from_millis(120));
     }
 
     #[test]

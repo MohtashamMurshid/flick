@@ -100,7 +100,12 @@ pub struct Track {
 pub enum PlayerEvent {
     FileLoaded,
     EndFile,
+    /// Something went wrong that playback survives, such as a command
+    /// libmpv refused.
     Error(String),
+    /// The loaded file will never play: libmpv ended it with an error,
+    /// refused to load it, or playback stopped altogether.
+    Failed(String),
     OperationCompleted {
         id: OperationId,
         result: OperationResult,
@@ -178,6 +183,9 @@ pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+    /// A picture libmpv decoded for this load. A render forced before the
+    /// first one, by a resize for example, succeeds with only a black fill.
+    pub picture: bool,
 }
 
 // These C declarations follow libmpv/client.h and libmpv/render.h. Function
@@ -1381,7 +1389,7 @@ impl Player {
                         self.file_loaded.set(false);
                         if end.reason == 4 {
                             // MPV_END_FILE_REASON_ERROR
-                            events.push(PlayerEvent::Error(format!(
+                            events.push(PlayerEvent::Failed(format!(
                                 "Playback failed: {}",
                                 self.api.error(end.error)
                             )));
@@ -1825,6 +1833,10 @@ fn render_thread(
         );
     }
     let mut buffer = RenderBuffer::default();
+    // The load generation libmpv has handed a decoded frame for. Once it
+    // has, every later render of that load draws a picture, redraws and
+    // resizes included; before it, a render draws only a fill.
+    let mut pictured = None;
     loop {
         let (target, requested) = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1849,7 +1861,13 @@ fn render_thread(
         // SAFETY: this thread is the render context's only user.
         let result = unsafe { render_frame(api, renderer, &mut buffer, requested, target, None) };
         let message = match result {
-            Ok(Some(frame)) => Ok(frame),
+            Ok(Some(mut frame)) => {
+                if frame.picture {
+                    pictured = Some(generation);
+                }
+                frame.picture = pictured == Some(generation);
+                Ok(frame)
+            }
             Ok(None) => continue,
             Err(error) => Err(format!("{error:#}")),
         };
@@ -1973,6 +1991,8 @@ unsafe fn render_frame(
         width,
         height,
         pixels,
+        // MPV_RENDER_UPDATE_FRAME: libmpv had a decoded frame waiting.
+        picture: updates & 1 != 0,
     }))
 }
 
@@ -2101,6 +2121,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 pixels: vec![generation as u8, 2, 3, 255],
+                picture: true,
             }),
         )
     }
@@ -2405,7 +2426,7 @@ mod tests {
                             completed.push(id);
                         }
                     },
-                    PlayerEvent::Error(error) => bail!(error),
+                    PlayerEvent::Error(error) | PlayerEvent::Failed(error) => bail!(error),
                     _ => {}
                 }
             }
@@ -2438,7 +2459,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             for event in player.poll_events() {
-                if let PlayerEvent::Error(error) = event {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                     bail!("{error}");
                 }
             }
@@ -2556,7 +2577,7 @@ mod tests {
             if player
                 .poll_events()
                 .iter()
-                .any(|event| matches!(event, PlayerEvent::Error(_)))
+                .any(|event| matches!(event, PlayerEvent::Failed(_)))
             {
                 break;
             }
@@ -2588,7 +2609,7 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
                 for event in player.poll_events() {
-                    if let PlayerEvent::Error(error) = event {
+                    if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                         bail!("{error}");
                     }
                 }
@@ -2691,7 +2712,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             for event in player.poll_events() {
-                if let PlayerEvent::Error(error) = event {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                     bail!("{error}");
                 }
             }
@@ -2761,7 +2782,7 @@ mod tests {
             let mut rendered = false;
             while Instant::now() < deadline {
                 for event in player.poll_events() {
-                    if let PlayerEvent::Error(error) = event {
+                    if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                         bail!("{error}");
                     }
                 }
@@ -2929,7 +2950,7 @@ mod tests {
         let mut rendered = 0;
         while rendered < 10 {
             for event in player.poll_events() {
-                if let PlayerEvent::Error(error) = event {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                     bail!("{error}");
                 }
             }
@@ -2997,7 +3018,9 @@ mod tests {
                                 // the replaced file consumed the resume seek.
                                 player.command(&["seek", "0.5", "absolute+exact"])?;
                             }
-                            PlayerEvent::Error(error) => bail!("{error}"),
+                            PlayerEvent::Error(error) | PlayerEvent::Failed(error) => {
+                                bail!("{error}")
+                            }
                             PlayerEvent::EndFile => bail!("Replaced file's end event leaked"),
                             PlayerEvent::OperationCompleted { .. } => {}
                         }
@@ -3093,7 +3116,7 @@ mod tests {
             for event in player.poll_events() {
                 match event {
                     PlayerEvent::FileLoaded => loaded = true,
-                    PlayerEvent::Error(error) => bail!("{error}"),
+                    PlayerEvent::Error(error) | PlayerEvent::Failed(error) => bail!("{error}"),
                     PlayerEvent::EndFile | PlayerEvent::OperationCompleted { .. } => {}
                 }
             }
@@ -3159,9 +3182,11 @@ mod tests {
         while !reported_error || !ended {
             for event in player.poll_events() {
                 match event {
-                    PlayerEvent::Error(_) => reported_error = true,
+                    PlayerEvent::Failed(_) => reported_error = true,
                     PlayerEvent::EndFile => ended = true,
-                    PlayerEvent::FileLoaded | PlayerEvent::OperationCompleted { .. } => {}
+                    PlayerEvent::Error(_)
+                    | PlayerEvent::FileLoaded
+                    | PlayerEvent::OperationCompleted { .. } => {}
                 }
             }
             player.render(320, 180)?;

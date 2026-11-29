@@ -173,6 +173,9 @@ impl Render for PipView {
         // frames while they move.
         let chrome = self.chrome.frame(window);
         let buffering = buffering.frame(window);
+        // On their way out the controls are inert: no clicks, hovers, or
+        // tooltips. A press then moves the window, as it does elsewhere.
+        let live = self.chrome.target() > 0.;
         let control = |id: &'static str, name: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -182,10 +185,12 @@ impl Render for PipView {
                 .size(px(36.))
                 .rounded_full()
                 .bg(rgba(0x00000099))
-                .hover(|s| s.bg(rgba(0x000000cc)))
-                .cursor_pointer()
-                .tooltip(move |_, cx| cx.new(|_| Hint(label.into())).into())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(live, |d| {
+                    d.hover(|s| s.bg(rgba(0x000000cc)))
+                        .cursor_pointer()
+                        .tooltip(move |_, cx| cx.new(|_| Hint(label.into())).into())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                })
                 .child(icon(name, 18., rgb(0xffffff)))
         };
         div()
@@ -205,7 +210,19 @@ impl Render for PipView {
                 }
                 cx.notify();
             }))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    // A press while the controls fade out counts as the
+                    // pointer coming back.
+                    if this.chrome.target() == 0. {
+                        this.chrome
+                            .retarget(1., motion::PANEL_IN, cx.theme().reduce_motion);
+                        cx.notify();
+                    }
+                    window.start_window_move();
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "space" => this.flick(cx, |flick, cx| {
@@ -245,10 +262,16 @@ impl Render for PipView {
                                         .child(title),
                                 )
                                 .child(
-                                    control("pip-return", "maximize", "Back to Flick (Esc)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.flick(cx, |flick, cx| flick.close_pip(true, cx))
-                                        })),
+                                    control("pip-return", "maximize", "Back to Flick (Esc)").when(
+                                        live,
+                                        |d| {
+                                            d.on_click(cx.listener(|this, _, _, cx| {
+                                                this.flick(cx, |flick, cx| {
+                                                    flick.close_pip(true, cx)
+                                                })
+                                            }))
+                                        },
+                                    ),
                                 ),
                         )
                         .child(
@@ -262,13 +285,13 @@ impl Render for PipView {
                                         "Play (Space)"
                                     },
                                 )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                .when(live, |d| {
+                                    d.on_click(cx.listener(|this, _, _, cx| {
                                         this.flick(cx, |flick, cx| {
                                             flick.command(&["cycle", "pause"], cx);
                                         })
-                                    },
-                                )),
+                                    }))
+                                }),
                             ),
                         ),
                 )

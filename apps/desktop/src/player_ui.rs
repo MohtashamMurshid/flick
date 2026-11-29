@@ -4,7 +4,7 @@ use super::{
     chrome_ui::{flat_placeholder, notice, spinner, thumbnail, video_glass},
     *,
 };
-use crate::motion::{self, Shift};
+use crate::motion;
 use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_PRESETS};
 use crate::video_adjust::{ASPECTS, CROPS, Color};
 use gpui::{AnyElement, FontWeight, Rgba, linear_color_stop, linear_gradient};
@@ -32,32 +32,87 @@ const PREVIEW_MARGIN: f32 = 8.;
 /// The timeline, for its knob's hover style.
 const TIMELINE_GROUP: &str = "player-timeline";
 
-/// The open request the player shows, from a load libmpv accepted to its
-/// first frame. The player draws from this, never from the dismissible error
+/// The open the player shows, from a load libmpv accepted to its first
+/// picture. The player draws from this, never from the dismissible error
 /// banner, so dismissing the banner can't make a failed open look pending.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) enum OpenState {
     /// Nothing is opening.
     #[default]
     Idle,
-    /// Waiting for the first frame. Nothing shows until
-    /// [`motion::LOADING_DELAY`] passes, so fast opens never flash.
-    Opening,
-    /// The first frame arrived, or the file has no picture to wait for.
+    /// Waiting for the first picture. Nothing shows until
+    /// [`motion::OPEN_DELAY`] passes, so fast opens never flash.
+    Opening(Opening),
+    /// A picture arrived, or the file has no picture to wait for.
     Shown,
-    /// The open failed before its first frame, for this reason. It stays
-    /// until another open starts or the person goes back.
+    /// The open failed for this reason: libmpv ended the file with an
+    /// error, playback stopped, or a Try Again was refused before libmpv
+    /// took it. It stays until another open starts.
     Failed(String),
+}
+
+/// One wait for a first picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Opening {
+    /// Tells waits apart. The card's entrance is keyed on it, so it plays
+    /// once per open and never restarts for another request's preflight.
+    pub(super) attempt: u64,
+    /// Try Again started it: the card says "Retrying", and further presses
+    /// of Try Again are ignored until it settles.
+    pub(super) retry: bool,
+    /// The keyboard started it: the card appears at full opacity, with no
+    /// entrance.
+    pub(super) instant: bool,
 }
 
 impl OpenState {
     pub(super) fn opening(&self) -> bool {
-        matches!(self, Self::Opening)
+        matches!(self, Self::Opening(_))
     }
 
-    /// The first frame arrived (or the file turned out to have no picture).
-    /// A failure reported before it is handed back for the banner, since the
-    /// video plays after all.
+    /// A Try Again is in flight.
+    pub(super) fn retrying(&self) -> bool {
+        matches!(self, Self::Opening(open) if open.retry)
+    }
+
+    /// libmpv accepted a load: a new wait, `next`. The load a Try Again in
+    /// flight was waiting for (the same video) carries that wait on instead,
+    /// card and delay included. Returns whether a new wait began.
+    pub(super) fn begin(&mut self, next: Opening, same_video: bool) -> bool {
+        if same_video && self.retrying() {
+            return false;
+        }
+        *self = Self::Opening(next);
+        true
+    }
+
+    /// Try Again on a failed open: a wait starts at once, as `attempt`.
+    /// Anything but a failure is left alone, a retry in flight included, so
+    /// repeated presses do nothing. Returns whether the retry started.
+    pub(super) fn retry(&mut self, attempt: u64) -> bool {
+        if !matches!(self, Self::Failed(_)) {
+            return false;
+        }
+        *self = Self::Opening(Opening {
+            attempt,
+            retry: true,
+            instant: false,
+        });
+        true
+    }
+
+    /// The request of a Try Again in flight was refused before libmpv took
+    /// it (a missing file, a refused load or transcode): the card says why,
+    /// as the banner does. Other waits are left alone; their request isn't
+    /// the one on screen.
+    pub(super) fn refused(&mut self, reason: &str) {
+        if self.retrying() {
+            *self = Self::Failed(reason.to_owned());
+        }
+    }
+
+    /// The first picture arrived. A failure reported before it is handed
+    /// back for the banner, since the video plays after all.
     pub(super) fn shown(&mut self) -> Option<String> {
         match std::mem::replace(self, Self::Shown) {
             Self::Failed(reason) => Some(reason),
@@ -65,17 +120,152 @@ impl OpenState {
         }
     }
 
-    /// An error from libmpv about the loaded video. While its open is
-    /// waiting or has failed, it becomes that open's failure (the newest
-    /// reason wins). Otherwise it is handed back for the banner.
+    /// The loaded file has no video track, so there's no picture to wait
+    /// for: a wait, or a failure that got there first, becomes the
+    /// audio-only state. The failure is handed back for the banner.
+    pub(super) fn audio_only(&mut self) -> Option<String> {
+        match self {
+            Self::Shown => None,
+            Self::Idle | Self::Opening(_) | Self::Failed(_) => self.shown(),
+        }
+    }
+
+    /// An error from libmpv about the loaded file. Only a `fatal` one fails
+    /// the open (see [`Self::fail`]). Playback survives any other, such as a
+    /// refused command or a lost event, so it is handed straight back for
+    /// the banner and the open goes on waiting.
+    pub(super) fn error(&mut self, reason: String, fatal: bool) -> Option<String> {
+        if fatal {
+            self.fail(reason)
+        } else {
+            Some(reason)
+        }
+    }
+
+    /// A fatal failure of the loaded file. While its open is waiting or has
+    /// failed, it becomes that open's failure (the newest reason wins).
+    /// Otherwise it is handed back for the banner.
     pub(super) fn fail(&mut self, reason: String) -> Option<String> {
         match self {
-            Self::Opening | Self::Failed(_) => {
+            Self::Opening(_) | Self::Failed(_) => {
                 *self = Self::Failed(reason);
                 None
             }
             Self::Idle | Self::Shown => Some(reason),
         }
+    }
+
+    /// Back to the library. With picture in picture playing, the video is
+    /// still on screen there, so nothing changes. Otherwise a wait is
+    /// abandoned, since the frame is cleared and coming back waits for a new
+    /// one, and a failure stays until another open.
+    pub(super) fn leave(&mut self, pip: bool) {
+        if !pip && !matches!(self, Self::Failed(_)) {
+            *self = Self::Idle;
+        }
+    }
+}
+
+/// The pointer over the timeline and the preview card it brings up. The
+/// card stays where the pointer was while it fades out.
+#[derive(Clone, Debug)]
+pub(super) struct TimelineHover {
+    /// The fraction and time under the pointer.
+    pointer: Option<(f32, f64)>,
+    /// Where the card is drawn.
+    card: Option<(f32, f64)>,
+    /// The timeline's bounds when `card` was measured.
+    measured: Bounds<Pixels>,
+    fade: motion::Fade,
+}
+
+impl Default for TimelineHover {
+    fn default() -> Self {
+        Self {
+            pointer: None,
+            card: None,
+            measured: Bounds::default(),
+            fade: motion::Fade::at(0.),
+        }
+    }
+}
+
+impl TimelineHover {
+    /// The pointer is over the timeline at `fraction`, measured against the
+    /// timeline's current bounds.
+    pub(super) fn point(&mut self, fraction: f32, time: f64) {
+        self.pointer = Some((fraction, time));
+    }
+
+    #[cfg(test)]
+    pub(super) fn pointer(&self) -> Option<(f32, f64)> {
+        self.pointer
+    }
+
+    /// The pointer left the timeline, or the controls are hiding under it:
+    /// the card fades out where it was. GPUI doesn't report the pointer
+    /// leaving an element that unmounts, so hiding the controls says so.
+    pub(super) fn leave(&mut self) {
+        self.pointer = None;
+    }
+
+    /// Gone at once, card included: a new video, Back, or a deleted file.
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Moves the card along for one frame. `timeline` is the timeline's
+    /// current bounds, or `None` when the controls aren't drawn. Returns
+    /// false when a hover was dropped because its timeline is gone or has
+    /// moved under a still pointer, so the preview it asked for can be
+    /// cancelled.
+    pub(super) fn follow(&mut self, timeline: Option<Bounds<Pixels>>, reduce_motion: bool) -> bool {
+        let Some(timeline) = timeline else {
+            let had_pointer = self.pointer.is_some();
+            self.clear();
+            return !had_pointer;
+        };
+        // A resize moved the timeline: the card's spot and time were
+        // measured against bounds that are gone. A new pointer position is
+        // measured afresh.
+        if self.card.is_some()
+            && self.measured != timeline
+            && self.pointer.is_none_or(|at| Some(at) == self.card)
+        {
+            let had_pointer = self.pointer.is_some();
+            self.clear();
+            return !had_pointer;
+        }
+        match self.pointer {
+            Some(at) => {
+                if self.card != Some(at) {
+                    self.measured = timeline;
+                }
+                self.card = Some(at);
+                self.fade.retarget(1., motion::PREVIEW_IN, reduce_motion);
+            }
+            None => self.fade.retarget(0., motion::PREVIEW_OUT, reduce_motion),
+        }
+        if !self.fade.visible() {
+            self.card = None;
+        }
+        true
+    }
+
+    /// The card's fraction, time, and opacity, while it is drawn.
+    pub(super) fn card(&self) -> Option<(f32, f64, f32)> {
+        self.card
+            .map(|(fraction, time)| (fraction, time, self.fade.value()))
+    }
+
+    /// Asks for frames while the card fades.
+    pub(super) fn frame(&self, window: &mut Window) {
+        self.fade.frame(window);
+    }
+
+    /// Anything to drop if the timeline moves.
+    pub(super) fn active(&self) -> bool {
+        self.pointer.is_some() || self.card.is_some()
     }
 }
 
@@ -98,14 +288,14 @@ fn preview_left(fraction: f32, timeline: (f32, f32), area: (f32, f32), card: f32
     center - half - timeline_x
 }
 
-/// Player chrome at `opacity`, drawn `slide` pixels lower as it fades. The
-/// slide is paint-only, so nothing relayouts while it moves.
-fn hud_layer(element: impl IntoElement, opacity: f32, slide: f32) -> AnyElement {
-    Shift::new(div().absolute().inset_0().child(element))
-        .opacity(opacity)
-        .offset(0., (1. - opacity) * slide)
-        .into_any_element()
+/// Player chrome at `opacity`. Seen tens of times a day, it only fades: no
+/// slide (`gpui-motion` §1).
+fn hud_layer(element: impl IntoElement, opacity: f32) -> Div {
+    div().absolute().inset_0().child(element).opacity(opacity)
 }
+
+/// The controls of the open card, whose focus must not outlive it.
+const OPEN_CARD_CONTROLS: [&str; 3] = ["opening-back", "open-retry", "open-failed-back"];
 
 /// "Buffering…" with the shared spinner, on video. `size` is the text size.
 pub(super) fn buffering_pill(t: &Theme, id: &'static str, size: f32) -> Div {
@@ -202,8 +392,16 @@ impl Flick {
         self.follow_controls(t.reduce_motion);
         let hud = self.controls_fade.frame(window);
         let show = self.controls_fade.visible();
-        self.follow_timeline_preview(window, t.reduce_motion);
-        let buffering = self.buffering_fade.frame(window);
+        // On their way out they're inert; see `controls_leaving`.
+        let leaving = show && self.controls_fade.target() == 0.;
+        self.follow_timeline_preview(show && self.file_loaded, window, t.reduce_motion);
+        // Picture in picture draws the pill, and asks for its own frames.
+        let buffering = if self.pip.is_none() {
+            self.buffering_fade.frame(window)
+        } else {
+            0.
+        };
+        self.release_open_card_focus(window);
         let controls_height = controls_height(self.controls_style(cx));
         let menu = self.menu_panel(cx);
         div()
@@ -212,15 +410,12 @@ impl Flick {
             .bg(rgb(0x000000))
             .child(self.video_surface(cx))
             .when(show, |d| {
-                d.child(hud_layer(self.player_titlebar(window, cx), hud, 0.))
+                d.child(hud_layer(self.player_titlebar(window, cx), hud))
             })
             .when(show && self.file_loaded, |d| {
-                d.child(hud_layer(
-                    self.player_controls(window, cx),
-                    hud,
-                    motion::SLIDE,
-                ))
+                d.child(hud_layer(self.player_controls(window, cx), hud))
             })
+            .when(leaving, |d| d.child(self.controls_leaving(cx)))
             .when_some(self.error.clone(), |d, error| {
                 d.child(
                     h_flex()
@@ -252,7 +447,7 @@ impl Flick {
             })
             // Picture in picture shows its own; here it would sit on the
             // placeholder.
-            .when(buffering > 0. && self.pip.is_none(), |d| {
+            .when(buffering > 0., |d| {
                 d.child(
                     h_flex()
                         .absolute()
@@ -312,23 +507,91 @@ impl Flick {
         self.controls_fade.retarget(to, duration, reduce_motion);
     }
 
-    /// Keeps the timeline preview's fade in step with the hovered position:
-    /// it fades in over [`motion::PREVIEW_IN`] where the pointer is, and out
-    /// over [`motion::PREVIEW_OUT`] where it last was.
-    fn follow_timeline_preview(&mut self, window: &mut Window, reduce_motion: bool) {
-        match self.hover {
-            Some(at) => {
-                self.preview_at = Some(at);
-                self.preview_fade
-                    .retarget(1., motion::PREVIEW_IN, reduce_motion);
+    /// Covers the player while the controls fade out, so they take no
+    /// clicks, hovers, or tooltips on their way out. Pointer movement or a
+    /// press anywhere brings them back, as movement does when they're
+    /// hidden, and the press stops here instead of landing on a fading
+    /// button. Scrolling still reaches the video.
+    fn controls_leaving(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("controls-leaving")
+            .absolute()
+            .inset_0()
+            .block_mouse_except_scroll()
+            .on_mouse_move(cx.listener(|this, _, _, cx| this.wake_controls(false, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    // What the window's own press handler would have done.
+                    this.control_pressed = false;
+                    this.keyboard_nav = false;
+                    this.wake_controls(false, cx);
+                    cx.stop_propagation();
+                }),
+            )
+    }
+
+    /// The pointer moved or a key was pressed: the controls show, fading in
+    /// from wherever they are, or with `instant` (a key press) at once.
+    pub(super) fn wake_controls(&mut self, instant: bool, cx: &mut Context<Self>) {
+        self.pointer_moved_at = Instant::now();
+        if !self.controls_shown {
+            self.set_controls_shown(true);
+            if instant {
+                self.controls_fade.retarget(1., motion::HUD_IN, true);
             }
-            None => self
-                .preview_fade
-                .retarget(0., motion::PREVIEW_OUT, reduce_motion),
+            cx.notify();
         }
-        self.preview_fade.frame(window);
-        if !self.preview_fade.visible() {
-            self.preview_at = None;
+    }
+
+    /// Moves the timeline preview along: it fades in over
+    /// [`motion::PREVIEW_IN`] where the pointer is, and out over
+    /// [`motion::PREVIEW_OUT`] where it last was. Only while the timeline is
+    /// `drawn`; otherwise the hover is dropped, so a stale card can't come
+    /// back with the controls.
+    fn follow_timeline_preview(&mut self, drawn: bool, window: &mut Window, reduce_motion: bool) {
+        let timeline = drawn.then(|| self.timeline.get());
+        if !self.timeline_hover.follow(timeline, reduce_motion)
+            && let Some(previews) = &self.previews
+        {
+            previews.cancel();
+        }
+        self.timeline_hover.frame(window);
+    }
+
+    /// Moves focus off a control of the open card that isn't drawn this
+    /// frame, because a picture arrived, the open failed, or Try Again was
+    /// pressed, back to the player on the same frame, so shortcuts keep
+    /// working.
+    fn release_open_card_focus(&mut self, window: &mut Window) {
+        let Some(focused) = self.focused.clone() else {
+            return;
+        };
+        let drawn = self.open_card_controls();
+        let lost = {
+            let handles = self.control_focus.borrow();
+            OPEN_CARD_CONTROLS
+                .iter()
+                .filter(|id| !drawn.contains(id))
+                .any(|id| handles.get(&ElementId::from(*id)) == Some(&focused))
+        };
+        if lost {
+            // Focusing while drawing takes effect in this frame's focus path.
+            self.focus.focus(window);
+            self.focused = Some(self.focus.clone());
+        }
+    }
+
+    /// The open card's controls drawn this frame; see [`Self::open_status`].
+    fn open_card_controls(&self) -> &'static [&'static str] {
+        if self.frame.is_some() || self.pip.is_some() || self.view != View::Player {
+            return &[];
+        }
+        match &self.open_state {
+            OpenState::Opening(_) if self.open_delay.visible() => &OPEN_CARD_CONTROLS[..1],
+            OpenState::Failed(_) if self.source().is_some() => &OPEN_CARD_CONTROLS[1..],
+            OpenState::Failed(_) => &OPEN_CARD_CONTROLS[2..],
+            _ => &[],
         }
     }
 
@@ -396,10 +659,11 @@ impl Flick {
             })
     }
 
-    /// What the player shows before its first frame: nothing for a fast
-    /// open, "Opening …" with a spinner once [`motion::LOADING_DELAY`] has
-    /// passed, or the failure with Try Again and Back. The first frame
-    /// replaces it at once, with no animation.
+    /// What the player shows before its first picture: nothing for a fast
+    /// open, "Opening …" (or "Retrying …") with a spinner once
+    /// [`motion::OPEN_DELAY`] has passed, or the failure with Try Again and
+    /// Back. The first picture replaces it at once, with no animation.
+    /// [`Self::open_card_controls`] lists the controls each case draws.
     fn open_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = cx.theme().clone();
         let title = self.source().map(Source::title).unwrap_or_default();
@@ -429,17 +693,31 @@ impl Flick {
             })
         };
         match &self.open_state {
-            OpenState::Opening if self.open_delay.visible() => Some(motion::enter(
-                column()
+            OpenState::Opening(open) if self.open_delay.visible() => {
+                let verb = if open.retry { "Retrying" } else { "Opening" };
+                let card = column()
                     .child(spinner(&t, "opening-spinner", 28., rgba(0xffffffb3)))
-                    .child(heading(format!("Opening {title}…")))
-                    .child(back("opening-back", false)),
-                ("opening", self.open_generation),
-                motion::NOTICE_IN,
-                0.,
-                t.reduce_motion,
-            )),
-            OpenState::Opening | OpenState::Idle => None,
+                    .child(heading(if title.is_empty() {
+                        format!("{verb}…")
+                    } else {
+                        format!("{verb} {title}…")
+                    }))
+                    .child(back(OPEN_CARD_CONTROLS[0], false));
+                // Keyed on the wait, not on request counters that also move
+                // for other requests, so the entrance plays once.
+                Some(if open.instant {
+                    card.into_any_element()
+                } else {
+                    motion::enter(
+                        card,
+                        ("opening", open.attempt),
+                        motion::NOTICE_IN,
+                        0.,
+                        t.reduce_motion,
+                    )
+                })
+            }
+            OpenState::Opening(_) | OpenState::Idle => None,
             OpenState::Failed(reason) => Some(
                 column()
                     .child(icon("circle-alert", 40., rgba(0xffffffb3)))
@@ -462,7 +740,7 @@ impl Flick {
                             .gap_2()
                             .when(self.source().is_some(), |d| {
                                 d.child(self.button(
-                                    "open-retry",
+                                    OPEN_CARD_CONTROLS[1],
                                     None,
                                     "Try Again",
                                     true,
@@ -470,7 +748,7 @@ impl Flick {
                                     |this, window, cx| this.retry_open(window, cx),
                                 ))
                             })
-                            .child(back("open-failed-back", self.source().is_none())),
+                            .child(back(OPEN_CARD_CONTROLS[2], self.source().is_none())),
                     )
                     .into_any_element(),
             ),
@@ -807,6 +1085,7 @@ impl Flick {
         let t = cx.theme();
         let style = self.controls_style(cx);
         let timeline = self.timeline.clone();
+        let hovering = self.timeline_hover.active();
         let progress = if self.snapshot.duration > 0. {
             (self.snapshot.position / self.snapshot.duration).clamp(0., 1.) as f32
         } else {
@@ -911,9 +1190,18 @@ impl Flick {
             .flex()
             .items_center()
             .child(
-                canvas(move |bounds, _, _| timeline.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
+                canvas(
+                    move |bounds, window, _| {
+                        // A hover measured against the old bounds is
+                        // dropped on the next frame; see TimelineHover.
+                        if timeline.replace(bounds) != bounds && hovering {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
             )
             .child(
                 div()
@@ -953,7 +1241,7 @@ impl Flick {
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered {
-                    this.hover = None;
+                    this.timeline_hover.leave();
                     if let Some(previews) = &this.previews {
                         previews.cancel();
                     }
@@ -971,8 +1259,7 @@ impl Flick {
     /// box is there from the first hover, so the card doesn't jump when the
     /// first preview decodes, and the card stays inside the window.
     fn timeline_preview(&self, cx: &Context<Self>) -> Option<Div> {
-        let (fraction, time) = self.preview_at?;
-        let opacity = self.preview_fade.value();
+        let (fraction, time, opacity) = self.timeline_hover.card()?;
         let t = cx.theme();
         let card = PREVIEW_WIDTH + PREVIEW_PAD * 2.;
         let timeline = self.timeline.get();
@@ -2537,13 +2824,26 @@ fn track_label(track: &crate::playback::Track) -> String {
 mod tests {
     use super::*;
 
+    /// A wait for a load libmpv accepted, started by the pointer.
+    fn next(attempt: u64) -> Opening {
+        Opening {
+            attempt,
+            retry: false,
+            instant: false,
+        }
+    }
+
+    fn waiting(attempt: u64) -> OpenState {
+        OpenState::Opening(next(attempt))
+    }
+
     #[test]
     fn a_failed_open_stays_failed_until_the_next_open() {
-        let mut open = OpenState::Opening;
+        let mut open = waiting(1);
         assert!(open.opening());
-        // A playback error while waiting fails this open, in place.
+        // A fatal error while waiting fails this open, in place.
         assert_eq!(
-            open.fail("Playback failed: unrecognized file format".into()),
+            open.error("Playback failed: unrecognized file format".into(), true),
             None
         );
         assert_eq!(
@@ -2551,43 +2851,182 @@ mod tests {
             OpenState::Failed("Playback failed: unrecognized file format".into())
         );
         // Dismissing the banner doesn't touch it, so nothing here can make it
-        // look pending again. A later error replaces the reason.
-        assert_eq!(
-            open.fail("This file could not be opened: /a.mp4".into()),
-            None
-        );
-        assert_eq!(
-            open,
-            OpenState::Failed("This file could not be opened: /a.mp4".into())
-        );
+        // look pending again. A later fatal error replaces the reason.
+        assert_eq!(open.error("Playback is unavailable.".into(), true), None);
+        assert_eq!(open, OpenState::Failed("Playback is unavailable.".into()));
+        // Back keeps it, so returning to the player still shows it.
+        open.leave(false);
+        assert_eq!(open, OpenState::Failed("Playback is unavailable.".into()));
         // The next accepted load starts over.
-        open = OpenState::Opening;
+        assert!(open.begin(next(2), false));
+        assert_eq!(open, waiting(2));
         assert_eq!(open.shown(), None);
         assert_eq!(open, OpenState::Shown);
     }
 
     #[test]
-    fn errors_after_the_first_frame_go_to_the_banner() {
-        let mut open = OpenState::Opening;
+    fn non_fatal_errors_leave_the_open_waiting() {
+        let mut open = waiting(1);
+        // A refused command, an overflowing event queue: playback goes on,
+        // so the banner says so and "Opening …" keeps waiting.
+        for error in [
+            "Playback event queue overflowed; some updates were lost",
+            "Error running command",
+        ] {
+            assert_eq!(open.error(error.into(), false), Some(error.into()));
+            assert_eq!(open, waiting(1));
+        }
+        // Only a fatal one fails it.
+        assert_eq!(open.error("Playback failed: x".into(), true), None);
+        assert_eq!(open, OpenState::Failed("Playback failed: x".into()));
+    }
+
+    #[test]
+    fn errors_after_the_first_picture_go_to_the_banner() {
+        let mut open = waiting(1);
         assert_eq!(open.shown(), None);
         assert_eq!(
-            open.fail("Playback event queue overflowed".into()),
-            Some("Playback event queue overflowed".into())
+            open.error("Playback failed: x".into(), true),
+            Some("Playback failed: x".into())
         );
         assert_eq!(open, OpenState::Shown);
         // With nothing opening, errors are the banner's too.
         let mut idle = OpenState::Idle;
-        assert_eq!(idle.fail("x".into()), Some("x".into()));
+        assert_eq!(idle.error("x".into(), true), Some("x".into()));
         assert_eq!(idle, OpenState::Idle);
     }
 
     #[test]
-    fn a_frame_after_a_failure_wins_and_hands_the_reason_to_the_banner() {
-        let mut open = OpenState::Opening;
-        assert_eq!(open.fail("Could not display this video. x".into()), None);
-        assert_eq!(open.shown(), Some("Could not display this video. x".into()));
+    fn a_picture_after_a_failure_wins_and_hands_the_reason_to_the_banner() {
+        let mut open = waiting(1);
+        assert_eq!(open.error("Playback failed: x".into(), true), None);
+        assert_eq!(open.shown(), Some("Playback failed: x".into()));
         assert_eq!(open, OpenState::Shown);
         assert!(!open.opening());
+    }
+
+    #[test]
+    fn audio_only_resolves_a_wait_and_a_failed_open() {
+        // A file with no video track never sends a picture.
+        let mut open = waiting(1);
+        assert_eq!(open.audio_only(), None);
+        assert_eq!(open, OpenState::Shown);
+        // A failure that got there first: the file plays after all, and the
+        // banner keeps the reason.
+        let mut failed = OpenState::Failed("Playback failed: x".into());
+        assert_eq!(failed.audio_only(), Some("Playback failed: x".into()));
+        assert_eq!(failed, OpenState::Shown);
+        // Already shown, nothing to hand over.
+        assert_eq!(failed.audio_only(), None);
+        assert_eq!(failed, OpenState::Shown);
+    }
+
+    #[test]
+    fn a_retry_moves_to_opening_at_once_and_ignores_more_presses() {
+        let mut open = OpenState::Failed("Playback failed: x".into());
+        assert!(open.retry(5));
+        let retrying = OpenState::Opening(Opening {
+            attempt: 5,
+            retry: true,
+            instant: false,
+        });
+        assert_eq!(open, retrying);
+        assert!(open.opening() && open.retrying());
+        // Pressing again while it is in flight does nothing.
+        assert!(!open.retry(6));
+        assert_eq!(open, retrying);
+        // The load it was waiting for carries the same wait on: the card and
+        // its delay don't restart.
+        assert!(!open.begin(next(7), true));
+        assert_eq!(open, retrying);
+        // Refused before libmpv took it: the card says why.
+        open.refused("This file could not be opened: /a.mp4");
+        assert_eq!(
+            open,
+            OpenState::Failed("This file could not be opened: /a.mp4".into())
+        );
+        assert!(open.retry(8));
+        // A load of another video is a new wait.
+        assert!(open.begin(next(9), false));
+        assert_eq!(open, waiting(9));
+        // Refusals of other requests leave an ordinary wait alone, and
+        // there's nothing to retry unless the open failed.
+        open.refused("x");
+        assert_eq!(open, waiting(9));
+        assert!(!open.retry(10));
+        let mut shown = OpenState::Shown;
+        assert!(!shown.retry(10));
+        assert_eq!(shown, OpenState::Shown);
+    }
+
+    #[test]
+    fn back_with_picture_in_picture_keeps_shown() {
+        // Picture in picture still shows the video, and its buffering pill
+        // needs Shown.
+        let mut open = OpenState::Shown;
+        open.leave(true);
+        assert_eq!(open, OpenState::Shown);
+        let mut open = waiting(1);
+        open.leave(true);
+        assert_eq!(open, waiting(1));
+        // Without it, the frame is cleared and a wait is abandoned.
+        let mut open = OpenState::Shown;
+        open.leave(false);
+        assert_eq!(open, OpenState::Idle);
+        let mut open = waiting(1);
+        open.leave(false);
+        assert_eq!(open, OpenState::Idle);
+    }
+
+    fn bounds(x: f32, width: f32) -> Bounds<Pixels> {
+        Bounds::new(gpui::point(px(x), px(600.)), gpui::size(px(width), px(20.)))
+    }
+
+    #[test]
+    fn stale_hover_is_cleared_on_hide() {
+        let timeline = bounds(100., 800.);
+        let mut hover = TimelineHover::default();
+        hover.point(0.5, 30.);
+        assert!(hover.follow(Some(timeline), true));
+        assert_eq!(hover.card(), Some((0.5, 30., 1.)));
+        // The controls hide under a resting pointer. GPUI never tells the
+        // timeline the pointer left, because it unmounts; hiding says so.
+        hover.leave();
+        // While they're hidden, nothing is followed and nothing survives.
+        assert!(hover.follow(None, true));
+        // They come back with no stale card.
+        assert!(hover.follow(Some(timeline), true));
+        assert_eq!(hover.card(), None);
+        assert_eq!(hover.pointer(), None);
+        // Even without the leave, a hover whose timeline stops being drawn
+        // is dropped, and the preview it asked for can be cancelled.
+        hover.point(0.25, 15.);
+        assert!(hover.follow(Some(timeline), true));
+        assert!(!hover.follow(None, true));
+        assert_eq!(hover.pointer(), None);
+        assert!(hover.follow(Some(timeline), true));
+        assert_eq!(hover.card(), None);
+    }
+
+    #[test]
+    fn a_timeline_that_moves_drops_its_hover() {
+        let mut hover = TimelineHover::default();
+        hover.point(0.9, 54.);
+        assert!(hover.follow(Some(bounds(100., 800.)), true));
+        assert!(hover.card().is_some());
+        // The window narrowed under a still pointer: the card's spot and
+        // time were measured against bounds that are gone.
+        assert!(!hover.follow(Some(bounds(100., 400.)), true));
+        assert_eq!(hover.card(), None);
+        assert_eq!(hover.pointer(), None);
+        // The pointer moving again measures afresh against the new bounds.
+        hover.point(0.5, 30.);
+        assert!(hover.follow(Some(bounds(100., 400.)), true));
+        assert_eq!(hover.card(), Some((0.5, 30., 1.)));
+        // A card fading out after the pointer left goes too.
+        hover.leave();
+        assert!(hover.follow(Some(bounds(100., 300.)), false));
+        assert_eq!(hover.card(), None);
     }
 
     #[test]

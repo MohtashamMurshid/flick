@@ -96,7 +96,12 @@ impl Flick {
     /// Runs the selected row, as Enter does.
     pub(super) fn palette_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.palette.as_ref().map(|palette| palette.selected) {
+            let generation = self.open_generation;
             self.run_palette(index, window, cx);
+            // A video it opened came from the keyboard.
+            if self.open_generation != generation {
+                self.mark_keyboard_open();
+            }
         }
     }
 

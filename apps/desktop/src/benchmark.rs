@@ -328,7 +328,7 @@ struct Report {
 fn poll(player: &Player) -> Result<()> {
     for event in player.poll_events() {
         match event {
-            PlayerEvent::Error(error) => bail!(error),
+            PlayerEvent::Error(error) | PlayerEvent::Failed(error) => bail!(error),
             PlayerEvent::EndFile => bail!("Video ended despite loop-file=inf"),
             PlayerEvent::OperationCompleted {
                 result: OperationResult::Failed(error),
