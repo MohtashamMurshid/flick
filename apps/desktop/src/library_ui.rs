@@ -381,7 +381,11 @@ fn show_id(show: &flick_core::library::Show) -> ElementId {
     ))
 }
 
-fn first_visible_row(scroll: &UniformListScrollHandle, row_height: Pixels, rows: usize) -> usize {
+pub(super) fn first_visible_row(
+    scroll: &UniformListScrollHandle,
+    row_height: Pixels,
+    rows: usize,
+) -> usize {
     let state = scroll.0.borrow();
     if let Some(target) = &state.deferred_scroll_to_item {
         return target.item_index.min(rows.saturating_sub(1));
@@ -1678,7 +1682,7 @@ impl Flick {
                 ("magnet", "Paste Link", Control::PasteMagnet),
                 ("share-2", "Share Files…", Control::Share),
             ],
-            Page::History | Page::Settings | Page::Shortcuts => &[],
+            Page::History | Page::Network | Page::Settings | Page::Shortcuts => &[],
         }
     }
 
@@ -2098,6 +2102,7 @@ impl Flick {
             item(Page::Videos, "film", None),
             item(Page::Shows, "library", None),
             item(Page::History, "history", None),
+            item(Page::Network, "share-2", None),
         ];
         let transfers = item(Page::Downloads, "download", badge);
         let settings = v_flex()
@@ -2689,7 +2694,10 @@ impl Flick {
             Style::PostHog => (24., 20.),
         };
         let width = self.content_width(window, cx);
-        let virtual_page = matches!(self.page, Page::Videos | Page::History | Page::Shows);
+        let virtual_page = matches!(
+            self.page,
+            Page::Videos | Page::History | Page::Shows | Page::Network
+        );
         let mut body = v_flex()
             .id("page-scroll")
             .flex_1()
@@ -2819,6 +2827,7 @@ impl Flick {
             Page::Shows => self.shows_page(width, cx),
             Page::History => self.history_page(cx),
             Page::Downloads => self.downloads_page(cx),
+            Page::Network => self.network_page(cx),
             Page::Settings => self.settings_page(cx),
             Page::Shortcuts => self.shortcuts_page(cx),
         };

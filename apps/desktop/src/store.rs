@@ -53,6 +53,8 @@ pub struct Settings {
     /// Paired remote libraries and progress on their videos.
     #[serde(skip_serializing_if = "remote::RemoteSettings::is_empty")]
     pub remote: remote::RemoteSettings,
+    #[serde(skip_serializing_if = "NetworkSettings::is_empty")]
+    pub network: NetworkSettings,
     pub torrent_history: Vec<TorrentResume>,
     /// Control from a browser or a VLC remote app on the network.
     pub web_remote: crate::web_remote::WebRemoteSettings,
@@ -74,6 +76,37 @@ pub struct Settings {
 pub struct Bookmark {
     pub time: f64,
     pub name: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct NetworkSettings {
+    pub favorite_stations: Vec<RadioStation>,
+    pub podcasts: Vec<PodcastSubscription>,
+}
+
+impl NetworkSettings {
+    fn is_empty(&self) -> bool {
+        self.favorite_stations.is_empty() && self.podcasts.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct RadioStation {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub country: Option<String>,
+    pub codec: Option<String>,
+    pub bitrate: u32,
+    pub favicon: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct PodcastSubscription {
+    pub name: String,
+    pub author: Option<String>,
+    pub feed_url: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -171,6 +204,7 @@ impl Default for Settings {
             transfers: TransferPreferences::default(),
             updates: UpdatePreferences::default(),
             remote: remote::RemoteSettings::default(),
+            network: NetworkSettings::default(),
             torrent_history: Vec::new(),
             web_remote: Default::default(),
             bookmarks: Default::default(),
@@ -2159,6 +2193,38 @@ mod tests {
             settings.remember(path, position, duration);
             assert_eq!(settings.resume_position(path), expected);
         }
+    }
+
+    #[test]
+    fn network_settings_default_and_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"volume":60}"#).unwrap();
+        let mut store = Store::load_from(&path);
+        assert!(store.data.network.is_empty());
+
+        let station = RadioStation {
+            id: "local-radio".into(),
+            name: "Tiếng Việt Radio".into(),
+            url: "http://127.0.0.1:8000/radio".into(),
+            country: Some("MY".into()),
+            codec: Some("AAC".into()),
+            bitrate: 192,
+            favicon: None,
+        };
+        let podcast = PodcastSubscription {
+            name: "الرجل الذي باع ظهره".into(),
+            author: None,
+            feed_url: "http://127.0.0.1:8000/feed.xml".into(),
+        };
+        store.data.network.favorite_stations.push(station.clone());
+        store.data.network.podcasts.push(podcast.clone());
+        store.save().unwrap();
+
+        let loaded = Store::load_from(&path);
+        assert_eq!(loaded.data.network.favorite_stations, vec![station]);
+        assert_eq!(loaded.data.network.podcasts, vec![podcast]);
+        assert_eq!(loaded.data.volume, 60.);
     }
 
     #[test]

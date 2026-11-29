@@ -234,7 +234,7 @@ impl Flick {
                     cx.notify();
                     return;
                 }
-                self.open_stream_titled(
+                self.open_titled_stream(
                     "bd://".into(),
                     format!("{name} (Blu-ray)"),
                     player_ui::Origin::Pointer,
@@ -243,7 +243,7 @@ impl Flick {
                 );
             }
             Some(Disc::Dvd(parts)) => {
-                self.open_stream_titled(
+                self.open_titled_stream(
                     concat_url(&parts),
                     format!("{name} (DVD)"),
                     player_ui::Origin::Pointer,
@@ -270,7 +270,7 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_stream_titled(
+        self.open_titled_stream(
             format!("av://avfoundation:{device}"),
             device,
             player_ui::Origin::Pointer,

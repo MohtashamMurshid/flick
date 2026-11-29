@@ -11,6 +11,7 @@ mod menus;
 mod model;
 mod motion;
 mod native_video_ui;
+mod network;
 mod notify;
 mod now_playing;
 mod playback;
