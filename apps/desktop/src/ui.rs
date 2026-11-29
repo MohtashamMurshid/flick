@@ -8,6 +8,8 @@ mod library_files_ui;
 mod library_ui;
 #[path = "onboarding_ui.rs"]
 mod onboarding_ui;
+#[path = "overlays_ui.rs"]
+mod overlays_ui;
 #[path = "palette_ui.rs"]
 mod palette_ui;
 #[path = "pip_ui.rs"]
@@ -87,7 +89,7 @@ const DOUBLE_CLICK_GRACE: Duration = Duration::from_millis(500);
 /// How long player controls take to fade in or out, unless motion is reduced.
 const FADE: Duration = Duration::from_millis(180);
 
-/// How long a keyboard action's status message stays on the video.
+/// How long a status message's toast stays.
 const STATUS_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long an automatic quality change is explained on the video.
 const AUTO_QUALITY_NOTICE: Duration = Duration::from_secs(4);
@@ -464,7 +466,7 @@ pub struct Flick {
     focused: Option<FocusHandle>,
     /// A shortcut waiting for its new key on the shortcuts page.
     capturing: Option<Shortcut>,
-    /// A short message about the last keyboard action, shown on the video.
+    /// A short status message, shown as a toast over every view.
     status: Option<(SharedString, Instant)>,
     /// How long [`Self::status`] stays.
     status_for: Duration,
@@ -548,8 +550,8 @@ pub struct Flick {
     /// Counts control visibility changes, restarting their fade.
     controls_changes: usize,
     controls_changed_at: Instant,
-    /// Counts status messages, restarting their fade.
-    status_count: usize,
+    /// Toasts, overlay entrances, closing dialogs, and the last input.
+    overlays: overlays_ui::Overlays,
     /// Whether saved transfers have reported their files.
     transfers_known: bool,
     transfer_roots: Option<Vec<PathBuf>>,
@@ -840,7 +842,7 @@ impl Flick {
             presented: (0, Instant::now()),
             controls_changes: 0,
             controls_changed_at: Instant::now(),
-            status_count: 0,
+            overlays: Default::default(),
             transfers_known: false,
             transfer_roots: None,
             transfer_availability: crate::services::TransferAvailability::Checking,
@@ -2143,6 +2145,7 @@ impl Flick {
         if self.source().is_none() || !self.file_loaded || self.pip.is_some() {
             return;
         }
+        self.overlays.keyboard_input = false;
         let delta = event.delta.pixel_delta(px(crate::model::SCROLL_LINE));
         let (x, y) = (f32::from(delta.x), f32::from(delta.y));
         let horizontal = x.abs() > y.abs();
@@ -2500,6 +2503,10 @@ impl Flick {
             .is_some_and(|(_, shown)| shown.elapsed() >= self.status_for)
         {
             self.status = None;
+            cx.notify();
+        }
+        if self.overlays.toast.faded(Instant::now()) {
+            // Remove the toast that just finished fading out.
             cx.notify();
         }
         if !self.controls_shown
@@ -3154,7 +3161,6 @@ impl Flick {
     fn show_status_for(&mut self, text: impl Into<SharedString>, duration: Duration) {
         self.status = Some((text.into(), Instant::now()));
         self.status_for = duration;
-        self.status_count += 1;
     }
 
     fn set_controls_shown(&mut self, shown: bool) {
@@ -3706,6 +3712,7 @@ impl Render for Flick {
             },
             "Root view rendered"
         );
+        self.follow_overlays(window, cx);
         let t = cx.theme().clone();
         self.focused = window.focused(cx);
         let content = match self.view {
@@ -3745,6 +3752,13 @@ impl Render for Flick {
             .font_family(t.font.clone())
             .text_size(t.font(t.text_size))
             .track_focus(&self.focus)
+            // Which input came last decides whether what it opens animates.
+            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, _| {
+                this.overlays.keyboard_input = true;
+            }))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.overlays.keyboard_input = false;
+            }))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(
                 MouseButton::Left,
@@ -3757,6 +3771,7 @@ impl Render for Flick {
             )
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 this.pointer_moved_at = Instant::now();
+                this.overlays.keyboard_input = false;
                 if !this.controls_shown {
                     this.set_controls_shown(true);
                     cx.notify();
@@ -3792,10 +3807,11 @@ impl Render for Flick {
                 }
             }))
             .child(content)
+            .children(self.toast_host(window, cx))
+            .children(self.drop_target(cx))
             .children(self.card_menu_panel(cx))
             .children(self.palette_view(window, cx))
-            .children(self.library_delete_panel(cx))
-            .children(self.transfer_delete_panel(cx));
+            .children(self.dialog_layers(cx));
         self.window_frame(root.into_any_element(), window, cx)
     }
 }

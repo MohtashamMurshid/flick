@@ -6,6 +6,64 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Overlays and feedback on 2026-11-29
+
+The second motion batch, on top of the shared motion foundation:
+- **A toast host over every view** (`overlays_ui.rs`) draws `self.status`. It sits at the bottom center of the page in the library and under the title bar over a video, and the pill moved out of `player_ui.rs`. It enters with `motion::enter` and leaves through a closing phase. A new text while it shows replaces the words without replaying the entrance, and Copy Magnet Link uses it.
+- **Player panels** fade in a few pixels from their trigger's side. Queue, Media Information, and Keyboard Shortcuts hang under the title-bar buttons, measured each frame and kept 8 px from the window edge.
+- **Card, remote-card, and Downloads menus**, and the search menu, fade in with opacity only.
+- **`dialog()`:** the dimmer and panel fade in, and the panel rises 6 px. After it closes, a copy of its last contents fades out, inert: a cover takes the pointer, keys are stopped, and focus returns to the window on the close frame.
+- **Animation rules:** anything started by a key press, or with Reduce Motion on, appears at once. A root capture handler records whether the last input was a key or the pointer.
+- **The command palette's online section** has one state at a time: offer, searching with the spinner, results, nothing found, or failed with Try Again.
+- **The library's error banner** is pinned above `page-scroll`, and fades in again when a new error replaces it.
+- **The update and transfers-unavailable notices** fade in, timed from when they appeared. Their height doesn't animate.
+- **A drop target** shows while files are dragged over the window: an accent ring, a tint, and "Drop to add to library" or "Drop to play".
+
+Tested on branch `t3/overlays-and-feedback`, on top of `t3/motion-foundation`, with `runtime-shaders` (this Mac has no full Xcode):
+
+- **Static checks:** `cargo fmt --check` passed, and clippy with `-D warnings` passed with `runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --features runtime-shaders --all-targets` passed: 141 library tests, 352 desktop tests (17 ignored), and the integration suites. Seven of the desktop tests are new:
+  - A toast replays its entrance only when it appears; text updates and a run of volume steps keep the same entrance, and a message during the fade-out is a new toast.
+  - Keyboard-started and reduced-motion toasts appear and go at once.
+  - `Presence` counts appearances by key: a menu at a new position is a new entrance, and a keyboard open has none.
+  - A notice fade is timed from its appearance, so a remount never replays it, and new words fade in again.
+  - A dialog fades out with its last contents, a reopen replaces the fading copy, and only its own timer ends the closing phase.
+  - Title-bar panels open from the top.
+  - The palette's online section has exactly one state for each mix of searching, results, unavailable sources, and errors.
+- **Captures:** the debug app ran against a throwaway profile, with IINA's libmpv (`/private/tmp/iina-mpv.bIml/fw`) and `~/Movies/flick-test/Flick Test 1080p.mp4`, at 1100×740, in the dark scheme. The screen was locked, so a temporary driver forced frames and called the real methods (see the stand-ins below). What was seen:
+  - The macOS library toast at the bottom center, beside the sidebar, and the player toast under the title bar.
+  - A card menu at the pointer.
+  - The Delete File dialog, from `request_delete_video`, and the window with nothing left after Cancel.
+  - The palette searching, with one "Searching online…" line, the spinner, and no "No matches"; nothing found, as one line; and failed, as a Try Again row with the reason.
+  - The error banner in view at the top of Settings, scrolled 700 px down.
+  - The Queue panel under the macOS title-bar buttons, the Info panel under the Windows-style buttons, 8 px from the edge, and Vercel's Speed panel above the control bar.
+  - The Vercel library toast and dialog.
+  - The drop target in the library, through GPUI's real `draggingEntered:` and `draggingUpdated:` on `GPUIWindow` with a stand-in `NSDraggingInfo`, and the window cleared after `draggingExited:`.
+- **Slow motion,** with the eight overlay durations in `motion.rs` multiplied by 20 temporarily and restored:
+  - The toast part-way faded in; after a text update 0.3 s later, it kept fading in rather than restarting.
+  - The toast fading out with its last words.
+  - A keyboard-started toast at full opacity immediately.
+  - The dialog rising and fading in, then fading out at rest after Cancel, then gone when its timer ended.
+  - The card menu fading in place, and gone at once after `close_menus`.
+  - The Queue panel arriving from the title-bar side.
+  - The update notice part-way faded in, then settled.
+  - With Reduce Motion on, at the same slowed durations: the panel and toast fully in at once, and the dialog gone at once after Cancel, with no fading copy.
+- **Driver stand-ins:**
+  - `show_status` and `show_status_for` for the toasts.
+  - `open_card_menu`, `close_menus`, and `handle(Control::Queue | Info | Speed)` for the menus and panels.
+  - `request_delete_video`, and the Cancel button's own two lines, for the dialog.
+  - `toggle_palette` and the palette field's `set_value` for the palette. The online states were set directly on `searching`, `search_results`, and `search_error`, with no network search.
+  - `self.error`, `self.update`, and `transfer_availability` set directly for the notices.
+  - `set_appearance` for style and motion, `open` for the clip, and `ScrollHandle::set_offset` for scrolling.
+  - The last-input flag set directly: `ptr` for pointer, `kbd` for keyboard.
+- **Not done:**
+  - Nobody clicked, dragged a real file, or typed. The captures show how each state looks, and still frames only show the motion part-way; nobody judged how it feels.
+  - The driver re-rendered every 100 ms, so the captures don't prove that the `FileDropEvent::Exited` refresh is needed. That reason comes from GPUI's source.
+  - The dialog's inert phase was checked in code and tests, not by clicking through it.
+  - No shipping (Xcode) build, and no Windows or Linux run. The Windows and Vercel styles were drawn on macOS.
+  - The transfer-delete dialog and the transfers-unavailable notice weren't captured.
+- **Seen in passing, not changed:** in the default icon set, `rotate-cw` is a "skip 10 seconds" glyph, so the shared `chrome_ui::spinner` (from the motion foundation) turns a "10" icon. The library search menu still has the old searching-and-empty overlap that the palette had.
+
 ### Shorter README with a dark macOS screenshot on 2026-11-29
 
 Requested by the user: show the new macOS look in dark mode and cut the README's text.

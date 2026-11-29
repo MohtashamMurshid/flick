@@ -6,7 +6,7 @@ use super::{
 };
 use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_PRESETS};
 use crate::video_adjust::{ASPECTS, CROPS, Color};
-use gpui::{AnyElement, FontWeight, Rgba, linear_color_stop, linear_gradient};
+use gpui::{AnyElement, FontWeight, Rgba, anchored, linear_color_stop, linear_gradient, point};
 
 /// Fraction of the video's duration at `time`, for timeline markers.
 fn timeline_fraction(time: f64, duration: f64) -> f32 {
@@ -129,13 +129,7 @@ impl Flick {
                 )
             })
             .when_some(menu, |d, panel| {
-                d.child(
-                    div()
-                        .absolute()
-                        .right(px(16.))
-                        .bottom(px(controls_height + 8.))
-                        .child(panel),
-                )
+                d.child(self.mount_panel(panel, controls_height, window, cx))
             })
             .when(self.buffering(), |d| {
                 d.child(
@@ -160,33 +154,72 @@ impl Flick {
                         .child(card),
                 )
             })
-            .when_some(self.status.as_ref(), |d, (text, _)| {
-                let pill = h_flex()
-                    .top(px(t.titlebar_height.max(44.) + 12.))
-                    .left_0()
-                    .right_0()
-                    .justify_center()
-                    .child(
-                        div()
-                            .px_3()
-                            .py_1p5()
-                            .rounded_full()
-                            .bg(rgba(0x000000b3))
-                            .text_color(rgb(ON_VIDEO))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(text.clone()),
-                    );
-                if t.reduce_motion {
-                    d.child(pill)
-                } else {
-                    d.child(pill.with_animation(
-                        ("status-fade", self.status_count),
-                        Animation::new(Duration::from_millis(140)),
-                        |pill, delta| pill.opacity(delta),
-                    ))
-                }
-            })
             .into_any_element()
+    }
+
+    /// Places an open panel beside the button that opened it, and fades it
+    /// in a few pixels from that side when the pointer opened it. The title
+    /// bar's panels hang under its buttons; the others sit above the
+    /// control bar.
+    fn mount_panel(
+        &self,
+        panel: AnyElement,
+        controls_height: f32,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        use crate::motion::SLIDE;
+        let t = cx.theme();
+        if !self
+            .menu
+            .is_some_and(super::overlays_ui::panel_from_titlebar)
+        {
+            let mount = div()
+                .absolute()
+                .right(px(16.))
+                .bottom(px(controls_height + 8.))
+                .child(panel);
+            return self.panel_entrance(mount, SLIDE);
+        }
+        let trigger = self.overlays.panel_trigger.get();
+        if trigger.size.width <= px(0.) {
+            // The title bar hasn't been drawn yet: its usual place.
+            let mount = div()
+                .absolute()
+                .right(px(16.))
+                .top(px(t.titlebar_height.max(44.) + 8.))
+                .child(panel);
+            return self.panel_entrance(mount, -SLIDE);
+        }
+        // Window coordinates, so a client-side window frame doesn't shift
+        // it. GPUI snaps only what overflows the window, so keep the margin
+        // here when the buttons reach the window's edge.
+        let right = trigger.right().min(window.viewport_size().width - px(8.));
+        anchored()
+            .anchor(gpui::Corner::TopRight)
+            .position(point(right, trigger.bottom() + px(6.)))
+            .snap_to_window_with_margin(px(8.))
+            .child(self.panel_entrance(div().child(panel), -SLIDE))
+            .into_any_element()
+    }
+
+    /// A panel's entrance, keyed on its opening, or the panel as it is when
+    /// the keyboard opened it or motion is reduced.
+    fn panel_entrance(
+        &self,
+        panel: impl IntoElement + Styled + 'static,
+        travel: f32,
+    ) -> AnyElement {
+        match self.overlays.panel.entrance() {
+            Some(generation) => crate::motion::enter(
+                panel,
+                ("player-panel", generation),
+                crate::motion::PANEL_IN,
+                travel,
+                false,
+            ),
+            None => panel.into_any_element(),
+        }
     }
 
     /// Fades player chrome in or out and, with `slide`, moves it that many
@@ -449,7 +482,19 @@ impl Flick {
             Control::Queue,
             cx,
         );
-        let keys = h_flex().gap_1().child(queue).child(info).child(keys);
+        // Measured so the panels these open can hang beneath them.
+        let trigger = self.overlays.panel_trigger.clone();
+        let keys = h_flex()
+            .relative()
+            .gap_1()
+            .child(
+                canvas(move |bounds, _, _| trigger.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(queue)
+            .child(info)
+            .child(keys);
         let controls = self.window_controls(window, true, cx);
         let bar = div()
             .id("player-titlebar")

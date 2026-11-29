@@ -43,6 +43,56 @@ enum Action {
     Quit,
 }
 
+/// The online section's one state. Each renders differently, and only one
+/// shows at a time.
+#[derive(Debug)]
+enum Online<'a> {
+    /// Not searched for this text yet: offer to.
+    Offer,
+    /// Running. Results that have arrived are listed above the spinner.
+    Searching(&'a [flick::catalog::SearchResult]),
+    /// Finished with results.
+    Found(&'a [flick::catalog::SearchResult]),
+    /// Finished, and nothing was found.
+    NoResults,
+    /// Failed, or every source that answered was unavailable: say why and
+    /// offer to try again.
+    Failed(String),
+}
+
+/// The online section for the typed text, from the search's state. Results
+/// for an older search are never shown: `searched` is false unless the last
+/// search was for exactly this text.
+fn online_state<'a>(
+    searched: bool,
+    searching: bool,
+    results: Option<&'a flick::catalog::SearchResults>,
+    error: Option<&str>,
+) -> Online<'a> {
+    if !searched {
+        return Online::Offer;
+    }
+    let items = results.map_or(&[][..], |results| results.items.as_slice());
+    if searching {
+        return Online::Searching(items);
+    }
+    if !items.is_empty() {
+        return Online::Found(items);
+    }
+    if let Some(error) = error {
+        return Online::Failed(error.to_owned());
+    }
+    match results {
+        Some(results) if !results.unavailable.is_empty() => Online::Failed(format!(
+            "Unavailable sources: {}.",
+            results.unavailable.join(", ")
+        )),
+        Some(_) => Online::NoResults,
+        // Cancelled before anything came back.
+        None => Online::Offer,
+    }
+}
+
 struct Item {
     section: &'static str,
     icon: &'static str,
@@ -102,6 +152,24 @@ impl Flick {
 
     fn palette_query(&self, cx: &App) -> String {
         self.palette_input.read(cx).value().trim().to_owned()
+    }
+
+    /// The online section for typed words, or None where there is none: a
+    /// link to download, or fewer than three characters.
+    fn palette_online(&self, query: &str) -> Option<Online<'_>> {
+        if query.chars().count() < 3
+            || is_torrent_link(query)
+            || flick::fetch::web_link(query).is_some()
+        {
+            return None;
+        }
+        let searched = self.palette.as_ref().and_then(|p| p.online.as_deref()) == Some(query);
+        Some(online_state(
+            searched,
+            self.searching,
+            self.search_results.as_ref(),
+            self.search_error.as_deref(),
+        ))
     }
 
     fn palette_items(&self, cx: &App) -> Vec<Item> {
@@ -223,46 +291,44 @@ impl Flick {
                 action: Action::Play(path),
             });
         }
-        if query.chars().count() >= 3 {
-            let searched = self.palette.as_ref().and_then(|p| p.online.as_deref()) == Some(&query);
-            match self.search_results.as_ref().filter(|_| searched) {
-                Some(results) => {
-                    for (index, result) in results.items.iter().enumerate() {
-                        items.push(Item {
-                            section: "Online",
-                            icon: if result.archive_id.is_some() {
-                                "download"
-                            } else {
-                                "magnet"
-                            },
-                            title: result.name.clone().into(),
-                            detail: Some(result_detail(result).into()),
-                            keys: None,
-                            verb: "Download",
-                            action: Action::Result(index),
-                        });
-                    }
-                }
-                None if searched && self.searching => {}
-                None => {
-                    let failed = self.search_error.as_ref().filter(|_| searched);
+        match self.palette_online(&query) {
+            Some(Online::Searching(results) | Online::Found(results)) => {
+                for (index, result) in results.iter().enumerate() {
                     items.push(Item {
                         section: "Online",
-                        icon: "search",
-                        title: match failed {
-                            Some(_) => "Search online again".into(),
-                            None => format!("Search online for “{query}”").into(),
+                        icon: if result.archive_id.is_some() {
+                            "download"
+                        } else {
+                            "magnet"
                         },
-                        detail: Some(match failed {
-                            Some(error) => error.clone().into(),
-                            None => "Find videos to download".into(),
-                        }),
+                        title: result.name.clone().into(),
+                        detail: Some(result_detail(result).into()),
                         keys: None,
-                        verb: "Search",
-                        action: Action::SearchOnline,
-                    })
+                        verb: "Download",
+                        action: Action::Result(index),
+                    });
                 }
             }
+            Some(Online::Offer) => items.push(Item {
+                section: "Online",
+                icon: "search",
+                title: format!("Search online for “{query}”").into(),
+                detail: Some("Find videos to download".into()),
+                keys: None,
+                verb: "Search",
+                action: Action::SearchOnline,
+            }),
+            Some(Online::Failed(error)) => items.push(Item {
+                section: "Online",
+                icon: "search",
+                title: "Try again".into(),
+                detail: Some(error.into()),
+                keys: None,
+                verb: "Retry",
+                action: Action::SearchOnline,
+            }),
+            // Shown as a line under the section, not as a row to choose.
+            Some(Online::NoResults) | None => {}
         }
         items.extend(
             self.palette_commands()
@@ -608,9 +674,57 @@ impl Flick {
             .h(px(list_height))
             .px_2()
             .py_1p5();
+        // A search running or finished empty is a line in the Online
+        // section, between its results and the commands, never a row.
+        let online_note = match self.palette_online(&query) {
+            Some(Online::Searching(_)) => Some(
+                h_flex()
+                    .gap_2()
+                    .child(super::chrome_ui::spinner(
+                        &t,
+                        "palette-searching",
+                        14.,
+                        t.muted,
+                    ))
+                    .child("Searching online…"),
+            ),
+            Some(Online::NoResults) => Some(h_flex().child(format!(
+                "Nothing found online for “{query}”. Try another title, or paste a YouTube, X, or magnet link."
+            ))),
+            _ => None,
+        }
+        .map(|note| {
+            note.px_2()
+                .py_2()
+                .text_size(t.font(12.))
+                .text_color(t.muted)
+        });
+        let showing_note = online_note.is_some();
+        let mut online_note = online_note;
+        let commands_at = items
+            .iter()
+            .position(|item| item.section == "Commands")
+            .unwrap_or(items.len());
         let mut child = 0;
         let mut section = None;
+        let mut flush_note =
+            |list: Stateful<Div>, section: &mut Option<&'static str>, child: &mut usize| {
+                let Some(note) = online_note.take() else {
+                    return list;
+                };
+                let mut list = list;
+                if *section != Some("Online") {
+                    *section = Some("Online");
+                    list = list.child(heading("Online"));
+                    *child += 1;
+                }
+                *child += 1;
+                list.child(note)
+            };
         for (index, item) in items.iter().enumerate() {
+            if index == commands_at {
+                list = flush_note(list, &mut section, &mut child);
+            }
             if section != Some(item.section) {
                 section = Some(item.section);
                 list = list.child(heading(item.section));
@@ -677,17 +791,10 @@ impl Flick {
             list = list.child(row);
             child += 1;
         }
-        if self.searching && palette.online.as_deref() == Some(query.as_str()) {
-            list = list.child(
-                div()
-                    .px_2()
-                    .py_2()
-                    .text_size(t.font(12.))
-                    .text_color(t.muted)
-                    .child("Searching online…"),
-            );
-        }
-        if items.is_empty() {
+        list = flush_note(list, &mut section, &mut child);
+        // One message when nothing at all matches; a running or empty
+        // online search already says so itself.
+        if items.is_empty() && !showing_note {
             list = list.child(
                 div()
                     .px_2()
@@ -778,5 +885,83 @@ impl Flick {
             .with_priority(4)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flick::catalog::{SearchResult, SearchResults};
+
+    fn result(name: &str) -> SearchResult {
+        SearchResult {
+            name: name.into(),
+            infohash: None,
+            magnet: String::new(),
+            torrent_url: None,
+            size_bytes: 0,
+            seeders: 0,
+            source: "test".into(),
+            archive_id: None,
+        }
+    }
+
+    fn results(names: &[&str], unavailable: &[&str]) -> SearchResults {
+        SearchResults {
+            items: names.iter().map(|name| result(name)).collect(),
+            unavailable: unavailable.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_online_section_has_exactly_one_state() {
+        let none = results(&[], &[]);
+        let some = results(&["Big Buck Bunny"], &[]);
+        let down = results(&[], &["Archive"]);
+        // Not searched for this text: offer to, whatever an older search left.
+        assert!(matches!(
+            online_state(false, true, Some(&some), Some("old")),
+            Online::Offer
+        ));
+        // Running with nothing back yet: searching, never "no matches".
+        assert!(matches!(
+            online_state(true, true, None, None),
+            Online::Searching([])
+        ));
+        // Running with an empty partial answer: still searching.
+        assert!(matches!(
+            online_state(true, true, Some(&none), None),
+            Online::Searching([])
+        ));
+        // Running with results so far: listed, still searching.
+        assert!(matches!(
+            online_state(true, true, Some(&some), None),
+            Online::Searching([_])
+        ));
+        // Finished with results.
+        assert!(matches!(
+            online_state(true, false, Some(&some), None),
+            Online::Found([_])
+        ));
+        // Finished empty.
+        assert!(matches!(
+            online_state(true, false, Some(&none), None),
+            Online::NoResults
+        ));
+        // Failed: the reason and a retry.
+        assert!(matches!(
+            online_state(true, false, None, Some("offline")),
+            Online::Failed(reason) if reason == "offline"
+        ));
+        // Nothing found because sources were down is a failure, not "none".
+        assert!(matches!(
+            online_state(true, false, Some(&down), None),
+            Online::Failed(reason) if reason.contains("Archive")
+        ));
+        // Cancelled before an answer: offer again.
+        assert!(matches!(
+            online_state(true, false, None, None),
+            Online::Offer
+        ));
     }
 }

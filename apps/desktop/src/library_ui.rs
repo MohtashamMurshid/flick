@@ -1994,16 +1994,40 @@ impl Flick {
             self.library_ui_state.posters = Some(cx.new(PosterCache::new));
         }
         let t = cx.theme().clone();
+        // Lasting notices fade in from when they appeared, so switching
+        // pages or remounting them never replays it. Their height isn't
+        // animated.
+        let now = Instant::now();
+        let overlays = &self.overlays;
+        if [
+            &overlays.error,
+            &overlays.update_notice,
+            &overlays.transfers_notice,
+        ]
+        .iter()
+        .any(|notice| notice.fading(crate::motion::NOTICE_IN, now))
+        {
+            window.request_animation_frame();
+        }
+        let error_opacity = overlays.error.opacity(crate::motion::NOTICE_IN, now);
+        let update_opacity = overlays
+            .update_notice
+            .opacity(crate::motion::NOTICE_IN, now);
+        let transfers_opacity = overlays
+            .transfers_notice
+            .opacity(crate::motion::NOTICE_IN, now);
         let error = self.error.clone().map(|error| {
-            notice(&t, true, error).mb_4().child(self.icon_button(
-                "dismiss-error",
-                "x",
-                "Dismiss",
-                cx,
-                |this, w, cx| this.handle(Control::DismissError, w, cx),
-            ))
+            notice(&t, true, error)
+                .opacity(error_opacity)
+                .child(
+                    self.icon_button("dismiss-error", "x", "Dismiss", cx, |this, w, cx| {
+                        this.handle(Control::DismissError, w, cx)
+                    }),
+                )
         });
-        let announcement = self.update_notice(&t, cx);
+        let announcement = self
+            .update_notice(&t, cx)
+            .map(|notice| notice.opacity(update_opacity));
         if self.page == Page::Home && self.first_run() {
             return v_flex()
                 .flex_1()
@@ -2011,7 +2035,7 @@ impl Flick {
                 .items_center()
                 .justify_center()
                 .px_8()
-                .children(error)
+                .children(error.map(|error| error.mb_4()))
                 .children(announcement)
                 .child(self.welcome(cx))
                 .into_any_element();
@@ -2044,8 +2068,26 @@ impl Flick {
         if t.spec.page_title > 0. {
             body = body.child(self.page_header(cx));
         }
-        let has_notices = self.error.is_some()
-            || self.announced_update().is_some()
+        // An error stays in view above the page, wherever it is scrolled,
+        // and a new one replaces the last with a fresh fade.
+        let pinned_error = error.map(|error| {
+            div()
+                .flex_none()
+                .w_full()
+                .px(px(x))
+                .pt(px(top))
+                .child(error)
+        });
+        let pin = move |body: AnyElement| match pinned_error {
+            Some(error) => v_flex()
+                .flex_1()
+                .min_h(px(0.))
+                .child(error)
+                .child(body)
+                .into_any_element(),
+            None => body,
+        };
+        let has_notices = self.announced_update().is_some()
             || self.importing
             || self.resolving
             || self.pending_open.is_some()
@@ -2053,7 +2095,7 @@ impl Flick {
                 self.transfer_availability,
                 crate::services::TransferAvailability::Unavailable { .. }
             );
-        let mut notices = v_flex().w_full().children(error);
+        let mut notices = v_flex().w_full();
         if self.importing {
             notices = notices.child(notice(&t, false, "Adding videos from your folder…").mb_4());
         }
@@ -2097,7 +2139,8 @@ impl Flick {
                         cx.notify();
                     },
                 )
-                .mb_4(),
+                .mb_4()
+                .opacity(transfers_opacity),
             );
         }
         notices = notices.children(announcement);
@@ -2131,9 +2174,9 @@ impl Flick {
             );
         }
         if self.page == Page::Videos {
-            return body
+            return pin(body
                 .child(self.videos_page(width, notices, has_notices, cx))
-                .into_any_element();
+                .into_any_element());
         }
         if has_notices {
             body = body.child(if virtual_page {
@@ -2152,7 +2195,7 @@ impl Flick {
             Page::Shortcuts => self.shortcuts_page(cx),
         };
         body = body.child(page.when(!virtual_page, |d| d.flex_none()));
-        body.into_any_element()
+        pin(body.into_any_element())
     }
 
     /// The title above a page, with its actions: Windows' page header,
@@ -2615,6 +2658,17 @@ impl Flick {
                 this.step_search_menu(step, count, window, cx);
             }))
             .child(list);
+        // Fades in when a press on the field shows it; typing shows it at once.
+        let panel = match self.overlays.search_menu.entrance() {
+            Some(generation) => crate::motion::enter(
+                panel,
+                ("search-menu-in", generation),
+                crate::motion::MENU_IN,
+                0.,
+                false,
+            ),
+            None => panel.into_any_element(),
+        };
         // Hangs from the field's right edge, as the field sits at the right
         // of the macOS toolbar.
         Some(
@@ -2952,6 +3006,17 @@ impl Flick {
                 .child(t.case(label));
             panel = panel.child(self.focusable(item, &id, None, t.radius, (-2., -2.), cx));
         }
+        // Opacity only: opened at the pointer, its first item stays under it.
+        let panel = match self.overlays.card_menu.entrance() {
+            Some(generation) => crate::motion::enter(
+                panel,
+                ("card-menu-in", generation),
+                crate::motion::MENU_IN,
+                0.,
+                false,
+            ),
+            None => panel.into_any_element(),
+        };
         deferred(
             div()
                 .id("card-menu-backdrop")
@@ -4095,8 +4160,10 @@ impl Flick {
                         "Copy Magnet Link",
                         false,
                         cx,
-                        move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(magnet.clone()))
+                        move |this, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(magnet.clone()));
+                            this.show_status("Copied magnet link");
+                            cx.notify();
                         },
                     )))
                     .child(self.text_field(&self.magnet_field, cx)),
@@ -4454,7 +4521,7 @@ impl Flick {
 
     /// The "Remove and Delete Files…" waiting for an answer: this
     /// computer's, or one on another machine.
-    fn pending_transfer_delete(&self) -> Option<PendingDelete> {
+    pub(super) fn pending_transfer_delete(&self) -> Option<PendingDelete> {
         // A download that has gone since is no longer asked about.
         if let Some(download) = self
             .delete_transfer
@@ -4585,8 +4652,12 @@ impl Flick {
 
     /// "Delete these files?" over the window, listing exactly the files
     /// that will be deleted.
-    pub(super) fn transfer_delete_panel(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let pending = self.pending_transfer_delete()?;
+    pub(super) fn transfer_delete_dialog(
+        &self,
+        pending: &PendingDelete,
+        motion: super::overlays_ui::DialogMotion,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = cx.theme().clone();
         let mut files = v_flex()
             .id("transfer-delete-files")
@@ -4656,13 +4727,14 @@ impl Flick {
                 )
                 .text_color(t.danger),
             );
-        Some(dialog(
+        dialog(
             &t,
             "transfer-delete-overlay",
             "Delete Files?",
             body,
             actions,
-        ))
+            motion,
+        )
     }
 
     fn torrent_sheet(&self, torrent: &flick::torrent::ResolvedTorrent, cx: &Context<Self>) -> Div {
@@ -4803,7 +4875,8 @@ const TRANSFER_DELETE_CANCEL: &str = "transfer-delete-cancel";
 const TRANSFER_DELETE_CONFIRM: &str = "transfer-delete-confirm";
 
 /// A transfer deletion the dialog asks about.
-struct PendingDelete {
+#[derive(Clone, Debug)]
+pub(super) struct PendingDelete {
     name: String,
     /// Exactly the files that will be deleted.
     files: Vec<String>,

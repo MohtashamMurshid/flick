@@ -1,6 +1,6 @@
 //! Window chrome and controls drawn in the selected platform style.
 
-use super::*;
+use super::{overlays_ui::DialogMotion, *};
 use gpui::{
     AnyElement, App, BoxShadow, CursorStyle, Decorations, FontWeight, HitboxBehavior, Hsla,
     ResizeEdge, Rgba, Tiling, WindowControlArea, anchored, deferred, hsla, linear_color_stop,
@@ -1643,13 +1643,19 @@ impl Flick {
 
 /// A modal dialog: a dimmed backdrop that takes every click and scroll,
 /// and a panel with a title, body, and right-aligned actions.
+///
+/// With [`DialogMotion::Enter`], the dimmer and panel fade in and the panel
+/// rises a few pixels into place. With [`DialogMotion::Closing`], it is a
+/// closed dialog fading out: inert, with clicks passing to the window.
 pub(super) fn dialog(
     t: &Theme,
     id: &'static str,
     title: impl Into<SharedString>,
     body: Vec<AnyElement>,
     actions: Div,
+    motion: DialogMotion,
 ) -> AnyElement {
+    use gpui::{Animation, AnimationExt};
     let title = t.case(title);
     // Kumo dims with its recessed color and places dialogs near the top;
     // the others center them over black.
@@ -1763,8 +1769,22 @@ pub(super) fn dialog(
             .children(body)
             .child(actions),
     };
-    // Deferred above menus, tooltips, and the command center, which are
-    // deferred too, so nothing can be clicked over a dialog.
+    let closing = matches!(motion, DialogMotion::Closing(_));
+    let panel = match motion {
+        DialogMotion::Enter => crate::motion::Shift::new(panel)
+            .with_animation(
+                ElementId::NamedInteger(id.into(), 1),
+                Animation::new(crate::motion::DIALOG_IN).with_easing(crate::motion::ease_out()),
+                |panel, v| panel.offset(0., crate::motion::SLIDE * (1. - v)),
+            )
+            .into_any_element(),
+        // On its way out a cover takes the pointer from the buttons.
+        DialogMotion::Closing(_) => panel
+            .relative()
+            .child(div().absolute().inset_0().occlude())
+            .into_any_element(),
+        DialogMotion::Static => panel.into_any_element(),
+    };
     let overlay = div()
         .id(id)
         .absolute()
@@ -1774,12 +1794,37 @@ pub(super) fn dialog(
         .items_center()
         .justify_center()
         .when(t.style == Style::Cloudflare, |d| d.items_start().pt_16())
-        .bg(backdrop)
-        .occlude()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(panel);
+        .bg(backdrop);
+    let overlay = if closing {
+        // Focus has already left; keys that find it anyway do nothing.
+        overlay.capture_key_down(|_, _, cx| cx.stop_propagation())
+    } else {
+        overlay
+            .occlude()
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+    }
+    .child(panel);
+    let overlay = match motion {
+        DialogMotion::Enter => crate::motion::enter(
+            overlay,
+            ElementId::NamedInteger(id.into(), 0),
+            crate::motion::DIALOG_IN,
+            0.,
+            false,
+        ),
+        DialogMotion::Closing(generation) => crate::motion::exit(
+            overlay,
+            ElementId::NamedInteger(format!("{id}-out").into(), generation),
+            crate::motion::DIALOG_OUT,
+            0.,
+            false,
+        ),
+        DialogMotion::Static => overlay.into_any_element(),
+    };
+    // Deferred above menus, tooltips, and the command center, which are
+    // deferred too, so nothing can be clicked over a dialog.
     deferred(overlay).with_priority(5).into_any_element()
 }
 
