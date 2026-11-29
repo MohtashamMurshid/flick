@@ -154,9 +154,10 @@ Fixes for the round-2 council findings on `aa748fe` (Gemini approved at 9/10; Cl
 
 #### Round-3 council fixes
 
-Round 3 on `b56e04a`: Claude Opus approved at 9/10, and GPT Sol blocked at 7/10 on four races of one frame or less. Two are fixed here, on branch `t3/overlays-and-feedback`, with `runtime-shaders`:
+Round 3 on `b56e04a`: Claude Opus and Gemini approved at 9/10, and GPT Sol blocked at 7/10 on four races of one frame or less. Gemini also raised the first one below. These are fixed here, on branch `t3/overlays-and-feedback`, with `runtime-shaders`:
 - **The instant controls show.** The controls tick could show the controls with their normal fade between a title-bar panel's shortcut and the next frame, so the panel's buttons faded in under it. `set_controls_shown` now marks the change at once whenever it shows the controls for an open title-bar panel, whichever path calls it.
 - **A shortcut pressed while the pointer moves.** A pointer move between pressing I and the next frame made the panel animate. A key press now counts for the next frame like a keyboard click does, and only a pointer press undoes it.
+- **A palette timer that fires early** (Gemini). A frame woken slightly before the spinner's wait ended found that instant already scheduled and set no new timer, so the spinner waited for the next redraw. The timer now clears its own wake, so that frame schedules again. GPUI's Windows dispatcher can round a timer down; macOS and Linux don't fire early.
 
 Not changed:
 - **Results pushing the spinner out of view.** Results that arrive show at once and replace the wait, which is the intended order.
@@ -164,7 +165,7 @@ Not changed:
 
 Checks:
 - **Static checks:** `cargo fmt --all` made no changes. `cargo clippy --locked --all-targets -- -D warnings` passed with `--features runtime-shaders` and with `--no-default-features`.
-- **Tests:** `cargo test --locked --features runtime-shaders --package flick` passed: 141 library tests, 367 desktop tests (17 ignored), and the integration suites. The input-source test now also covers a key press followed by a pointer move before the frame.
+- **Tests:** `cargo test --locked --features runtime-shaders --package flick` passed: 141 library tests, 367 desktop tests (17 ignored), and the integration suites. The input-source test now also covers a key press followed by a pointer move before the frame, and the spinner test covers a timer that fires early.
 - **Not done:** no captures for this pass. Both races are one frame wide, and the change is covered by the test and by reading the code.
 
 ### Shorter README with a dark macOS screenshot on 2026-11-29

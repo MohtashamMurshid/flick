@@ -82,6 +82,14 @@ impl SearchSpinner {
         self.wake = Some(at);
         new
     }
+
+    /// The timer for `at` fired. A timer can fire a little early, so the
+    /// frame it wakes may find the wait not quite over and schedule again.
+    fn woke(&mut self, at: Instant) {
+        if self.wake == Some(at) {
+            self.wake = None;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -714,7 +722,10 @@ impl Flick {
                     let wait = at.saturating_duration_since(Instant::now());
                     cx.background_executor().timer(wait).await;
                     let _ = this.update(cx, |this, cx| {
-                        if this.search_generation == generation && this.palette.is_some() {
+                        if this.search_generation == generation
+                            && let Some(palette) = &this.palette
+                        {
+                            palette.spinner.borrow_mut().woke(at);
                             cx.notify();
                         }
                     });
@@ -1001,6 +1012,12 @@ mod tests {
         let (shown, next) = spinner.follow(1, true, t0 + ms(100));
         assert!(!shown);
         assert!(!spinner.schedule(next.expect("still waiting")));
+        // A timer that fires a little early wakes a frame that schedules
+        // the same instant again.
+        spinner.woke(t0 + LOADING_DELAY);
+        let (shown, next) = spinner.follow(1, true, t0 + LOADING_DELAY - ms(1));
+        assert!(!shown);
+        assert!(spinner.schedule(next.expect("still waiting")));
         // It appears when the wait ends.
         let appeared = t0 + LOADING_DELAY;
         assert_eq!(spinner.follow(1, true, appeared), (true, None));
