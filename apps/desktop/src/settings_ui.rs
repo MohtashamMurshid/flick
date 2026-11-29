@@ -611,6 +611,21 @@ impl Flick {
             rows.push(
                 row(
                     &t,
+                    Some("monitor"),
+                    "Play with macOS's video engine when possible",
+                    Some(
+                        "H.264, HEVC, and ProRes videos without subtitles use a third of the power. Effects, subtitles, and audio effects switch to Flick's own engine in place"
+                            .into(),
+                    ),
+                    self.switch("system-player", player.system_player, cx, |this, _, cx| {
+                        this.set_player(|p| p.system_player = !p.system_player, cx)
+                    }),
+                )
+                .into_any_element(),
+            );
+            rows.push(
+                row(
+                    &t,
                     Some("keyboard"),
                     "Control playback from any app",
                     Some(crate::global_keys::description().into()),

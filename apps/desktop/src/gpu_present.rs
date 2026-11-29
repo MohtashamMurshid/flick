@@ -531,7 +531,7 @@ impl SharedLayer {
         shown.as_ref().map(|surface| read_surface(surface.0))
     }
 
-    fn raw(&self) -> *mut AnyObject {
+    pub(crate) fn raw(&self) -> *mut AnyObject {
         self.layer
     }
 }

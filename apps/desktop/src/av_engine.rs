@@ -1,0 +1,1218 @@
+//! Playback through AVFoundation for videos it plays as they are, on macOS.
+//!
+//! libmpv draws each frame through OpenGL, which Apple runs on Metal: for
+//! 4K60 H.264 that cost Flick 14.6% of a core, VLC 7.2%, and AVPlayer 2.5%,
+//! with WindowServer at 26%, 23%, and 7% to composite them. So a local
+//! video AVFoundation decodes in hardware, with one picture and at most one
+//! sound track, no subtitles or chapters, plays through AVPlayer on an
+//! AVPlayerLayer inside Flick's video layer. Everything Flick adds that
+//! AVPlayer can't do (filters, effects, audio effects, subtitles, overlays,
+//! amplified volume) hands playback back to libmpv at the same moment; see
+//! [`Native::take_fallback`].
+//!
+//! The engine lives in the player proxy and is driven from the main thread,
+//! where Flick's interface reads and controls it. libmpv stays loaded and
+//! idle beside it, receiving every property, so a hand-back finds it set up.
+
+// Elsewhere there is no engine; the parsing stays for one day having one.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
+use crate::playback::{PlaybackSnapshot, PlayerEvent, VideoLayer};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Where playback must go back to libmpv, and what to do there.
+#[derive(Debug, Default, PartialEq)]
+pub struct Fallback {
+    pub position: f64,
+    pub paused: bool,
+    /// Commands AVPlayer couldn't run, for libmpv once the file loads.
+    pub replay: Vec<Vec<String>>,
+}
+
+/// What a property means for AVPlayer.
+#[derive(Debug, PartialEq)]
+enum Meaning {
+    /// Not about this file's picture or sound, or AVPlayer's default.
+    Neutral,
+    Pause(bool),
+    Volume(f64),
+    Mute(bool),
+    Speed(f64),
+    PitchCorrection(bool),
+    Loop(bool),
+    AudioDevice(Option<String>),
+    /// Something only libmpv does.
+    NeedsLibmpv,
+}
+
+fn number(value: &str) -> Option<f64> {
+    value.trim().parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+/// How AVPlayer takes `name` = `value`, as libmpv would.
+fn meaning(name: &str, value: &str) -> Meaning {
+    let value = value.trim();
+    let off = |neutral: &[&str]| {
+        if value.is_empty() || neutral.contains(&value) {
+            Meaning::Neutral
+        } else {
+            Meaning::NeedsLibmpv
+        }
+    };
+    let zero = || match number(value) {
+        Some(0.) => Meaning::Neutral,
+        None if value.is_empty() || value == "no" => Meaning::Neutral,
+        _ => Meaning::NeedsLibmpv,
+    };
+    match name {
+        "pause" => Meaning::Pause(value == "yes"),
+        "mute" => Meaning::Mute(value == "yes"),
+        "volume" => match number(value) {
+            // AVPlayer can't amplify.
+            Some(volume) if volume <= 100. => Meaning::Volume(volume.max(0.)),
+            _ => Meaning::NeedsLibmpv,
+        },
+        "speed" => match number(value) {
+            Some(speed) if (0.25..=4.).contains(&speed) => Meaning::Speed(speed),
+            _ => Meaning::NeedsLibmpv,
+        },
+        "audio-pitch-correction" => Meaning::PitchCorrection(value != "no"),
+        "loop-file" => Meaning::Loop(!matches!(value, "no" | "" | "0")),
+        "audio-device" => Meaning::AudioDevice(
+            value
+                .split_once('/')
+                .map(|(_, id)| id.to_owned())
+                .filter(|id| !id.is_empty() && value != "auto"),
+        ),
+        "vf" | "af" | "glsl-shaders" | "glsl-shader-opts" | "lavfi-complex" | "video-crop"
+        | "stream-record" | "audio-spdif" => off(&[]),
+        "video-zoom" | "video-pan-x" | "video-pan-y" | "panscan" | "brightness" | "contrast"
+        | "saturation" | "gamma" | "hue" | "audio-delay" => zero(),
+        "video-rotate" => off(&["0", "no"]),
+        "video-aspect-override" => off(&["no", "-1", "0"]),
+        "video-unscaled" | "deinterlace" => off(&["no"]),
+        "ab-loop-a" | "ab-loop-b" | "secondary-sid" => off(&["no"]),
+        "audio-channels" => off(&["auto", "auto-safe"]),
+        "pitch" => match number(value) {
+            Some(pitch) if (pitch - 1.).abs() < 1e-6 => Meaning::Neutral,
+            _ => Meaning::NeedsLibmpv,
+        },
+        // A file AVPlayer plays has one sound track and no subtitles.
+        "aid" => off(&["1", "auto"]),
+        "sid" => off(&["no", "auto"]),
+        _ => Meaning::Neutral,
+    }
+}
+
+/// What a command means for AVPlayer: handled, ignored, or for libmpv.
+#[derive(Debug, PartialEq)]
+enum Action {
+    Seek { target: Target, exact: bool },
+    TogglePause,
+    ToggleMute,
+    Step(isize),
+    AddVolume(f64),
+    AddSpeed(f64),
+    Screenshot(PathBuf),
+    Stop,
+    Ignore,
+    NeedsLibmpv,
+}
+
+#[derive(Debug, PartialEq)]
+enum Target {
+    Absolute(f64),
+    Relative(f64),
+    Percent(f64),
+}
+
+fn action(args: &[&str]) -> Action {
+    match args {
+        ["seek", value, rest @ ..] => {
+            let Some(value) = number(value) else {
+                return Action::NeedsLibmpv;
+            };
+            let flags = rest.first().copied().unwrap_or("relative");
+            let target = if flags.contains("absolute-percent") {
+                Target::Percent(value)
+            } else if flags.contains("absolute") {
+                Target::Absolute(value)
+            } else {
+                Target::Relative(value)
+            };
+            Action::Seek {
+                target,
+                exact: !flags.contains("keyframes"),
+            }
+        }
+        ["cycle", "pause"] => Action::TogglePause,
+        ["cycle", "mute"] => Action::ToggleMute,
+        ["frame-step"] => Action::Step(1),
+        ["frame-back-step"] => Action::Step(-1),
+        ["add", "volume", step] => number(step).map_or(Action::NeedsLibmpv, Action::AddVolume),
+        ["add", "speed", step] => number(step).map_or(Action::NeedsLibmpv, Action::AddSpeed),
+        // No chapters or subtitles here; nothing to move.
+        ["add", "chapter" | "sub-delay", _] => Action::Ignore,
+        ["screenshot-to-file", path, ..] => Action::Screenshot(PathBuf::from(path)),
+        ["stop", ..] => Action::Stop,
+        ["osd-overlay", _, "none", ..] | ["overlay-remove", ..] | ["ao-reload"] => Action::Ignore,
+        _ => Action::NeedsLibmpv,
+    }
+}
+
+/// mpv's volume is cubic, AVPlayer's linear: 50 in mpv is 0.125.
+fn amplitude(volume: f64) -> f32 {
+    ((volume / 100.).clamp(0., 1.)).powi(3) as f32
+}
+
+/// The engine slot in the player proxy.
+pub struct Native {
+    layer: Option<Arc<VideoLayer>>,
+    #[cfg(target_os = "macos")]
+    engine: RefCell<Option<mac::Engine>>,
+    fallback: RefCell<Option<Fallback>>,
+    picture: Cell<bool>,
+}
+
+impl Native {
+    pub fn new(layer: Option<Arc<VideoLayer>>) -> Self {
+        Self {
+            layer,
+            #[cfg(target_os = "macos")]
+            engine: RefCell::new(None),
+            fallback: RefCell::new(None),
+            picture: Cell::new(false),
+        }
+    }
+
+    /// Whether AVPlayer is playing the file now.
+    pub fn active(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.engine.borrow().is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    /// Whether AVPlayer can play `path` as Flick needs: see the module.
+    pub fn can_play(&self, path: &Path) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.layer.is_some() && mac::probe(path).is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = path;
+            false
+        }
+    }
+
+    /// Plays `path` through AVPlayer from the start, with the volume, mute,
+    /// speed, and repeat `from` had.
+    pub fn open(&self, path: &Path, from: &PlaybackSnapshot) -> anyhow::Result<()> {
+        self.close();
+        #[cfg(target_os = "macos")]
+        {
+            let layer = self
+                .layer
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("There is no video layer"))?;
+            let engine = mac::Engine::open(path, layer, from)?;
+            *self.engine.borrow_mut() = Some(engine);
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (path, from);
+            anyhow::bail!("AVFoundation is macOS only")
+        }
+    }
+
+    pub fn close(&self) {
+        #[cfg(target_os = "macos")]
+        drop(self.engine.borrow_mut().take());
+        self.picture.set(false);
+        self.fallback.borrow_mut().take();
+    }
+
+    /// Hands playback back to libmpv, recording where it was.
+    fn need_libmpv(&self, replay: Option<Vec<String>>) {
+        let Some(snapshot) = self.snapshot() else {
+            return;
+        };
+        let mut fallback = self.fallback.borrow_mut();
+        let fallback = fallback.get_or_insert_with(|| Fallback {
+            position: if snapshot.eof { 0. } else { snapshot.position },
+            paused: snapshot.paused,
+            replay: Vec::new(),
+        });
+        if let Some(command) = replay {
+            fallback.replay.push(command);
+        }
+    }
+
+    /// Where libmpv must take over, once; the engine stops playing.
+    pub fn take_fallback(&self) -> Option<Fallback> {
+        let fallback = self.fallback.borrow_mut().take()?;
+        #[cfg(target_os = "macos")]
+        drop(self.engine.borrow_mut().take());
+        self.picture.set(false);
+        Some(fallback)
+    }
+
+    /// Applies a property AVPlayer understands; others that change the
+    /// picture or sound hand playback to libmpv.
+    pub fn property(&self, name: &str, value: &str) {
+        if !self.active() || self.fallback.borrow().is_some() {
+            return;
+        }
+        let meaning = meaning(name, value);
+        if meaning == Meaning::NeedsLibmpv {
+            tracing::info!(name, value, "Handing playback to libmpv");
+            self.need_libmpv(None);
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(engine) = self.engine.borrow_mut().as_mut() {
+            engine.apply(meaning);
+        }
+    }
+
+    /// Runs a command: Some when AVPlayer took it, None for libmpv (only
+    /// `stop`, or when AVPlayer isn't playing).
+    pub fn command(&self, args: &[&str]) -> Option<anyhow::Result<()>> {
+        if !self.active() {
+            return None;
+        }
+        if self.fallback.borrow().is_some() {
+            // libmpv is about to take over: keep what only it can do.
+            if action(args) == Action::NeedsLibmpv {
+                self.need_libmpv(Some(args.iter().map(|arg| (*arg).to_owned()).collect()));
+            }
+            return Some(Ok(()));
+        }
+        match action(args) {
+            Action::Stop => {
+                self.close();
+                None
+            }
+            Action::Ignore => Some(Ok(())),
+            Action::NeedsLibmpv => {
+                tracing::info!(command = ?args, "Handing playback to libmpv");
+                self.need_libmpv(Some(args.iter().map(|arg| (*arg).to_owned()).collect()));
+                Some(Ok(()))
+            }
+            #[cfg(target_os = "macos")]
+            action => Some(
+                self.engine
+                    .borrow_mut()
+                    .as_mut()
+                    .map_or(Ok(()), |engine| engine.run(action)),
+            ),
+            #[cfg(not(target_os = "macos"))]
+            _ => Some(Ok(())),
+        }
+    }
+
+    pub fn seek(&self, seconds: f64, exact: bool) -> bool {
+        self.command(&[
+            "seek",
+            &seconds.to_string(),
+            if exact {
+                "absolute+exact"
+            } else {
+                "absolute+keyframes"
+            },
+        ])
+        .is_some()
+    }
+
+    pub fn snapshot(&self) -> Option<PlaybackSnapshot> {
+        #[cfg(target_os = "macos")]
+        {
+            self.engine.borrow_mut().as_mut().map(mac::Engine::snapshot)
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    pub fn poll_events(&self) -> Vec<PlayerEvent> {
+        #[cfg(target_os = "macos")]
+        if let Some(engine) = self.engine.borrow_mut().as_mut() {
+            return engine.events();
+        }
+        Vec::new()
+    }
+
+    /// True once, when AVPlayer's first picture is on the layer.
+    pub fn take_picture(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if !self.picture.get()
+            && self
+                .engine
+                .borrow()
+                .as_ref()
+                .is_some_and(mac::Engine::ready_for_display)
+        {
+            self.picture.set(true);
+            return true;
+        }
+        false
+    }
+
+    pub fn media_rows(&self) -> Option<Vec<(&'static str, String)>> {
+        #[cfg(target_os = "macos")]
+        {
+            self.engine.borrow().as_ref().map(mac::Engine::media_rows)
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    pub fn dropped_frames(&self) -> Option<Option<u64>> {
+        #[cfg(target_os = "macos")]
+        {
+            self.engine
+                .borrow()
+                .as_ref()
+                .map(mac::Engine::dropped_frames)
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    pub fn display_size(&self) -> Option<Option<(u32, u32)>> {
+        #[cfg(target_os = "macos")]
+        {
+            self.engine.borrow().as_ref().map(mac::Engine::display_size)
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+}
+
+/// The codec name libmpv would report for a FourCC.
+fn codec_name(code: u32) -> String {
+    let bytes = code.to_be_bytes();
+    let tag = String::from_utf8_lossy(&bytes).trim().to_owned();
+    match tag.as_str() {
+        "avc1" | "avc3" => "h264",
+        "hvc1" | "hev1" => "hevc",
+        "ap4h" | "ap4x" | "apch" | "apcn" | "apcs" | "apco" => "prores",
+        "av01" => "av1",
+        "vp09" => "vp9",
+        "aac" => "aac",
+        ".mp3" => "mp3",
+        "ac-3" => "ac3",
+        "ec-3" => "eac3",
+        "alac" => "alac",
+        "lpcm" => "pcm",
+        "opus" => "opus",
+        "fLaC" => "flac",
+        _ => return tag,
+    }
+    .to_owned()
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{Action, Meaning, Target, amplitude, codec_name};
+    use crate::gpu_present::CGSize;
+    use crate::playback::{PlaybackSnapshot, PlayerEvent, Track, VideoLayer};
+    use objc2::encode::{Encode, Encoding, RefEncode};
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use std::ffi::{CStr, CString, c_void};
+    use std::path::{Path, PathBuf};
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct CMTime {
+        value: i64,
+        timescale: i32,
+        flags: u32,
+        epoch: i64,
+    }
+
+    // SAFETY: CoreMedia's CMTime, an anonymous struct of these four fields.
+    unsafe impl Encode for CMTime {
+        const ENCODING: Encoding = Encoding::Struct(
+            "?",
+            &[i64::ENCODING, i32::ENCODING, u32::ENCODING, i64::ENCODING],
+        );
+    }
+    // SAFETY: a pointer to the struct above.
+    unsafe impl RefEncode for CMTime {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
+    }
+
+    #[repr(C)]
+    struct CGColor {
+        _private: [u8; 0],
+    }
+    // SAFETY: CGColorRef is a pointer to the opaque struct CGColor.
+    unsafe impl RefEncode for CGColor {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGColor", &[]));
+    }
+
+    #[repr(C)]
+    struct CGImage {
+        _private: [u8; 0],
+    }
+    // SAFETY: CGImageRef is a pointer to the opaque struct CGImage.
+    unsafe impl RefEncode for CGImage {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGImage", &[]));
+    }
+
+    #[link(name = "CoreMedia", kind = "framework")]
+    unsafe extern "C" {
+        fn CMTimeGetSeconds(time: CMTime) -> f64;
+        fn CMTimeMakeWithSeconds(seconds: f64, timescale: i32) -> CMTime;
+        static kCMTimeZero: CMTime;
+        static kCMTimePositiveInfinity: CMTime;
+        fn CMFormatDescriptionGetMediaSubType(description: *const c_void) -> u32;
+    }
+
+    #[link(name = "VideoToolbox", kind = "framework")]
+    unsafe extern "C" {
+        fn VTIsHardwareDecodeSupported(codec: u32) -> u8;
+    }
+
+    #[link(name = "AVFoundation", kind = "framework")]
+    unsafe extern "C" {}
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGColorCreateSRGB(red: f64, green: f64, blue: f64, alpha: f64) -> *mut CGColor;
+        fn CGColorRelease(color: *mut CGColor);
+        fn CGImageRelease(image: *mut CGImage);
+    }
+
+    #[link(name = "ImageIO", kind = "framework")]
+    unsafe extern "C" {
+        fn CGImageDestinationCreateWithURL(
+            url: *const c_void,
+            kind: *const c_void,
+            count: usize,
+            options: *const c_void,
+        ) -> *mut c_void;
+        fn CGImageDestinationAddImage(
+            destination: *mut c_void,
+            image: *mut CGImage,
+            properties: *const c_void,
+        );
+        fn CGImageDestinationFinalize(destination: *mut c_void) -> bool;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(object: *const c_void);
+    }
+
+    fn ns_string(text: &str) -> *mut AnyObject {
+        let text = CString::new(text).unwrap_or_default();
+        // SAFETY: a NUL-terminated UTF-8 string; the result is autoreleased.
+        unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
+    }
+
+    fn rust_string(string: *mut AnyObject) -> String {
+        if string.is_null() {
+            return String::new();
+        }
+        // SAFETY: an NSString; UTF8String lives as long as the string.
+        unsafe {
+            let text: *const std::ffi::c_char = msg_send![string, UTF8String];
+            if text.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(text).to_string_lossy().into_owned()
+            }
+        }
+    }
+
+    fn seconds(time: CMTime) -> f64 {
+        // SAFETY: a plain value conversion.
+        let seconds = unsafe { CMTimeGetSeconds(time) };
+        if seconds.is_finite() { seconds } else { 0. }
+    }
+
+    fn file_url(path: &Path) -> Option<*mut AnyObject> {
+        let path = path.to_str()?;
+        // SAFETY: an autoreleased NSURL from an NSString path.
+        let url: *mut AnyObject =
+            unsafe { msg_send![class!(NSURL), fileURLWithPath: ns_string(path)] };
+        (!url.is_null()).then_some(url)
+    }
+
+    unsafe fn tracks(asset: *mut AnyObject, kind: &str) -> Vec<*mut AnyObject> {
+        // SAFETY: guaranteed by the caller: a live AVAsset.
+        unsafe {
+            let array: *mut AnyObject = msg_send![asset, tracksWithMediaType: ns_string(kind)];
+            if array.is_null() {
+                return Vec::new();
+            }
+            let count: usize = msg_send![array, count];
+            (0..count)
+                .map(|index| msg_send![array, objectAtIndex: index])
+                .collect()
+        }
+    }
+
+    unsafe fn subtype(track: *mut AnyObject) -> u32 {
+        // SAFETY: guaranteed by the caller: a live AVAssetTrack.
+        unsafe {
+            let descriptions: *mut AnyObject = msg_send![track, formatDescriptions];
+            if descriptions.is_null() {
+                return 0;
+            }
+            let count: usize = msg_send![descriptions, count];
+            if count == 0 {
+                return 0;
+            }
+            let first: *mut AnyObject = msg_send![descriptions, objectAtIndex: 0usize];
+            CMFormatDescriptionGetMediaSubType(first.cast_const().cast())
+        }
+    }
+
+    /// What Flick shows of a file AVPlayer plays.
+    pub struct Probe {
+        duration: f64,
+        width: u32,
+        height: u32,
+        fps: f64,
+        bitrate: f64,
+        video_codec: String,
+        audio: Option<(String, String)>,
+    }
+
+    /// The file's facts, when AVPlayer plays it as Flick needs: a playable
+    /// local file with one video track the hardware decodes, at most one
+    /// sound track, and no subtitle tracks or chapters.
+    pub fn probe(path: &Path) -> Option<Probe> {
+        autoreleasepool(|_| {
+            let url = file_url(path)?;
+            // SAFETY: AVFoundation calls on autoreleased objects inside the pool.
+            unsafe {
+                let asset: *mut AnyObject = msg_send![
+                    class!(AVURLAsset),
+                    URLAssetWithURL: url,
+                    options: std::ptr::null_mut::<AnyObject>()
+                ];
+                probe_asset(asset)
+            }
+        })
+    }
+
+    unsafe fn probe_asset(asset: *mut AnyObject) -> Option<Probe> {
+        // SAFETY: guaranteed by the caller: a live AVAsset.
+        unsafe {
+            if asset.is_null() {
+                return None;
+            }
+            let playable: bool = msg_send![asset, isPlayable];
+            let video = tracks(asset, "vide");
+            let audio = tracks(asset, "soun");
+            let text = ["sbtl", "clcp", "text"]
+                .iter()
+                .map(|kind| tracks(asset, kind).len())
+                .sum::<usize>();
+            let chapters: *mut AnyObject = msg_send![asset, availableChapterLocales];
+            let chapters: usize = if chapters.is_null() {
+                0
+            } else {
+                msg_send![chapters, count]
+            };
+            if !playable || video.len() != 1 || audio.len() > 1 || text > 0 || chapters > 0 {
+                return None;
+            }
+            let codec = subtype(video[0]);
+            if VTIsHardwareDecodeSupported(codec) == 0 {
+                return None;
+            }
+            let duration: CMTime = msg_send![asset, duration];
+            let duration = seconds(duration);
+            let size: CGSize = msg_send![video[0], naturalSize];
+            let fps: f32 = msg_send![video[0], nominalFrameRate];
+            let bitrate: f32 = msg_send![video[0], estimatedDataRate];
+            let audio = audio.first().map(|track| {
+                let language: *mut AnyObject = msg_send![*track, languageCode];
+                (codec_name(subtype(*track)), rust_string(language))
+            });
+            (duration > 0.).then(|| Probe {
+                duration,
+                width: size.width.round() as u32,
+                height: size.height.round() as u32,
+                fps: f64::from(fps),
+                bitrate: f64::from(bitrate),
+                video_codec: codec_name(codec),
+                audio,
+            })
+        }
+    }
+
+    pub struct Engine {
+        path: PathBuf,
+        probe: Probe,
+        player: *mut AnyObject,
+        item: *mut AnyObject,
+        layer: *mut AnyObject,
+        paused: bool,
+        volume: f64,
+        muted: bool,
+        speed: f64,
+        pitch_correction: bool,
+        loop_file: bool,
+        loaded: bool,
+        failed: bool,
+        ended: bool,
+        /// Where a seek is going, reported until AVPlayer gets there, as
+        /// libmpv's player reports it at once.
+        seeking: Option<(f64, std::time::Instant)>,
+    }
+
+    impl Engine {
+        pub fn open(
+            path: &Path,
+            host: &VideoLayer,
+            from: &PlaybackSnapshot,
+        ) -> anyhow::Result<Self> {
+            autoreleasepool(|_| {
+                let url = file_url(path)
+                    .ok_or_else(|| anyhow::anyhow!("The file's path can't be opened"))?;
+                // SAFETY: AVFoundation objects are retained here and released
+                // in Drop; the host layer is live for the proxy's lifetime.
+                unsafe {
+                    let asset: *mut AnyObject = msg_send![
+                        class!(AVURLAsset),
+                        URLAssetWithURL: url,
+                        options: std::ptr::null_mut::<AnyObject>()
+                    ];
+                    let probe = probe_asset(asset)
+                        .ok_or_else(|| anyhow::anyhow!("AVFoundation can't play this file"))?;
+                    let item: *mut AnyObject =
+                        msg_send![class!(AVPlayerItem), playerItemWithAsset: asset];
+                    let _: *mut AnyObject = msg_send![item, retain];
+                    let player: *mut AnyObject =
+                        msg_send![class!(AVPlayer), playerWithPlayerItem: item];
+                    let _: *mut AnyObject = msg_send![player, retain];
+                    // Hold the last frame at the end, as libmpv's keep-open does.
+                    let _: () = msg_send![player, setActionAtItemEnd: 1isize];
+                    let layer: *mut AnyObject =
+                        msg_send![class!(AVPlayerLayer), playerLayerWithPlayer: player];
+                    let _: *mut AnyObject = msg_send![layer, retain];
+                    let gravity = ns_string("AVLayerVideoGravityResizeAspect");
+                    let _: () = msg_send![layer, setVideoGravity: gravity];
+                    let black = CGColorCreateSRGB(0., 0., 0., 1.);
+                    let _: () = msg_send![layer, setBackgroundColor: black.cast_const()];
+                    CGColorRelease(black);
+                    let host = host.raw();
+                    let transaction = class!(CATransaction);
+                    let _: () = msg_send![transaction, begin];
+                    let _: () = msg_send![transaction, setDisableActions: true];
+                    let bounds: crate::gpu_present::CGRect = msg_send![host, bounds];
+                    let _: () = msg_send![layer, setFrame: bounds];
+                    // Width and height follow the host's.
+                    let _: () = msg_send![layer, setAutoresizingMask: 18u32];
+                    let _: () = msg_send![host, addSublayer: layer];
+                    let _: () = msg_send![transaction, commit];
+                    let engine = Self {
+                        path: path.to_owned(),
+                        probe,
+                        player,
+                        item,
+                        layer,
+                        // A load plays, as libmpv's does.
+                        paused: false,
+                        volume: from.volume,
+                        muted: from.muted,
+                        speed: from.speed,
+                        pitch_correction: true,
+                        loop_file: from.loop_file,
+                        loaded: false,
+                        failed: false,
+                        ended: false,
+                        seeking: None,
+                    };
+                    engine.apply_sound();
+                    engine.apply_rate();
+                    Ok(engine)
+                }
+            })
+        }
+
+        fn apply_sound(&self) {
+            // SAFETY: the player is live.
+            unsafe {
+                let _: () = msg_send![self.player, setVolume: amplitude(self.volume)];
+                let _: () = msg_send![self.player, setMuted: self.muted];
+            }
+        }
+
+        fn apply_rate(&self) {
+            let algorithm = if self.pitch_correction {
+                "Spectral"
+            } else {
+                "Varispeed"
+            };
+            autoreleasepool(|_| {
+                // SAFETY: the player and item are live.
+                unsafe {
+                    let _: () =
+                        msg_send![self.item, setAudioTimePitchAlgorithm: ns_string(algorithm)];
+                    let rate = if self.paused { 0. } else { self.speed as f32 };
+                    let _: () = msg_send![self.player, setRate: rate];
+                }
+            });
+        }
+
+        pub fn apply(&mut self, meaning: Meaning) {
+            match meaning {
+                Meaning::Pause(paused) => {
+                    if !paused && self.ended {
+                        self.seek_to(0., true);
+                    }
+                    self.paused = paused;
+                    self.apply_rate();
+                }
+                Meaning::Volume(volume) => {
+                    self.volume = volume;
+                    self.apply_sound();
+                }
+                Meaning::Mute(muted) => {
+                    self.muted = muted;
+                    self.apply_sound();
+                }
+                Meaning::Speed(speed) => {
+                    self.speed = speed;
+                    self.apply_rate();
+                }
+                Meaning::PitchCorrection(on) => {
+                    self.pitch_correction = on;
+                    self.apply_rate();
+                }
+                Meaning::Loop(on) => self.loop_file = on,
+                Meaning::AudioDevice(device) => autoreleasepool(|_| {
+                    let id = device.map_or(std::ptr::null_mut(), |id| ns_string(&id));
+                    // SAFETY: the player is live; nil means the system's output.
+                    unsafe {
+                        let _: () = msg_send![self.player, setAudioOutputDeviceUniqueID: id];
+                    }
+                }),
+                Meaning::Neutral | Meaning::NeedsLibmpv => {}
+            }
+        }
+
+        fn position(&self) -> f64 {
+            // SAFETY: the player is live.
+            seconds(unsafe { msg_send![self.player, currentTime] })
+        }
+
+        fn seek_to(&mut self, target: f64, exact: bool) {
+            let target = target.clamp(0., self.probe.duration);
+            self.ended = false;
+            self.seeking = Some((target, std::time::Instant::now()));
+            // SAFETY: the player is live; CMTimes are plain values.
+            unsafe {
+                let time = CMTimeMakeWithSeconds(target, 600);
+                let tolerance = if exact {
+                    kCMTimeZero
+                } else {
+                    kCMTimePositiveInfinity
+                };
+                let _: () = msg_send![
+                    self.player,
+                    seekToTime: time,
+                    toleranceBefore: tolerance,
+                    toleranceAfter: tolerance
+                ];
+            }
+        }
+
+        pub fn run(&mut self, action: Action) -> anyhow::Result<()> {
+            match action {
+                Action::Seek { target, exact } => {
+                    let from = self.seeking.map_or_else(|| self.position(), |(at, _)| at);
+                    let target = match target {
+                        Target::Absolute(at) => at,
+                        Target::Relative(by) => from + by,
+                        Target::Percent(percent) => self.probe.duration * percent / 100.,
+                    };
+                    self.seek_to(target, exact);
+                }
+                Action::TogglePause => self.apply(Meaning::Pause(!self.paused)),
+                Action::ToggleMute => self.apply(Meaning::Mute(!self.muted)),
+                Action::Step(count) => {
+                    self.paused = true;
+                    self.apply_rate();
+                    // SAFETY: the item is live.
+                    unsafe {
+                        let _: () = msg_send![self.item, stepByCount: count];
+                    }
+                }
+                Action::AddVolume(step) => {
+                    let volume = (self.volume + step).clamp(0., 100.);
+                    self.apply(Meaning::Volume(volume));
+                }
+                Action::AddSpeed(step) => {
+                    let speed = (self.speed + step).clamp(0.25, 4.);
+                    self.apply(Meaning::Speed(speed));
+                }
+                Action::Screenshot(output) => self.screenshot(output),
+                Action::Stop | Action::Ignore | Action::NeedsLibmpv => {}
+            }
+            Ok(())
+        }
+
+        /// Writes the frame at the current time to `output`, at the video's
+        /// own size and upright, as libmpv's screenshot does, on a thread
+        /// of its own.
+        fn screenshot(&self, output: PathBuf) {
+            let path = self.path.clone();
+            let at = self.position();
+            let _ = std::thread::Builder::new()
+                .name("flick-av-screenshot".into())
+                .spawn(move || {
+                    if let Err(error) = write_frame(&path, at, &output) {
+                        tracing::warn!(%error, "Could not save the screenshot");
+                    }
+                });
+        }
+
+        pub fn ready_for_display(&self) -> bool {
+            // SAFETY: the layer is live.
+            unsafe { msg_send![self.layer, isReadyForDisplay] }
+        }
+
+        pub fn events(&mut self) -> Vec<PlayerEvent> {
+            let mut events = Vec::new();
+            // SAFETY: the item is live.
+            let status: isize = unsafe { msg_send![self.item, status] };
+            if status == 1 && !self.loaded {
+                self.loaded = true;
+                events.push(PlayerEvent::FileLoaded);
+            } else if status == 2 && !self.failed {
+                self.failed = true;
+                let message = autoreleasepool(|_| {
+                    // SAFETY: the item's error is an NSError when failed.
+                    unsafe {
+                        let error: *mut AnyObject = msg_send![self.item, error];
+                        if error.is_null() {
+                            String::new()
+                        } else {
+                            rust_string(msg_send![error, localizedDescription])
+                        }
+                    }
+                });
+                events.push(PlayerEvent::Failed(format!("Playback failed: {message}")));
+            }
+            events
+        }
+
+        pub fn snapshot(&mut self) -> PlaybackSnapshot {
+            let mut position = self.position();
+            if let Some((target, since)) = self.seeking {
+                if (position - target).abs() < 0.25
+                    || since.elapsed() > std::time::Duration::from_secs(2)
+                {
+                    self.seeking = None;
+                } else {
+                    position = target;
+                }
+            }
+            let duration = self.probe.duration;
+            // SAFETY: the player is live.
+            let status: isize = unsafe { msg_send![self.player, timeControlStatus] };
+            if self.loaded && !self.paused && status == 0 && position >= duration - 0.1 {
+                if self.loop_file {
+                    self.seek_to(0., true);
+                    self.apply_rate();
+                } else {
+                    // Held at the end, paused, as libmpv's keep-open.
+                    self.ended = true;
+                    self.paused = true;
+                }
+            }
+            let mut tracks = vec![Track {
+                id: 1,
+                kind: "video".into(),
+                selected: true,
+                codec: Some(self.probe.video_codec.clone()),
+                width: self.probe.width,
+                height: self.probe.height,
+                ..Default::default()
+            }];
+            if let Some((codec, language)) = &self.probe.audio {
+                tracks.push(Track {
+                    id: 1,
+                    kind: "audio".into(),
+                    language: language.clone(),
+                    selected: true,
+                    codec: Some(codec.clone()),
+                    ..Default::default()
+                });
+            }
+            PlaybackSnapshot {
+                paused: self.paused,
+                position: if self.ended { duration } else { position },
+                duration,
+                volume: self.volume,
+                muted: self.muted,
+                speed: self.speed,
+                tracks,
+                eof: self.ended,
+                loop_file: self.loop_file,
+                buffering: self.loaded && !self.paused && status == 1,
+                ..Default::default()
+            }
+        }
+
+        pub fn media_rows(&self) -> Vec<(&'static str, String)> {
+            let probe = &self.probe;
+            let extension = self
+                .path
+                .extension()
+                .map(|extension| extension.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let size = std::fs::metadata(&self.path)
+                .map(|metadata| format!("{:.1} MB", metadata.len() as f64 / 1e6))
+                .unwrap_or_default();
+            let join = |parts: Vec<String>| {
+                parts
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            };
+            let mut rows = vec![
+                ("Container", join(vec![extension, size])),
+                (
+                    "Video",
+                    join(vec![
+                        probe.video_codec.clone(),
+                        format!("{}×{}", probe.width, probe.height),
+                        format!("{} fps", (probe.fps * 1000.).round() / 1000.),
+                        format!("{:.1} Mb/s", probe.bitrate / 1e6),
+                    ]),
+                ),
+                ("Decoder", "Hardware (AVFoundation)".to_owned()),
+            ];
+            if let Some((codec, _)) = &probe.audio {
+                rows.push(("Audio", codec.clone()));
+            }
+            if let Some(dropped) = self.dropped_frames() {
+                rows.push(("Dropped frames", dropped.to_string()));
+            }
+            rows
+        }
+
+        pub fn dropped_frames(&self) -> Option<u64> {
+            autoreleasepool(|_| {
+                // SAFETY: the item is live; the log's events are AVPlayerItemAccessLogEvents.
+                unsafe {
+                    let log: *mut AnyObject = msg_send![self.item, accessLog];
+                    if log.is_null() {
+                        return None;
+                    }
+                    let events: *mut AnyObject = msg_send![log, events];
+                    let last: *mut AnyObject = msg_send![events, lastObject];
+                    if last.is_null() {
+                        return None;
+                    }
+                    let dropped: isize = msg_send![last, numberOfDroppedVideoFrames];
+                    u64::try_from(dropped).ok()
+                }
+            })
+        }
+
+        pub fn display_size(&self) -> Option<(u32, u32)> {
+            // SAFETY: the item is live.
+            let size: CGSize = unsafe { msg_send![self.item, presentationSize] };
+            (size.width >= 1. && size.height >= 1.)
+                .then(|| (size.width.round() as u32, size.height.round() as u32))
+        }
+    }
+
+    impl Drop for Engine {
+        fn drop(&mut self) {
+            autoreleasepool(|_| {
+                // SAFETY: objects retained in `open`, released once here.
+                unsafe {
+                    let _: () = msg_send![self.player, pause];
+                    let transaction = class!(CATransaction);
+                    let _: () = msg_send![transaction, begin];
+                    let _: () = msg_send![transaction, setDisableActions: true];
+                    let _: () = msg_send![self.layer, removeFromSuperlayer];
+                    let _: () = msg_send![transaction, commit];
+                    let _: () = msg_send![self.layer, release];
+                    let _: () = msg_send![self.player, release];
+                    let _: () = msg_send![self.item, release];
+                }
+            });
+        }
+    }
+
+    fn write_frame(path: &Path, at: f64, output: &Path) -> anyhow::Result<()> {
+        autoreleasepool(|_| {
+            let url = file_url(path).ok_or_else(|| anyhow::anyhow!("Bad video path"))?;
+            let out = file_url(output).ok_or_else(|| anyhow::anyhow!("Bad screenshot path"))?;
+            let kind = match output.extension().and_then(|e| e.to_str()) {
+                Some("jpg" | "jpeg") => "public.jpeg",
+                _ => "public.png",
+            };
+            // SAFETY: AVFoundation and ImageIO objects created and released
+            // here; the CGImage from copyCGImageAtTime is owned (+1).
+            unsafe {
+                let asset: *mut AnyObject = msg_send![
+                    class!(AVURLAsset),
+                    URLAssetWithURL: url,
+                    options: std::ptr::null_mut::<AnyObject>()
+                ];
+                let generator: *mut AnyObject =
+                    msg_send![class!(AVAssetImageGenerator), assetImageGeneratorWithAsset: asset];
+                let _: () = msg_send![generator, setAppliesPreferredTrackTransform: true];
+                let _: () = msg_send![generator, setRequestedTimeToleranceBefore: kCMTimeZero];
+                let _: () = msg_send![generator, setRequestedTimeToleranceAfter: kCMTimeZero];
+                let time = CMTimeMakeWithSeconds(at, 600);
+                let mut error: *mut AnyObject = std::ptr::null_mut();
+                let image: *mut CGImage = msg_send![
+                    generator,
+                    copyCGImageAtTime: time,
+                    actualTime: std::ptr::null_mut::<CMTime>(),
+                    error: &mut error
+                ];
+                if image.is_null() {
+                    anyhow::bail!(
+                        "AVFoundation could not read the frame: {}",
+                        if error.is_null() {
+                            String::new()
+                        } else {
+                            rust_string(msg_send![error, localizedDescription])
+                        }
+                    );
+                }
+                let destination = CGImageDestinationCreateWithURL(
+                    out.cast_const().cast(),
+                    ns_string(kind).cast_const().cast(),
+                    1,
+                    std::ptr::null(),
+                );
+                if destination.is_null() {
+                    CGImageRelease(image);
+                    anyhow::bail!("Could not create {}", output.display());
+                }
+                CGImageDestinationAddImage(destination, image, std::ptr::null());
+                let written = CGImageDestinationFinalize(destination);
+                CFRelease(destination.cast_const());
+                CGImageRelease(image);
+                anyhow::ensure!(written, "Could not write {}", output.display());
+                Ok(())
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neutral_settings_stay_and_effects_go_to_libmpv() {
+        for (name, value) in [
+            ("vf", ""),
+            ("af", ""),
+            ("glsl-shaders", ""),
+            ("video-zoom", "0"),
+            ("video-zoom", "0.000000"),
+            ("video-rotate", "0"),
+            ("video-aspect-override", "no"),
+            ("deinterlace", "no"),
+            ("brightness", "0"),
+            ("audio-channels", "auto-safe"),
+            ("pitch", "1.000000"),
+            ("aid", "1"),
+            ("sid", "no"),
+            ("gpu-dumb-mode", "yes"),
+            ("sub-font", "Helvetica"),
+        ] {
+            assert_eq!(meaning(name, value), Meaning::Neutral, "{name}={value}");
+        }
+        for (name, value) in [
+            ("vf", "hflip"),
+            ("af", "lavfi=[acompressor]"),
+            ("glsl-shaders", "/tmp/sepia.glsl"),
+            ("video-zoom", "0.5"),
+            ("video-rotate", "90"),
+            ("deinterlace", "yes"),
+            ("contrast", "10"),
+            ("volume", "150"),
+            ("speed", "8"),
+            ("audio-delay", "0.2"),
+            ("aid", "2"),
+            ("sid", "1"),
+        ] {
+            assert_eq!(meaning(name, value), Meaning::NeedsLibmpv, "{name}={value}");
+        }
+        assert_eq!(meaning("volume", "50"), Meaning::Volume(50.));
+        assert_eq!(meaning("pause", "yes"), Meaning::Pause(true));
+        assert_eq!(meaning("speed", "1.5"), Meaning::Speed(1.5));
+        assert_eq!(
+            meaning("audio-device", "coreaudio/BuiltInSpeakerDevice"),
+            Meaning::AudioDevice(Some("BuiltInSpeakerDevice".into()))
+        );
+        assert_eq!(meaning("audio-device", "auto"), Meaning::AudioDevice(None));
+    }
+
+    #[test]
+    fn commands_map_to_avplayer_or_libmpv() {
+        assert_eq!(
+            action(&["seek", "12.5", "absolute+exact"]),
+            Action::Seek {
+                target: Target::Absolute(12.5),
+                exact: true
+            }
+        );
+        assert_eq!(
+            action(&["seek", "-10", "relative"]),
+            Action::Seek {
+                target: Target::Relative(-10.),
+                exact: true
+            }
+        );
+        assert_eq!(
+            action(&["seek", "30", "absolute+keyframes"]),
+            Action::Seek {
+                target: Target::Absolute(30.),
+                exact: false
+            }
+        );
+        assert_eq!(action(&["cycle", "pause"]), Action::TogglePause);
+        assert_eq!(action(&["frame-back-step"]), Action::Step(-1));
+        assert_eq!(action(&["sub-add", "/tmp/a.srt"]), Action::NeedsLibmpv);
+        assert_eq!(action(&["osd-overlay", "7", "none", ""]), Action::Ignore);
+        assert_eq!(
+            action(&["osd-overlay", "7", "ass-events", "x"]),
+            Action::NeedsLibmpv
+        );
+        assert_eq!(action(&["add", "audio-delay", "0.1"]), Action::NeedsLibmpv);
+        assert!(matches!(
+            action(&["screenshot-to-file", "/tmp/a.png", "video"]),
+            Action::Screenshot(_)
+        ));
+    }
+
+    #[test]
+    fn volume_follows_mpvs_cubic_curve_and_codecs_are_named() {
+        assert_eq!(amplitude(100.), 1.);
+        assert!((amplitude(50.) - 0.125).abs() < 1e-6);
+        assert_eq!(amplitude(0.), 0.);
+        assert_eq!(codec_name(u32::from_be_bytes(*b"avc1")), "h264");
+        assert_eq!(codec_name(u32::from_be_bytes(*b"hvc1")), "hevc");
+        assert_eq!(codec_name(u32::from_be_bytes(*b"aac ")), "aac");
+    }
+}

@@ -8,23 +8,27 @@ Both play through FFmpeg, so they open the same formats. Flick also has things V
 
 ## Speed, measured
 
-Measured on 2026-11-30 on an Apple M6 Mac mini running macOS 27.2, at a 1920×1080 display, with each pair run back to back. Flick is a release build of this branch (`runtime-shaders` feature, shipping 0.1.2 libmpv 0.42 and FFmpeg 9.0.2) on its default efficient scaling; VLC is the notarized `vlc-3.0.24-arm64.dmg`. Both windows were about 1920×965. The console session was screen-locked, so neither window was composited on a display; both still decoded and drew every frame (VLC's own frame counters and mpv's drop counters confirm it). CPU is the process's CPU time over 20 seconds after warm-up, as a percentage of one core; GPU is the average of `IOAccelerator`'s utilization over the same time. [Validation](VALIDATION.md) has the method and raw numbers.
+Measured on 2026-11-30 on an Apple M6 Mac mini running macOS 27.2, at a 1920×1080 display, with each pair run back to back. The decoder service and WindowServer columns are those processes' CPU while each player played; they are part of what playing costs. Flick is a release build of this branch (`runtime-shaders` feature, shipping 0.1.2 libmpv 0.42 and FFmpeg 9.0.2) on its default efficient scaling; VLC is the notarized `vlc-3.0.24-arm64.dmg`. Both windows were about 1920×965. The console session was screen-locked, so neither window was composited on a display; both still decoded and drew every frame (VLC's own frame counters and mpv's drop counters confirm it). CPU is the process's CPU time over 20 seconds after warm-up, as a percentage of one core; GPU is the average of `IOAccelerator`'s utilization over the same time. [Validation](VALIDATION.md) has the method and raw numbers.
+
+Flick plays a video through one of two engines. **AVFoundation**, Apple's own, takes local MP4 and MOV files it decodes in hardware (H.264, HEVC, ProRes, and AV1 where the chip has it) with one sound track and no subtitles or chapters, while nothing that only libmpv does is on. **libmpv** takes everything else, and takes over in place, at the same moment, when such a video asks for an effect, a subtitle file, an audio effect, or volume over 100%.
 
 | What | Flick | VLC 3.0.24 | |
 | --- | --- | --- | --- |
 | Convert 60 s of 1080p to H.264 MP4 | **5.0 s** (VideoToolbox) | 52.7 s (x264) | Flick 10× faster |
-| Launch to first picture, 1080p H.264 | **866–878 ms** | 1053–1304 ms | Flick about 200 ms sooner |
-| GPU busy, 1080p30 / 4K60 H.264 | **5%** / **5%** | 9% / 10% | Flick about half |
-| CPU, 1080p30 H.264 | 5.0% | **4.0%** | VLC 1.25× less |
-| CPU, 4K60 H.264 | 10.4% | **5.6%** | VLC 1.9× less |
-| CPU, 4K30 HEVC 10-bit HDR10 | 6.0%, tone-mapped | **3.5%** | VLC 1.7× less |
-| Energy impact (`top`), 1080p30 / 4K60 | 8.6 / 14.3 | **5.1** / **9.1** | |
-| Memory, 4K60 H.264 | 238 MB | **207 MB** | |
-| Dropped frames while playing | 0 | 0 | Flick drops a few as the window resizes at open |
+| Launch to first picture, 1080p H.264 | **825–829 ms** | 1079–1300 ms | Flick 250–470 ms sooner |
+| CPU, 1080p30 H.264 | **1.7%** | 3.9% | Flick 2.3× less |
+| CPU, 4K60 H.264 | **2.7%** | 5.7% | Flick 2.1× less |
+| CPU, 4K30 HEVC 10-bit HDR10 | **1.9%**, tone-mapped | 3.5% | Flick 1.8× less |
+| Energy impact (`top`), 1080p30 / 4K60 / HDR10 | **3.5 / 5.2 / 3.8** | 5.1 / 9.3 / 4.1 | |
+| GPU busy, 1080p30 / 4K60 / HDR10 | **3% / 2% / 2%** | 7% / 10% / 9% | |
+| Hardware decoder service, 4K60 | **4.0%** | 8.9% | `VTDecoderXPCService` |
+| WindowServer compositing, 4K60 | **6.5%** | 21.5% | Flick 3.3× less |
+| Memory, 4K60 H.264 | **173 MB** | 210 MB | |
+| Dropped frames while playing | 0 | 0 | |
 
-What changed to get here: Flick used to copy every decoded frame back to memory, scale it in software, and upload it to GPUI, which took **140%** of a core for 4K60 H.264. Video now stays on the GPU from VideoToolbox to the screen (`gpu_present.rs`), GPUI no longer repaints the window for each frame or for the position while the controls are hidden, and standard-range video without effects is drawn in libmpv's single pass, straight to the screen, which halved the GPU time and took about 2 points of CPU off 4K60.
+For files libmpv plays (MKV, AVI, WebM, files with subtitles, and any video with effects), Flick costs more than VLC: 5.0% against 4.0% at 1080p30 and 10.4% against 5.6% at 4K60, with half VLC's GPU time. libmpv draws each frame through OpenGL, which Apple runs on Metal; most of the cost is mapping each VideoToolbox frame into OpenGL and compositing the result. mpv's own Metal (Vulkan) output measured more, 13.9%, and this libmpv has no AVFoundation video output.
 
-Where VLC still wins: CPU and energy. Nearly all of the difference is libmpv's OpenGL renderer running on Apple's OpenGL-on-Metal: Flick's render thread takes about 7.9% of a core at 4K60, most of it in the kernel, mapping each VideoToolbox frame into OpenGL and committing it to Core Animation. mpv's Vulkan output measured the same (13.2%), and this libmpv has no AVFoundation video output. libmpv's render API offers only OpenGL and software; a Metal render path in libmpv, or VideoToolbox frames handed straight to Core Animation, would close it.
+What changed to get here: Flick used to copy every decoded frame back to memory, scale it in software, and upload it to GPUI, which took **140%** of a core for 4K60 H.264. Video now stays on the GPU from VideoToolbox to the screen (`gpu_present.rs`), GPUI no longer repaints the window for each frame or for the position while the controls are hidden, standard-range video without effects is drawn in libmpv's single pass, and videos AVFoundation plays as they are go through it (`av_engine.rs`).
 
 ## Playback
 
@@ -67,14 +71,14 @@ Where VLC still wins: CPU and energy. Nearly all of the difference is libmpv's O
 
 | VLC | Flick | Notes |
 | --- | --- | --- |
-| Hardware decoding | Better | Zero-copy VideoToolbox to the screen; VLC also uses VideoToolbox. |
+| Hardware decoding | Better | VideoToolbox in both; Flick's AVFoundation engine uses half the decoder time and a third of the compositing time VLC does. |
 | Aspect ratio, crop, zoom, pan | Have | On the GPU: no CPU cost. |
 | Rotate, flip, mirror | Have | Rotation metadata is followed too. |
 | Deinterlace and its modes | Have | Off, Auto, VideoToolbox GPU, Yadif, Yadif 2×, Bwdif, W3FDIF, Edge, Kernel, Film (IVTC), Discard. |
 | Brightness, contrast, saturation, gamma, hue | Have | libmpv's own controls on the GPU. |
 | Video effects | Have | Sharpen, denoise, deband, film grain, blur, grayscale, sepia, invert, posterize, edges, vignette, psychedelic, wave, ripple. GPU shaders; most also work on the software renderer. |
 | 360° video | Have | Turned on for spherical panoramas named as 360°, or from the Video panel; drag to look around. libmpv reports no spherical metadata, so a panorama without the name needs the panel. |
-| HDR | Partial | HDR10 and HLG are tone-mapped to SDR on the GPU, as VLC does. No EDR (HDR on XDR displays) yet. |
+| HDR | Have | HDR10 and HLG are tone-mapped on SDR displays by both engines, as VLC does. AVFoundation shows HDR as EDR on displays that have it; this test Mac's display has none, so that wasn't seen. |
 | Screenshots | Have | To a file or the clipboard; Live Text too. |
 | Logo and marquee overlays | Have | Settings › Overlays: text with the title, time, duration, or clock, and an image with its opacity, in a corner or the center. libmpv draws them on either renderer. |
 | Magnifier, puzzle, video wall | Partial | Zoom and pan cover the magnifier; no puzzle or video wall. (VLC's wallpaper mode is Windows only.) |
@@ -147,10 +151,10 @@ Where VLC still wins: CPU and energy. Nearly all of the difference is libmpv's O
 
 ## What is left
 
-Of 79 rows, Flick has or betters VLC in 66, has a smaller version of 9, and lacks 4. What would take it past VLC everywhere, by what each needs:
+Of 79 rows, Flick has or betters VLC in 67, has a smaller version of 8, and lacks 4. What would take it past VLC everywhere, by what each needs:
 
-1. **CPU and energy for plain video.** Flick now uses half VLC's GPU time, but more CPU: libmpv maps each VideoToolbox frame into OpenGL on Apple's OpenGL-on-Metal. It needs a Metal render path in libmpv, or frames handed straight to Core Animation.
+1. **CPU for files only libmpv plays** (MKV, subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation.
 2. **A libmpv built with more of FFmpeg:** libdvdnav for DVD menus, libsrt for SRT streams, and libzvbi for teletext. The bundled libmpv is Homebrew's.
 3. **Translations** (a string catalog for every screen) and a full accessibility tree for screen readers (AccessKit in GPUI).
 4. **Packaged releases for Intel Macs, Windows, and Linux,** and GPU presentation on Windows and Linux. The release workflow, install script, and download links name one Apple-silicon DMG today.
-5. EDR output for HDR on XDR displays, the puzzle and video-wall filters, transcoding stream output, and mobile apps.
+5. The puzzle and video-wall filters, transcoding stream output, and mobile apps.

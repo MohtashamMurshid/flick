@@ -4,6 +4,8 @@ mod cast_ui;
 mod chrome_ui;
 #[path = "convert_ui.rs"]
 mod convert_ui;
+#[path = "engine_ui.rs"]
+mod engine_ui;
 #[path = "fetch_ui.rs"]
 mod fetch_ui;
 #[path = "library_files_ui.rs"]
@@ -577,6 +579,10 @@ pub struct Flick {
     video_overlays: overlay_ui::Overlays,
     /// Spoken feedback for VoiceOver; see `announce`.
     announcer: crate::announce::Announcer,
+    /// A video AVFoundation handed to libmpv, which plays it from now on.
+    force_libmpv: Option<PathBuf>,
+    /// Where AVFoundation left off, for libmpv once it loads.
+    native_resume: Option<crate::av_engine::Fallback>,
     /// The song queued in libmpv to follow this one without a gap: its
     /// path in the queue, and the source libmpv got.
     gapless_next: Option<(PathBuf, String)>,
@@ -968,6 +974,8 @@ impl Flick {
             video_overlays: Default::default(),
             gapless_next: None,
             announcer: Default::default(),
+            force_libmpv: None,
+            native_resume: None,
             gapless_adopting: false,
             sdr_video: None,
             web_remote: None,
@@ -1784,13 +1792,35 @@ impl Flick {
                 self.store.resume_position(path)
             }
         });
+        // A hand-over from AVFoundation goes on where it was.
+        if self.force_libmpv.as_deref() != Some(path.as_path()) {
+            self.force_libmpv = None;
+            self.native_resume = None;
+        }
+        let resume = self
+            .native_resume
+            .as_ref()
+            .map_or(resume, |fallback| fallback.position);
         self.persist();
         let Some(player) = &self.player else {
             cx.notify();
             return;
         };
         set_network_profile(player, None);
-        match player.load(&source) {
+        let native = stream.is_none() && self.plays_natively(path);
+        let Some(player) = &self.player else {
+            return;
+        };
+        tracing::info!(
+            engine = if native { "AVFoundation" } else { "libmpv" },
+            "Playing a local file"
+        );
+        let loaded = if native {
+            player.load_native(path)
+        } else {
+            player.load(&source)
+        };
+        match loaded {
             Ok(()) => {
                 self.begin_playback(
                     Source::Local(file.path),
@@ -3460,6 +3490,7 @@ impl Flick {
         let mut errors = Vec::new();
         let mut ended = None;
         let mut advanced = None;
+        let mut loaded_now = false;
         // Once a remote file has loaded or failed, libmpv no longer needs
         // the token for new requests.
         for event in player.poll_events() {
@@ -3477,6 +3508,7 @@ impl Flick {
                         }
                         self.pending_resume = 0.;
                     }
+                    loaded_now = true;
                 }
                 PlayerEvent::EndFile(reason) => ended = Some(reason),
                 PlayerEvent::Advanced(source) => advanced = Some(source),
@@ -3569,6 +3601,10 @@ impl Flick {
             }
         }
         self.follow_web_remote(window, cx);
+        if loaded_now {
+            self.finish_native_handover(cx);
+        }
+        self.follow_native_engine(window, cx);
         if let Some(source) = advanced {
             self.gapless_advanced(source, window, cx);
         }

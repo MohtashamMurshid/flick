@@ -1,5 +1,6 @@
 mod announce;
 mod assets;
+mod av_engine;
 mod awake;
 mod benchmark;
 mod cast;

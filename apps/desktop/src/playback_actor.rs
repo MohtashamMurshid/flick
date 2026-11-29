@@ -279,6 +279,8 @@ impl Shared {
 
 pub struct PlayerProxy {
     shared: Arc<Shared>,
+    /// AVFoundation, for videos it plays as they are; see `av_engine`.
+    native: crate::av_engine::Native,
 }
 
 impl PlayerProxy {
@@ -289,6 +291,7 @@ impl PlayerProxy {
         layer: Option<Arc<VideoLayer>>,
     ) -> Result<(Self, FramesReady)> {
         let shared = Arc::new(Shared::default());
+        let native = crate::av_engine::Native::new(layer.clone());
         let (ready, frames) = oneshot::channel();
         let worker_shared = shared.clone();
         thread::Builder::new()
@@ -306,7 +309,7 @@ impl PlayerProxy {
                 };
                 worker_shared.finish(error);
             })?;
-        Ok((Self { shared }, frames))
+        Ok((Self { shared, native }, frames))
     }
 
     fn send(&self, work: Work) -> Result<()> {
@@ -320,11 +323,39 @@ impl PlayerProxy {
             !source.is_empty() && !source.contains('\0'),
             "Invalid video source"
         );
+        self.native.close();
         self.shared
             .lock()
             .transition(Work::Load(source.to_owned()))?;
         self.shared.wake.notify_one();
         Ok(())
+    }
+
+    /// Whether AVFoundation can play `path` as Flick needs; see `av_engine`.
+    pub fn native_can_play(&self, path: &std::path::Path) -> bool {
+        self.native.can_play(path)
+    }
+
+    /// Plays `path` through AVFoundation, with libmpv's file unloaded and
+    /// its volume, mute, and speed carried over.
+    pub fn load_native(&self, path: &std::path::Path) -> Result<()> {
+        let from = self.snapshot();
+        {
+            let mut state = self.shared.lock();
+            state.transition(Work::Command(vec!["stop".into()]))?;
+        }
+        self.shared.wake.notify_one();
+        self.native.open(path, &from)
+    }
+
+    /// True once, when AVFoundation's first picture is shown.
+    pub fn take_native_picture(&self) -> bool {
+        self.native.take_picture()
+    }
+
+    /// Where libmpv must take over from AVFoundation, once.
+    pub fn take_native_fallback(&self) -> Option<crate::av_engine::Fallback> {
+        self.native.take_fallback()
     }
 
     /// Queues `source` to follow the loaded file gaplessly, or withdraws
@@ -342,6 +373,9 @@ impl PlayerProxy {
             !args.is_empty() && !args.iter().any(|value| value.contains('\0')),
             "Invalid playback command"
         );
+        if let Some(result) = self.native.command(args) {
+            return result;
+        }
         // absolute-percent and relative seeks must keep their native units.
         // Bare absolute seeks are exact by default in mpv, too.
         if args.len() == 3 && args[0] == "seek" {
@@ -380,25 +414,40 @@ impl PlayerProxy {
             !name.is_empty() && !name.contains('\0') && !value.contains('\0'),
             "Invalid playback property"
         );
+        // libmpv gets every property too, idle beside AVFoundation, so it is
+        // set up if playback comes back to it.
+        self.native.property(name, value);
         self.send(Work::Property(name.to_owned(), value.to_owned(), optional))
     }
 
     pub fn seek(&self, seconds: f64, exact: bool) -> Result<()> {
         ensure!(seconds.is_finite(), "Invalid seek position");
+        if self.native.seek(seconds.max(0.), exact) {
+            return Ok(());
+        }
         self.send(Work::Seek(seconds.max(0.), exact))
     }
 
     pub fn snapshot(&self) -> PlaybackSnapshot {
+        if let Some(snapshot) = self.native.snapshot() {
+            return snapshot;
+        }
         self.shared.lock().snapshot.clone()
     }
 
     pub fn poll_events(&self) -> Vec<PlayerEvent> {
-        self.shared
+        let events = self
+            .shared
             .lock()
             .events
             .drain(..)
             .map(|event| event.event)
-            .collect()
+            .collect();
+        if self.native.active() {
+            // libmpv's are of the file it unloaded.
+            return self.native.poll_events();
+        }
+        events
     }
 
     pub fn frame_generation(&self) -> u64 {
@@ -415,6 +464,9 @@ impl PlayerProxy {
     }
 
     pub fn hardware_decoder(&self) -> Option<String> {
+        if self.native.active() {
+            return Some("AVFoundation".into());
+        }
         self.shared.lock().facts.hardware_decoder.clone()
     }
 
@@ -424,16 +476,25 @@ impl PlayerProxy {
     }
 
     pub fn dropped_frames(&self) -> Option<u64> {
+        if let Some(dropped) = self.native.dropped_frames() {
+            return dropped;
+        }
         self.shared.lock().facts.dropped_frames
     }
 
     /// The media information panel's rows, read once a second.
     pub fn media_rows(&self) -> Vec<(&'static str, String)> {
+        if let Some(rows) = self.native.media_rows() {
+            return rows;
+        }
         self.shared.lock().facts.media.clone()
     }
 
     /// The picture's size after filters, read once a second.
     pub fn display_size(&self) -> Option<(u32, u32)> {
+        if let Some(size) = self.native.display_size() {
+            return size;
+        }
         self.shared.lock().facts.display_size
     }
 
@@ -445,6 +506,7 @@ impl PlayerProxy {
     /// An ordered barrier: acknowledge only once mpv has unloaded its file.
     /// Waiting and native property reads happen on the worker, never the UI.
     pub fn stop_for_delete(&self) -> oneshot::Receiver<std::result::Result<(), String>> {
+        self.native.close();
         let (reply, receiver) = oneshot::channel();
         let mut state = self.shared.lock();
         // Keep the sender here until admission succeeds so overload/closure
@@ -1241,6 +1303,7 @@ mod tests {
     fn stop_replies_are_ordered_bounded_and_explicit_on_overload_and_drop() {
         let proxy = PlayerProxy {
             shared: Arc::new(Shared::default()),
+            native: crate::av_engine::Native::new(None),
         };
         proxy.load("one").unwrap();
         proxy.set_property("volume", "37").unwrap();
@@ -1268,6 +1331,7 @@ mod tests {
     fn absolute_seek_defaults_exact_and_preserves_other_native_units() {
         let proxy = PlayerProxy {
             shared: Arc::new(Shared::default()),
+            native: crate::av_engine::Native::new(None),
         };
         proxy.command(&["seek", "3", "absolute"]).unwrap();
         assert!(matches!(
@@ -1296,6 +1360,7 @@ mod tests {
         let shared = Arc::new(Shared::default());
         let proxy = PlayerProxy {
             shared: shared.clone(),
+            native: crate::av_engine::Native::new(None),
         };
         for n in 0..10_000 {
             shared
@@ -1317,6 +1382,7 @@ mod tests {
     fn optional_property_failures_are_quiet_without_suppressing_required_controls() {
         let proxy = PlayerProxy {
             shared: Arc::new(Shared::default()),
+            native: crate::av_engine::Native::new(None),
         };
         proxy
             .set_optional_property("sub-border-style", "3")
