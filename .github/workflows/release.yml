@@ -89,7 +89,7 @@ jobs:
             -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
           rm -f "$RUNNER_TEMP/certificate.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
-          # shellcheck disable=SC2046 # one existing keychain per word, as in ci.yml
+          # shellcheck disable=SC2046 # one existing keychain per word, as in package-macos.yml
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           echo "FLICK_CODESIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
 
@@ -109,7 +109,7 @@ jobs:
       - name: Generate a test video
         run: bash scripts/make-test-video.sh "$RUNNER_TEMP/flick-test.mp4"
 
-      # As in ci.yml: with Homebrew's libraries moved away, the DMG must play
+      # As in package-macos.yml: with Homebrew's libraries moved away, the DMG must play
       # the test video with only what it carries.
       - name: Hide Homebrew's libraries
         run: |
