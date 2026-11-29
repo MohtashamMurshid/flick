@@ -17,24 +17,32 @@ repository = "https://github.com/MohtashamMurshid/flick"
 [workspace.dependencies]
 flick-core = { path = "crates/flick-core" }
 flick-fetch = { path = "crates/flick-fetch" }
+flick-network = { path = "crates/flick-network" }
 flick-remote = { path = "crates/flick-remote" }
 flick-torrent = { path = "crates/flick-torrent" }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive"] }
 directories = "6"
+dns-lookup = "4"
 fs2 = "0.4"
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.3"
+html5ever = "0.40"
+if-addrs = { version = "0.15", features = ["link-local"] }
 # GPUI 0.2.2 pulls xattr 0.2.3, which needs the ENOATTR alias removed in libc 0.2.190.
 libc = "=0.2.189"
 libloading = "0.8"
 librqbit = { version = "=9.0.1", default-features = false, features = ["rust-tls"] }
 librqbit-bencode = "=9.0.1"
+mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
+socket2 = "0.6"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "fs", "io-util", "process"] }
 tokio-util = { version = "0.7", features = ["io"] }
