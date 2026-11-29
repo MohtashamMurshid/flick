@@ -75,7 +75,7 @@ Merging the release pull request runs `.github/workflows/release.yml`:
 | `Flick-macOS-arm64.dmg` | `Flick.app` for Apple silicon, signed ad hoc, with libmpv and its libraries inside |
 | `Flick-macOS-arm64.dmg.sha256` | Its SHA-256, in `shasum -a 256 -c` format |
 
-The file names carry no version, so `https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-arm64.dmg` always points at the newest release. The website and `scripts/install-macos.sh` rely on that.
+The file names carry no version, so `https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-arm64.dmg` always points at the newest release. The website and `scripts/install-macos.sh` rely on that. So does the app: `src/updates.rs` reads the latest release from GitHub's API, compares its tag with its own version, and links to the asset named `Flick-macOS-arm64.dmg`. Keep that name and the `vX.Y.Z` tags, or the update notice can't find a download.
 
 The macOS job first checks that no tag exists for the version in `Cargo.toml` and that `CHANGELOG.md` has its section, so a release can never be published twice.
 
@@ -89,4 +89,4 @@ Releases are signed ad hoc, so macOS blocks their first launch. [Distributing wi
 
 - **Intel Macs.** Only `macos-latest` (Apple silicon) builds a DMG. An Intel build would need a second job on an Intel runner.
 - **Windows and Linux.** CI builds and tests them, but there is no installer or bundled libmpv for either yet, so releases carry no files for them.
-- **The version inside the app.** `--version` prints it. There's no About window or Settings row for it.
+- **Installing updates from the app.** Flick says when a newer version is out and opens its download, but it doesn't replace itself. Users install the new DMG themselves.

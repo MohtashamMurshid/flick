@@ -239,6 +239,12 @@ Flick draws its interface in a macOS, Windows 11, or GNOME style and matches the
 
 **Settings** also sets text size, contrast, and button labels under **Accessibility**, and subtitle size, color, background, and position under **Subtitles**. Auto contrast follows the system's increased-contrast setting on macOS, Windows, and GNOME. Colors meet WCAG AA contrast in every style, scheme, and accent.
 
+## Updates
+
+When a newer Flick is out, the library shows **Flick X is available** above the page. **Download** opens the new version's DMG in your browser on a Mac with Apple silicon; on other computers there's no download to offer, so use **What's New** for the release page and build from source. Closing the notice hides it until a later version comes out. A downloaded DMG needs **Open Anyway** again, as described in [Install on macOS](../README.md#install-on-macos); the `curl` install command avoids that.
+
+To find out, Flick asks GitHub for the latest release when it opens and every 12 hours while it stays open. That is one request to `api.github.com`, which sees your IP address and Flick's version. Nothing is downloaded or installed on its own. Turn it off in **Settings → Updates → Check for updates**, which also shows the version you have. `flick --version` prints it too.
+
 ## Settings and environment variables
 
 Preferences are saved to `settings.json` in the operating system's per-user application configuration directory. If the file can't be read or parsed, Flick starts with default settings.
@@ -266,3 +272,4 @@ These variables exist for development and testing:
 | `FLICK_LOCAL_TRANSFERS` | Set to any value to keep torrent transfers on this computer: Flick listens on `127.0.0.1` over TCP only and turns off public discovery. |
 | `FLICK_INITIAL_PEERS` | Comma-separated `ip:port` peers to add at startup. Entries that don't parse are skipped. |
 | `FLICK_DOWNLOAD_LIMIT` | Torrent download limit in bytes per second, overriding the saved limit. Zero and values that aren't whole numbers are ignored. |
+| `FLICK_UPDATE_URL` | Address to ask for the latest release instead of GitHub's API, such as a loopback server returning a release listing, to see the update notice. |

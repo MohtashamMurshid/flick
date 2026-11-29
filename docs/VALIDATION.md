@@ -42,6 +42,69 @@ Checks:
   - The `Fade`, closing-phase, and offset-element snippets haven't been compiled in Flick. They are patterns for the first animation change, which must add them to `motion.rs` with tests.
   - The driver and fixture-server snippets in `flick-ui-check` come from the update notice checks above. In `flick-ui-check` they are written out generically and weren't run again in that form.
 
+### Update notice on 2026-11-29
+
+Requested by the user after 0.1.0 shipped: a "new version available" notice in the app, with a Download button. Before this change, Flick never looked for releases.
+
+Tested on branch `t3/update-banner` from `53ef82b`, on the Mac mini (macOS 27.2).
+
+- **What it does:**
+  - `src/updates.rs` runs a worker thread that asks `api.github.com/repos/MohtashamMurshid/flick/releases/latest` at launch and every 12 hours.
+  - It reports a release only when its tag is a higher `major.minor.patch` than the build. It skips drafts and pre-releases, and accepts only `http` and `https` links.
+  - On Apple silicon Macs it picks the `Flick-macOS-arm64.dmg` asset.
+  - The library shows a notice with **Download**, **What's New**, and a close button that saves the version as `updates.dismissed`. The notice appears on every library page, including the first-run Home.
+  - **Settings → Updates → Check for updates** saves `updates.check`, defaults to on, and shows the running version.
+- **Rust checks.**
+  - `cargo fmt --all -- --check` passed.
+  - `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+  - The `runtime-shaders` test run passed: 141 library unit tests (1 ignored), 342 desktop unit tests (17 ignored), 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests. The `--no-default-features` run passed the same library and integration tests.
+  - The new tests:
+    - five in `updates::tests`: version comparison; reading a newer release and this platform's file; ignoring the same or older versions, drafts, pre-releases, and non-web links; and a loopback server answering 200, 200 with an older version, 404, and 403
+    - `store::tests::update_checks_default_on_and_keep_a_dismissed_version`
+- **Rendered UI.** The `runtime-shaders` debug build ran with IINA's libmpv, a temporary profile holding the two test clips, and `FLICK_UPDATE_URL` pointing at a loopback server that returned a made-up `v0.2.0` listing. The screen was locked, so a temporary, uncommitted driver in `ui.rs` forced frames and called the same methods the buttons and switch call. Captures showed:
+  - "Flick 0.2.0 is available. You have 0.1.0." on Home, with Download, What's New, and the close button, at 1100×740.
+  - The same notice at the 760×500 minimum window, with the text wrapping to two lines and nothing overflowing.
+  - The new **Updates** section at the end of Settings, with its switch on.
+- **Dismiss and the switch.** The driver dismissed the notice, turned checks off, then on again. After each step `settings.json` held:
+  - `{"check":true,"dismissed":"0.2.0"}` after the dismissal
+  - `{"check":false,"dismissed":"0.2.0"}` with checks off
+  - `{"check":true,"dismissed":"0.2.0"}` with checks back on
+  
+  Turning checks on started a new check, which found 0.2.0 again, and the notice stayed hidden.
+- **The first loopback server misled the test.** It was an `nc` loop that answered before reading the request, so reqwest reported "Canceled" and no update arrived. The first dismissal therefore ran with no notice on screen. The rerun above used a small server that reads the request first.
+- **GitHub itself.** One launch without `FLICK_UPDATE_URL` asked GitHub and got `403 Forbidden`, because this machine's unauthenticated API quota was used up (`x-ratelimit-remaining: 0`, mostly from the website's builds). Flick logged "Could not check for a newer Flick", showed nothing, and would try again 12 hours later. A successful answer from the real API was not observed. `checks_a_loopback_server` covers 200, 404, and 403 answers.
+- **Not done:**
+  - Nobody clicked Download or What's New. Both call GPUI's `open_url` with the release's links.
+  - Light mode, other styles, Windows, and Linux were not captured. The notice is the shared `notice()` used by the other library notices.
+  - No shipping build was made.
+
+### CI runs only when the build changes on 2026-11-29
+
+Requested by the user: stop spending CI time on builds that nothing changed, cache better, and build releases only when releasing.
+
+Measured on run `46255917788` (PR #18 at `861f487`, a typical push before this change):
+
+- **Per push:** the seven jobs took about 46 job-minutes. Every commit on a pull request ran twice, once for `push` and once for `pull_request`, so about 92 job-minutes.
+- **Release builds:** in the three Rust jobs, `cargo build --release` took 216 s on Linux, 288 s on macOS, and 342 s on Windows, about half of each job. The redundant `cargo check` took 10 s, 32 s, and 45 s.
+- **Packaging:** the macOS package job took 11 minutes, 525 s of it the release build.
+- **Caches:** the repository held 18 caches, 15.7 GB in total, which is over GitHub's 10 GB allowance. Most were copies of main's caches saved by branches and pull requests, about 1.3 GB per Rust job.
+
+What changed:
+
+- **`ci.yml` (Native builds)**
+  - Runs on pull requests, and on pushes to main only. Branch pushes no longer run it a second time.
+  - Starts only when `src/`, `tests/`, `assets/`, `docs/brand/` (the icon is compiled in), `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, or the workflow change.
+  - The `cargo check` step is gone, because clippy type-checks every target.
+  - The release build runs only when the workflow is started by hand.
+  - Only main saves caches.
+- **`package-macos.yml`:** the macOS package job moved here. It runs only when `scripts/package-macos.sh`, `scripts/make-test-video.sh`, `packaging/macos/`, `src/playback.rs`, `src/smoke.rs`, or the workflow change, or when started by hand. `release.yml` still packages and smoke-tests every release before publishing.
+- **Estimate (from the timings above, not measured):** about 19 job-minutes per pull request commit that changes code, and none for documentation, website, or changeset changes.
+
+Checks:
+
+- actionlint 1.7.12 with ShellCheck 0.11.0 passed on all four workflows. Ruby's YAML parser loads them with the expected triggers and jobs.
+- Not yet run on GitHub. This pull request changes both workflow files, so both run on it once. Path filtering is only proven when a later documentation-only pull request starts no Native builds run.
+
 ### Website at flick.mohtasham.dev on 2026-11-29
 
 Requested by the user: a website for Flick, hosted on Vercel at flick.mohtasham.dev, with a download section that matches the release setup above. The site lives in `website/`: an Astro 7.4.12 static site with one landing page and a 404 page. It is the Vercel project `flick` in the `mohtashams-projects` team, deployed with `vercel deploy --prod` from `website/`. [website/README.md](../website/README.md) describes it.

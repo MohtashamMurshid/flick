@@ -388,6 +388,10 @@ pub struct Flick {
     remote_ui: remote_library_ui::RemoteUiState,
     /// "Share my library on Tailscale".
     serve: crate::remote_serve::RemoteServe,
+    /// Asking GitHub whether a newer Flick is out.
+    updates: crate::updates::UpdateCheck,
+    /// The newest release that check found, for the library's notice.
+    update: Option<crate::updates::Update>,
     error: Option<String>,
     menu: Option<Menu>,
     focus: FocusHandle,
@@ -725,6 +729,8 @@ impl Flick {
             keep: Default::default(),
             remote_ui: Default::default(),
             serve: Default::default(),
+            updates: Default::default(),
+            update: None,
             error,
             menu: None,
             focus,
@@ -852,6 +858,9 @@ impl Flick {
         this.transfers_changed(cx);
         this.init_library_files(window, cx);
         this.apply_preferences(cx);
+        if this.store.data.updates.check {
+            this.updates.start();
+        }
         if this.store.data.remote.serve {
             this.start_serving(false);
         }
@@ -1843,6 +1852,35 @@ impl Flick {
     }
 
     /// Changes Settings › Player preferences, saves, and applies them.
+    /// The release the library announces: the newest one found, unless the
+    /// user closed its notice.
+    fn announced_update(&self) -> Option<&crate::updates::Update> {
+        self.update
+            .as_ref()
+            .filter(|update| update.version != self.store.data.updates.dismissed)
+    }
+
+    fn set_update_checks(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.store.data.updates.check = on;
+        if on {
+            self.updates.start();
+        } else {
+            self.updates.stop();
+            self.update = None;
+        }
+        self.persist();
+        cx.notify();
+    }
+
+    /// Hides the notice until a later version is out.
+    fn dismiss_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(update) = &self.update {
+            self.store.data.updates.dismissed = update.version.clone();
+            self.persist();
+            cx.notify();
+        }
+    }
+
     fn set_player(
         &mut self,
         change: impl FnOnce(&mut crate::player_prefs::PlayerPreferences),
@@ -2388,6 +2426,10 @@ impl Flick {
         self.sync_remote_settings(cx);
         let discovered = self.discovery.drain();
         self.handle_discovery_events(discovered, cx);
+        if let Some(update) = self.updates.drain() {
+            self.update = Some(update);
+            cx.notify();
+        }
         let kept = self.keep.drain();
         self.notify_kept(&kept);
         self.handle_keep_events(kept, cx);
