@@ -272,6 +272,12 @@ impl Style {
         )
     }
 
+    /// Kumo's `heading-case` rule and Vercel's design.md both ask for
+    /// sentence case: "Recently added", not "Recently Added".
+    pub fn sentence_case(self) -> bool {
+        matches!(self, Self::Cloudflare | Self::Vercel)
+    }
+
     pub fn icons(self) -> IconSet {
         match self {
             Self::Mac | Self::Windows | Self::Gnome => IconSet::Default,
@@ -596,7 +602,9 @@ impl Spec {
                 page_title: 0.,
             },
             // Kumo: h-9 buttons and inputs, size-8.5 icon buttons, a
-            // 42x26 switch, min-h-8.5 sidebar items, text-2xl page titles.
+            // 42x26 switch, min-h-8.5 sidebar items, and the 30 px
+            // semibold `heading` that its PageHeader and ResourceList
+            // blocks use for page titles.
             Style::Cloudflare => Self {
                 button: (36., 12.),
                 icon_button: 34.,
@@ -606,7 +614,7 @@ impl Spec {
                 nav: (34., 8., 10., 18.),
                 row: (16., 14., 56.),
                 menu_radius: 8.,
-                page_title: 24.,
+                page_title: 30.,
             },
             // Geist: 32 px small buttons and inputs, a 36x20 toggle,
             // heading-32 page titles.
@@ -903,7 +911,7 @@ impl Theme {
                 inset: rgb(0xf2f2f2),         // kumo-recessed
                 border: rgba(0x0a0a0a1a),     // kumo-line
                 hairline: rgb(0xe9e9e9),      // kumo-hairline
-                text: rgb(0x171717),          // neutral-900
+                text: rgb(0x18181b),          // kumo-default
                 muted: rgb(0x737373),         // kumo-subtle
                 accent: rgb(0x056dff),        // kumo-brand
                 on_accent: rgb(0xffffff),
@@ -1230,6 +1238,16 @@ impl Theme {
         px((size * self.text_scale * 2.).round() / 2.)
     }
 
+    /// A label, heading, or menu item in the style's capitalization.
+    pub fn case(&self, text: impl Into<SharedString>) -> SharedString {
+        let text = text.into();
+        if self.style.sentence_case() {
+            sentence_case(&text).into()
+        } else {
+            text
+        }
+    }
+
     /// The accent at a reduced opacity, for tinted backgrounds.
     pub fn accent_tint(&self, alpha: f32) -> Rgba {
         Rgba {
@@ -1256,6 +1274,68 @@ pub const TEXT_CONTRAST: f32 = 4.5;
 pub const HIGH_TEXT_CONTRAST: f32 = 7.;
 /// WCAG contrast for focus indicators and other meaningful graphics.
 pub const GRAPHIC_CONTRAST: f32 = 3.;
+
+/// Names that keep their capitals in sentence case.
+const NAMES: &[&str] = &[
+    "Flick",
+    "Flicks",
+    "Mac",
+    "Trash",
+    "Finder",
+    "Tailscale",
+    "Windows",
+    "Linux",
+    "Internet Archive",
+    "Live Text",
+    "Night Shift",
+    "Now Playing",
+    "Picture in Picture",
+];
+
+/// "Recently Added" becomes "Recently added". The first word, names, and
+/// words that are not simply capitalized (macOS, HDR, OpenSubtitles) keep
+/// their case.
+pub fn sentence_case(text: &str) -> String {
+    fn letters(word: &str) -> &str {
+        word.trim_end_matches(|c: char| !c.is_alphanumeric())
+    }
+    let words: Vec<&str> = text.split(' ').collect();
+    let mut keep = vec![false; words.len()];
+    for name in NAMES {
+        let parts: Vec<&str> = name.split(' ').collect();
+        for start in 0..words.len().saturating_sub(parts.len() - 1) {
+            let span = start..start + parts.len();
+            if words[span.clone()]
+                .iter()
+                .zip(&parts)
+                .all(|(word, part)| letters(word) == *part)
+            {
+                keep[span].fill(true);
+            }
+        }
+    }
+    words
+        .iter()
+        .enumerate()
+        .map(|(index, word)| {
+            let mut chars = word.chars();
+            let plain = chars.next().is_some_and(|c| c.is_uppercase())
+                && letters(chars.as_str())
+                    .chars()
+                    .all(|c| !c.is_alphabetic() || c.is_lowercase());
+            if index == 0 || keep[index] || !plain {
+                (*word).to_owned()
+            } else {
+                let mut chars = word.chars();
+                chars
+                    .next()
+                    .map(|c| c.to_lowercase().chain(chars).collect())
+                    .unwrap_or_default()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 /// `a` mixed with `amount` of `b`, as CSS `color-mix` does in sRGB.
 pub fn mix(a: Rgba, b: Rgba, amount: f32) -> Rgba {
@@ -1447,6 +1527,7 @@ mod tests {
         assert_eq!(cloudflare.accent, rgb(0x0462e6));
         assert_eq!(cloudflare.focus_ring, cloudflare.accent);
         assert_eq!(cloudflare.sidebar_width, 260.);
+        assert_eq!(cloudflare.spec.page_title, 30.);
         let posthog = Theme::new(Style::PostHog, true, None, &fonts);
         assert_eq!(posthog.accent, rgb(0xf8be2a));
         assert!(posthog.button_frame(true).is_some());
@@ -1454,6 +1535,42 @@ mod tests {
         assert_eq!(Style::Cloudflare.icons(), IconSet::Phosphor);
         assert_eq!(Style::PostHog.icons(), IconSet::PostHog);
         assert_eq!(Style::Mac.icons(), IconSet::Default);
+    }
+
+    #[test]
+    fn sentence_case_keeps_names_and_acronyms() {
+        for (from, to) in [
+            ("Recently Added", "Recently added"),
+            ("Add Folder…", "Add folder…"),
+            ("Delete File…", "Delete file…"),
+            ("Keyboard Shortcuts", "Keyboard shortcuts"),
+            ("Move to Trash", "Move to Trash"),
+            ("Quit Flick", "Quit Flick"),
+            ("Picture in Picture", "Picture in Picture"),
+            ("Enter Picture in Picture", "Enter Picture in Picture"),
+            (
+                "Could not update Now Playing",
+                "Could not update Now Playing",
+            ),
+            ("Copy Text in Frame", "Copy text in frame"),
+            ("Load Audio File…", "Load audio file…"),
+            ("Open in IINA", "Open in IINA"),
+            (
+                "Add an OpenSubtitles API Key",
+                "Add an OpenSubtitles API key",
+            ),
+            ("Kept from Mac mini", "Kept from Mac mini"),
+            ("Home", "Home"),
+            ("", ""),
+        ] {
+            assert_eq!(sentence_case(from), to, "{from}");
+        }
+        let fonts = test_fonts();
+        let vercel = Theme::new(Style::Vercel, false, None, &fonts);
+        let mac = Theme::new(Style::Mac, false, None, &fonts);
+        assert_eq!(vercel.case("All Videos"), SharedString::from("All videos"));
+        assert_eq!(mac.case("All Videos"), SharedString::from("All Videos"));
+        assert!(Style::Cloudflare.sentence_case() && !Style::Linear.sentence_case());
     }
 
     /// The platform styles' sizes are the ones their controls used before

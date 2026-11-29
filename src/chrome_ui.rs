@@ -28,11 +28,6 @@ pub(super) fn v_flex() -> Div {
     div().flex().flex_col()
 }
 
-/// Horizontal space kept free for the native macOS traffic lights.
-pub(super) fn traffic_light_space() -> f32 {
-    if cfg!(target_os = "macos") { 76. } else { 0. }
-}
-
 /// Whether Flick draws minimize, maximize, and close itself.
 pub(super) fn draws_window_controls(window: &Window) -> bool {
     !cfg!(target_os = "macos")
@@ -549,14 +544,28 @@ fn window_action(area: WindowControlArea, window: &mut Window) {
     }
 }
 
-/// A placeholder thumbnail with a stable color derived from the title.
-pub(super) fn thumbnail(title: &str, width: f32, height: f32, radius: f32) -> Div {
+/// The flat fill and icon color the Vercel and Cloudflare styles give a
+/// video without a poster: Vercel's design.md rejects decorative gradients,
+/// and Kumo draws only with its semantic tokens (`kumo-recessed` here).
+pub(super) fn flat_placeholder(t: &Theme) -> Option<(Rgba, Rgba)> {
+    matches!(t.style, Style::Vercel | Style::Cloudflare).then_some((t.inset, t.muted))
+}
+
+/// A placeholder thumbnail: a flat fill when `flat` is given, or else a
+/// gradient with a stable color derived from the title.
+pub(super) fn thumbnail(
+    title: &str,
+    width: f32,
+    height: f32,
+    radius: f32,
+    flat: Option<(Rgba, Rgba)>,
+) -> Div {
     let hash = title
         .bytes()
         .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
     let hue = (hash % 360) as f32 / 360.;
     let shade = ((hash / 360 % 120) as f32 + 180.) % 360. / 360.;
-    div()
+    let el = div()
         .flex_none()
         .flex()
         .items_center()
@@ -564,20 +573,31 @@ pub(super) fn thumbnail(title: &str, width: f32, height: f32, radius: f32) -> Di
         .w(px(width))
         .h(px(height))
         .rounded(px(radius))
-        .overflow_hidden()
-        .bg(linear_gradient(
-            155.,
-            linear_color_stop(hsla(hue, 0.55, 0.42, 1.), 0.),
-            linear_color_stop(hsla((hue + shade * 0.3) % 1., 0.5, 0.14, 1.), 1.),
-        ))
-        .child(icon(
-            "film",
-            (height * 0.28).clamp(14., 32.),
-            hsla(0., 0., 1., 0.55),
-        ))
+        .overflow_hidden();
+    let icon_size = (height * 0.28).clamp(14., 32.);
+    match flat {
+        Some((fill, color)) => el.bg(fill).child(icon("film", icon_size, color)),
+        None => el
+            .bg(linear_gradient(
+                155.,
+                linear_color_stop(hsla(hue, 0.55, 0.42, 1.), 0.),
+                linear_color_stop(hsla((hue + shade * 0.3) % 1., 0.5, 0.14, 1.), 1.),
+            ))
+            .child(icon("film", icon_size, hsla(0., 0., 1., 0.55))),
+    }
 }
 
 impl Flick {
+    /// Horizontal space kept free for the native macOS traffic lights, which
+    /// fullscreen windows do not show.
+    pub(super) fn traffic_light_space(&self) -> f32 {
+        if cfg!(target_os = "macos") && !self.fullscreen {
+            76.
+        } else {
+            0.
+        }
+    }
+
     /// A video's cached poster, or the placeholder until it exists. A badge
     /// shows the resolution once known.
     pub(super) fn poster(
@@ -591,14 +611,15 @@ impl Flick {
     ) -> Div {
         self.library_ui_state.record_visible_poster(path);
         let video = self.store.data.video(path);
+        let t = cx.theme();
+        let flat = flat_placeholder(t);
         let Some(poster) = video.and_then(|video| video.poster.clone()) else {
-            return thumbnail(title, width, height, radius);
+            return thumbnail(title, width, height, radius, flat);
         };
         let fallback = title.to_owned();
         let badge = video
             .and_then(|video| video.resolution())
             .filter(|_| width >= 120.);
-        let t = cx.theme();
         div()
             .flex_none()
             .relative()
@@ -617,7 +638,7 @@ impl Flick {
                     .size_full()
                     .object_fit(ObjectFit::Cover)
                     .with_fallback(move || {
-                        thumbnail(&fallback, width, height, radius).into_any_element()
+                        thumbnail(&fallback, width, height, radius, flat).into_any_element()
                     }),
             )
             .when_some(badge, |d, badge| {
@@ -739,7 +760,7 @@ impl Flick {
                 on_click(this, window, cx);
             }))
             .when_some(icon_name, |d, name| d.child(icon(name, 16., fg)))
-            .child(label.into());
+            .child(t.case(label));
         self.focusable(el, &id, None, t.radius, (0., 0.), cx)
     }
 
@@ -1231,7 +1252,7 @@ impl Flick {
                     on_select(this, value, window, cx);
                 }));
             let item = self.focusable(item, &item_id, None, segment_radius(t), (0., 0.), cx);
-            row = row.child(segmented_item(t, item, on, true, index, count).child(label));
+            row = row.child(segmented_item(t, item, on, true, index, count).child(t.case(label)));
         }
         row
     }
@@ -1473,7 +1494,7 @@ pub(super) fn dialog(
     body: Vec<AnyElement>,
     actions: Div,
 ) -> AnyElement {
-    let title = title.into();
+    let title = t.case(title);
     // Kumo dims with its recessed color and places dialogs near the top;
     // the others center them over black.
     let backdrop = match t.style {
@@ -1713,7 +1734,7 @@ pub(super) fn section_title(t: &Theme, text: impl Into<SharedString>) -> Div {
             .font_weight(FontWeight::SEMIBOLD),
         Style::PostHog => heading.text_size(t.font(16.)).font_weight(FontWeight::BOLD),
     }
-    .child(text.into())
+    .child(t.case(text))
 }
 
 /// An inline message: an InfoBar on Windows, Kumo's Banner, Geist's Note,

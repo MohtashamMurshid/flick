@@ -2,8 +2,7 @@
 
 use super::{
     chrome_ui::{
-        dialog, group, menu_item, notice, popover, row, section_title, thumbnail,
-        traffic_light_space,
+        dialog, flat_placeholder, group, menu_item, notice, popover, row, section_title, thumbnail,
     },
     *,
 };
@@ -382,6 +381,12 @@ enum FocusSlot {
     Delete,
 }
 
+/// Whether a style keeps a card's actions in a More menu, as Geist's
+/// project cards and Kumo's resource lists do, instead of buttons.
+fn more_menu(t: &Theme) -> bool {
+    matches!(t.style, Style::Vercel | Style::Cloudflare)
+}
+
 fn tab_target(
     index: usize,
     count: usize,
@@ -400,6 +405,30 @@ fn tab_target(
             .map(|index| (index, if actions { Delete } else { Primary })),
         (_, false, _) => (index + 1 < count).then_some((index + 1, Primary)),
     }
+}
+
+/// [`tab_target`] for a card whose actions are one More button (`single`):
+/// it holds the Remove slot, and Tab leaves it as it would leave Delete.
+fn card_tab_target(
+    index: usize,
+    count: usize,
+    slot: FocusSlot,
+    reverse: bool,
+    actions: bool,
+    single: bool,
+) -> Option<(usize, FocusSlot)> {
+    let slot = if single && slot == FocusSlot::Remove && !reverse {
+        FocusSlot::Delete
+    } else {
+        slot
+    };
+    tab_target(index, count, slot, reverse, actions).map(|(index, slot)| {
+        if single && slot == FocusSlot::Delete {
+            (index, FocusSlot::Remove)
+        } else {
+            (index, slot)
+        }
+    })
 }
 
 /// Half-open card range covered by a virtual grid row, including a partial last row.
@@ -1126,7 +1155,7 @@ impl Flick {
                     .items_center()
                     .flex_none()
                     .h(px(t.titlebar_height))
-                    .pl(px(14. + traffic_light_space()))
+                    .pl(px(14. + self.traffic_light_space()))
                     .gap_3()
                     .child(app_icon(16.))
                     .child(div().flex_none().text_size(t.font(12.)).child("Flick"))
@@ -1372,7 +1401,7 @@ impl Flick {
     /// The page's place in the app: Kumo's Breadcrumbs, Vercel's slashes,
     /// Linear's header title, or PostHog's scene trail.
     fn breadcrumbs(&self, t: &Theme) -> Div {
-        let page = self.page.title();
+        let page = t.case(self.page.title());
         let (separator, size) = match t.style {
             Style::Vercel => ("/", 14.),
             Style::Linear => ("›", 13.),
@@ -1500,7 +1529,7 @@ impl Flick {
                     .justify_center()
                     .flex_none()
                     .h(px(t.titlebar_height))
-                    .pl(px(traffic_light_space()))
+                    .pl(px(self.traffic_light_space()))
                     .font_weight(FontWeight::BOLD)
                     .child("Flick");
                 v_flex()
@@ -1534,7 +1563,7 @@ impl Flick {
                     .flex_none()
                     .gap_2()
                     .h(px(58.))
-                    .pl(px(16. + traffic_light_space()))
+                    .pl(px(16. + self.traffic_light_space()))
                     .pr_4()
                     .border_b_1()
                     .border_color(t.border)
@@ -1585,8 +1614,10 @@ impl Flick {
                             .child(settings),
                     )
             }
-            // Vercel: the scope switcher, then the page links, with Settings
-            // at the foot.
+            // Vercel: the app's name where the dashboard puts its team, then
+            // the page links, with Settings at the foot. There is nothing to
+            // switch to, so it has no switcher chevron, and design.md rules
+            // out a pill for plain metadata.
             Style::Vercel => {
                 let header = div()
                     .id("sidebar-titlebar")
@@ -1595,7 +1626,7 @@ impl Flick {
                     .flex_none()
                     .gap_2()
                     .h(px(t.titlebar_height))
-                    .pl(px(12. + traffic_light_space()))
+                    .pl(px(16. + self.traffic_light_space()))
                     .pr_3()
                     .border_b_1()
                     .border_color(t.border)
@@ -1606,20 +1637,7 @@ impl Flick {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .child("Flick"),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px_1p5()
-                            .rounded_full()
-                            .bg(t.inset)
-                            .text_size(t.font(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.muted)
-                            .child("Local"),
-                    )
-                    .child(div().flex_1())
-                    .child(icon("chevron-down", 14., t.muted));
+                    );
                 v_flex()
                     .flex_none()
                     .w(px(t.sidebar_width))
@@ -1656,7 +1674,7 @@ impl Flick {
                     .items_center()
                     .flex_none()
                     .h(px(if cfg!(target_os = "macos") { 44. } else { 8. }))
-                    .pl(px(traffic_light_space()));
+                    .pl(px(self.traffic_light_space()));
                 let workspace = h_flex()
                     .flex_none()
                     .gap_2()
@@ -1831,7 +1849,7 @@ impl Flick {
                         .min_w(px(0.))
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .child(page.title()),
+                        .child(t.case(page.title())),
                 )
                 .when_some(badge, |d, badge| {
                     let pill = div()
@@ -2088,12 +2106,18 @@ impl Flick {
                 div()
                     .text_size(t.font(t.spec.page_title))
                     .font_weight(weight)
-                    .child(self.page.title()),
+                    .child(t.case(self.page.title())),
             )
             .when(description, |d| {
                 d.child(
                     div()
-                        .text_size(t.font(if t.style == Style::PostHog { 13. } else { 14. }))
+                        // Kumo's page headers set the description in
+                        // text-lg, 16 px.
+                        .text_size(t.font(match t.style {
+                            Style::PostHog => 13.,
+                            Style::Cloudflare => 16.,
+                            _ => 14.,
+                        }))
                         .text_color(t.muted)
                         .child(self.page.description()),
                 )
@@ -2845,7 +2869,7 @@ impl Flick {
                     cx.notify();
                 }))
                 .child(icon(name, 16., t.muted))
-                .child(label);
+                .child(t.case(label));
             panel = panel.child(self.focusable(item, &id, None, t.radius, (-2., -2.), cx));
         }
         deferred(
@@ -2896,11 +2920,36 @@ impl Flick {
         cx: &Context<Self>,
     ) -> Div {
         let t = cx.theme();
-        // The company styles' small buttons: Kumo's sm, Geist's tiny,
-        // Linear's 24 px, and Lemon UI's xsmall.
+        // Geist's project cards and Kumo's resource lists keep a card's
+        // actions in a More menu: the card's own context menu.
+        if more_menu(t) {
+            let path = path.to_owned();
+            let size = if t.style == Style::Cloudflare {
+                26.
+            } else {
+                24.
+            };
+            return h_flex().flex_none().child(
+                self.tinted_icon_button(
+                    action_id(section, &path, FocusSlot::Remove),
+                    "more-horizontal",
+                    "More Actions",
+                    size,
+                    t.muted,
+                    t.control_hover,
+                    None,
+                    cx,
+                    |_, _, _| {},
+                )
+                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                    this.open_card_menu(path.clone(), e.position(), window, cx);
+                })),
+            );
+        }
+        // The company styles' small buttons: Linear's 24 px and Lemon UI's
+        // xsmall.
         let small = match t.style {
-            Style::Cloudflare => Some((26., 8., 12.)),
-            Style::Vercel | Style::Linear => Some((24., 8., 12.)),
+            Style::Linear => Some((24., 8., 12.)),
             Style::PostHog => Some((24., 6., 12.)),
             _ => None,
         };
@@ -2952,6 +3001,7 @@ impl Flick {
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = cx.theme();
+        let more = more_menu(t);
         let (progress, detail) = self.video_detail(path);
         let path = path.to_owned();
         let height = (width * 9. / 16.).round();
@@ -3026,20 +3076,36 @@ impl Flick {
                     }),
             )
             .child(
-                div()
+                h_flex()
                     .mt_1()
-                    .font_weight(FontWeight::MEDIUM)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(title.to_owned()),
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(title.to_owned()),
+                    )
+                    .when(more, |d| {
+                        d.child(self.video_actions(section, &menu_path, cx))
+                    }),
             )
             .child(
                 div()
-                    .text_size(t.font(12.))
+                    // Geist's label-13 and Kumo's 14 px content text.
+                    .text_size(t.font(match t.style {
+                        Style::Vercel => 13.,
+                        Style::Cloudflare => 14.,
+                        _ => 12.,
+                    }))
                     .text_color(t.muted)
                     .child(detail),
             )
-            .child(self.video_actions(section, &menu_path, cx))
+            .when(!more, |d| {
+                d.child(self.video_actions(section, &menu_path, cx))
+            })
             .when_some(focused_card, |d, cell| {
                 d.child(
                     canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {})
@@ -3104,7 +3170,9 @@ impl Flick {
                                 FocusSlot::Primary
                             }
                         });
-                let Some((target, slot)) = tab_target(index, count, slot, modifiers.shift, actions)
+                let single = more_menu(cx.theme());
+                let Some((target, slot)) =
+                    card_tab_target(index, count, slot, modifiers.shift, actions, single)
                 else {
                     return;
                 };
@@ -3337,10 +3405,13 @@ impl Flick {
         let scroll = self.library_ui_state.scroll(section);
         self.register_video_section(section, paths.clone(), columns, scroll.clone());
         let entity = cx.entity().downgrade();
+        // Below each poster: the title, detail, and action buttons, or the
+        // title row with its More button and the detail.
+        let text = if more_menu(cx.theme()) { 60. } else { 104. };
         let row_height = if list {
             cx.theme().font(88.)
         } else {
-            px((width * 9. / 16.).round() + 16.) + cx.theme().font(104.)
+            px((width * 9. / 16.).round() + 16.) + cx.theme().font(text)
         };
         let measure = first_visible_row(&scroll, row_height, count.div_ceil(columns));
         uniform_list(section, count.div_ceil(columns), move |range, _, cx| {
@@ -3458,7 +3529,7 @@ impl Flick {
                             .text_size(t.font(12.))
                             .text_color(t.accent_text)
                             .cursor_pointer()
-                            .child("See All")
+                            .child(t.case("See All"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.show_page(Page::Videos, window, cx)
                             })),
@@ -3811,6 +3882,7 @@ impl Flick {
                         width,
                         (width * 9. / 16.).round(),
                         t.card_radius,
+                        flat_placeholder(t),
                     ),
                 }
                 .border_1()
@@ -4972,8 +5044,8 @@ mod tests {
 
     use super::{
         FocusSlot, GridStep, LibraryUiState, POSTER_CACHE_CAPACITY, PosterLru, VideoFilter,
-        action_id, first_visible_row, grid_row_range, scroll_key_offset, search_menu_step,
-        tab_target, validate_library_files, video_id,
+        action_id, card_tab_target, first_visible_row, grid_row_range, scroll_key_offset,
+        search_menu_step, tab_target, validate_library_files, video_id,
     };
 
     #[test]
@@ -5174,6 +5246,22 @@ mod tests {
         assert_eq!(
             tab_target(99, 10_000, Primary, false, false),
             Some((100, Primary))
+        );
+    }
+
+    #[test]
+    fn tab_moves_through_a_more_button_as_one_action() {
+        use FocusSlot::*;
+        let tab = |index, slot, reverse| card_tab_target(index, 10, slot, reverse, true, true);
+        assert_eq!(tab(3, Primary, false), Some((3, Remove)));
+        assert_eq!(tab(3, Remove, false), Some((4, Primary)));
+        assert_eq!(tab(4, Primary, true), Some((3, Remove)));
+        assert_eq!(tab(3, Remove, true), Some((3, Primary)));
+        assert_eq!(tab(9, Remove, false), None);
+        // Two buttons keep both stops.
+        assert_eq!(
+            card_tab_target(3, 10, Remove, false, true, false),
+            Some((3, Delete))
         );
     }
 
