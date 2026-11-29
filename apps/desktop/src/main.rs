@@ -34,6 +34,7 @@ mod shutdown;
 mod smoke;
 mod source;
 mod store;
+mod stream_out;
 mod streams;
 mod theme;
 mod thumbnails;

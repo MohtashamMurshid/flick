@@ -556,6 +556,8 @@ pub struct Flick {
     scripts_loaded: std::collections::HashSet<PathBuf>,
     /// A Convert / Save running in the background, and the format chosen.
     convert: Option<convert_ui::ConvertJob>,
+    /// The playing file, streamed to the network.
+    stream_out: Option<crate::stream_out::StreamOut>,
     convert_profile: convert_ui::Profile,
     sleep: Option<player_extras::Sleep>,
     sleep_action: player_extras::SleepAction,
@@ -935,6 +937,7 @@ impl Flick {
             view360_checked: false,
             scripts_loaded: Default::default(),
             convert: None,
+            stream_out: None,
             convert_profile: Default::default(),
             sleep: None,
             sleep_action: Default::default(),
@@ -2245,6 +2248,8 @@ impl Flick {
         self.sub_fps = 0.;
         self.sub_sync = (None, None);
         self.stop_recording();
+        // The stream was of the last file.
+        self.stream_out = None;
         // A visualization drawn for the last file would hide the next
         // file's own picture.
         self.visualization_sent.clear();

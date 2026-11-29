@@ -363,14 +363,99 @@ impl Flick {
                         "Converting runs in the background while you watch."
                     }),
             );
-        panel.child(h_flex().px_1().pt_1().child(self.button(
+        panel = panel.child(h_flex().px_1().pt_1().child(self.button(
             "convert-save",
             Some("download"),
             "Save As…",
             true,
             cx,
             |this, window, cx| this.choose_convert_output(window, cx),
-        )))
+        )));
+        // Streaming to the network, as VLC's Stream: the file as it is.
+        let Some(path) = self.path.clone() else {
+            return panel;
+        };
+        panel = panel.child(
+            div()
+                .px_2()
+                .pt_3()
+                .pb_1()
+                .text_size(t.font(11.))
+                .text_color(t.muted)
+                .child("Stream on this network"),
+        );
+        match &self.stream_out {
+            Some(stream) => {
+                let url = stream.urls.first().cloned().unwrap_or_default();
+                let copied = url.clone();
+                panel
+                    .child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .text_size(t.font(12.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(url),
+                    )
+                    .child(
+                        h_flex()
+                            .px_1()
+                            .gap_1()
+                            .child(self.button(
+                                "stream-copy",
+                                Some("copy"),
+                                "Copy Link",
+                                false,
+                                cx,
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copied.clone(),
+                                    ));
+                                },
+                            ))
+                            .child(self.button(
+                                "stream-stop",
+                                Some("x"),
+                                "Stop",
+                                false,
+                                cx,
+                                |this, _, cx| {
+                                    this.stream_out = None;
+                                    this.show_status("Stopped streaming");
+                                    cx.notify();
+                                },
+                            )),
+                    )
+            }
+            None => panel
+                .child(
+                    div()
+                        .px_2()
+                        .pb_1()
+                        .text_size(t.font(12.))
+                        .text_color(t.muted)
+                        .child("A link VLC, a browser, or a TV on this network can play."),
+                )
+                .child(h_flex().px_1().child(self.button(
+                    "stream-start",
+                    Some("share-2"),
+                    "Start Streaming",
+                    false,
+                    cx,
+                    move |this, _, cx| {
+                        match crate::stream_out::StreamOut::start(&path) {
+                            Ok(stream) => {
+                                this.stream_out = Some(stream);
+                                this.show_status("Streaming; copy the link to another device");
+                            }
+                            Err(error) => this.error = Some(format!("{error:#}")),
+                        }
+                        cx.notify();
+                    },
+                ))),
+        }
     }
 }
 
