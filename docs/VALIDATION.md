@@ -72,6 +72,38 @@ Checks:
   - Nothing was checked on Windows or Linux.
   - No shipping build was made.
 
+### CI failures after billing was restored on 2026-11-29
+
+GitHub Actions had not started a job since 2026-11-10, when the account was locked for billing. Once it ran again, on `9572f84` and then `e3425d6`, the macOS jobs mostly passed, but every Windows and Linux job failed. There were four causes, none from the design work:
+
+- **Lint on Linux and Windows:** CI treats warnings as errors.
+  - `src/notify.rs` had its AppleScript helpers on every platform, but only macOS uses them. Its text cleanup and length limits were also built on Windows, which shows no notifications.
+  - `RemoteCommand::TogglePlayPause` is never sent on Windows, which reports Play and Pause separately.
+  - `tests/remote_transfers.rs` imported `FetchPhase` and `FetchRow` for a test that only runs on Unix.
+  - Each now has a matching `#[cfg]`.
+- **`remote_serve::tests::an_opened_code_pairs_through_v1_pair_once` failed on macOS CI** with "Connection reset by peer".
+  - `POST /v1/pair` answered 404, when no code was open, before reading the request body. The rate limiter's 429 did the same.
+  - Closing a connection with unread bytes resets it, and on macOS the reset can discard the reply before the client reads it. A real Flick pairing at that moment would also see a reset instead of the server's message.
+  - The server now reads the body first, at most 4096 bytes and for at most 10 seconds, so a stalled client cannot hold the connection.
+- **`remote::transcode::tests::output_is_read_through_a_bound` failed once on Linux CI**, ending in "y" instead of "last line".
+  - Its script killed `yes` and printed the last line at once. The killed `yes` could still write once more.
+  - The script now waits for it.
+
+Tested on branch `t3/fix-ci-failures` from `e3425d6`, on the Mac mini:
+
+- **Lint for Linux and Windows:** the whole crate cannot be cross-linted here, because `aws-lc-sys` needs those platforms' C toolchains.
+  - Instead, `src/notify.rs` and `src/now_playing.rs` were linted alone in a temporary crate that uses them as the app does. The command was `cargo +1.99.0 clippy --offline --target x86_64-unknown-linux-gnu` and `--target x86_64-pc-windows-msvc`, with `--all-targets -- -D warnings`.
+  - On `e3425d6`'s files it reported exactly CI's errors. With the fixes it passed for both targets.
+  - The `remote_transfers.rs` import was checked by reading: the two types are used only inside the `#[cfg(unix)]` test.
+- **Pairing reset:** a new integration test, `a_refused_pair_request_is_answered_when_its_body_arrives_late`, sends the headers, waits 200 ms, then sends the body.
+  - On `e3425d6` it failed every time with "Connection reset by peer (os error 54)".
+  - With the fix it passes, and it checks both the 404 message and the limiter's 429.
+  - With only the limiter fix reverted, it failed at the 429.
+  - The original test passed 60 times in a row here before the fix, so CI's timing was needed to show the reset without the new test.
+- **Transcode race:** 48 runs of the old script line, 8 at a time, ended in something other than "last line" 6 times. The new line, with `wait`, never did.
+- **Local checks:** `cargo fmt --all -- --check` and both clippy configurations passed. Both test runs passed: 141 library unit tests, 336 desktop unit tests, 18 HLS, 8 pairing (one new), 23 server, 7 transfer-route, and 9 transfer tests.
+- Not done: the Windows and Linux desktop builds and tests have not run since 2026-10-31, because CI stopped at lint. CI on this branch is the first check of those steps.
+
 ### Vercel and Cloudflare follow their published design rules on 2026-11-29
 
 Reported after #16: the Vercel and Cloudflare styles did not look like either product, Vercel's sidebar showed a "Local" pill, and in fullscreen both sidebars kept a gap on the left where the traffic lights would be.

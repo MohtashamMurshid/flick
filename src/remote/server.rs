@@ -775,6 +775,7 @@ async fn limit_unauthenticated(
     match state.limiter.check(ip, route) {
         Ok(()) => next.run(request).await,
         Err(wait) => {
+            let _ = read_pair_body(request.into_body()).await;
             let mut response = error(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many requests from this address. Wait a minute and try again.",
@@ -797,15 +798,34 @@ async fn hello(State(state): State<Arc<AppState>>) -> Response {
     .into_response()
 }
 
+/// The largest `POST /v1/pair` body read, and how long it may take to
+/// arrive.
+const PAIR_BODY_LIMIT: usize = 4096;
+const PAIR_BODY_WAIT: Duration = Duration::from_secs(10);
+
+/// An unauthenticated request's body, read before it is answered: closing a
+/// connection with unread bytes resets it, and the reset can drop the reply
+/// before the client reads it. None when it is too large or too slow.
+async fn read_pair_body(body: Body) -> Option<Bytes> {
+    tokio::time::timeout(PAIR_BODY_WAIT, axum::body::to_bytes(body, PAIR_BODY_LIMIT))
+        .await
+        .ok()?
+        .ok()
+}
+
 /// `POST /v1/pair` `{"code"}`: the pairing string when the code matches.
 /// 404 while no code is open, 403 for a wrong code (the fifth closes it).
 async fn pair(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let from = peer(&request);
+    let body = read_pair_body(request.into_body()).await;
     let Some(codes) = state.pairing.as_ref().filter(|codes| codes.is_open()) else {
         return error(StatusCode::NOT_FOUND, NO_CODE_MESSAGE);
     };
-    let Ok(body) = axum::body::to_bytes(request.into_body(), 4096).await else {
-        return error(StatusCode::BAD_REQUEST, "The pairing request is too large");
+    let Some(body) = body else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "The pairing request is too large or did not arrive",
+        );
     };
     let Ok(PairRequest { code }) = serde_json::from_slice::<PairRequest>(&body) else {
         return error(
