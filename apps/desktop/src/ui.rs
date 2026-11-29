@@ -2786,10 +2786,7 @@ impl Flick {
             // Opening the library asks every paired server for its videos.
             self.remote.refresh(&self.store.data);
         }
-        if page != self.page {
-            self.import.left_page();
-        }
-        self.page = page;
+        self.set_page(page);
         self.search_menu = false;
         self.close_menus();
         if page == Page::Downloads {
@@ -2806,7 +2803,7 @@ impl Flick {
         if cx.theme().style == crate::theme::Style::Gnome
             && !matches!(self.page, Page::Home | Page::Videos)
         {
-            self.page = Page::Home;
+            self.set_page(Page::Home);
         }
         self.search_menu = !self.query.trim().is_empty();
         self.search_open = true;

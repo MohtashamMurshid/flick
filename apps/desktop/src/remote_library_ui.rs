@@ -2342,7 +2342,7 @@ impl Flick {
             self.property("pause", "yes", cx);
         }
         self.view = View::Library;
-        self.page = Page::Downloads;
+        self.set_page(Page::Downloads);
     }
 
     /// Resolves a torrent on a machine: this Mac through the services

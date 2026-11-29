@@ -11,7 +11,9 @@ use flick::{
     library::format_bytes,
     remote::protocol::{FetchPhase, FetchRow},
 };
-use gpui::{AnyElement, Bounds, ElementId, FontWeight, Rgba, canvas, fill, point, size};
+use gpui::{
+    AnyElement, Bounds, Corners, ElementId, FontWeight, Pixels, Rgba, canvas, fill, point, size,
+};
 
 /// Link downloads, and an Internet Archive item awaiting file selection.
 #[derive(Default)]
@@ -175,7 +177,7 @@ impl Flick {
             self.property("pause", "yes", cx);
         }
         self.view = View::Library;
-        self.page = Page::Downloads;
+        self.set_page(Page::Downloads);
         self.error = None;
     }
 
@@ -817,22 +819,30 @@ fn dashes(color: Rgba) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let (dash, gap) = (px(DASH), px(DASH_GAP));
-            let height = bounds.size.height;
-            let mut x = bounds.origin.x;
-            while x < bounds.right() {
-                let width = dash.min(bounds.right() - x);
-                window.paint_quad(
-                    fill(
-                        Bounds::new(point(x, bounds.origin.y), size(width, height)),
-                        color,
-                    )
-                    .corner_radii(height / 2.),
-                );
-                x += dash + gap;
+            for (dash, radii) in dash_quads(bounds) {
+                window.paint_quad(fill(dash, color).corner_radii(radii));
             }
         },
     )
+}
+
+/// Each dash across `bounds`, with its corner radii. The last dash can be
+/// cut short; its radii are clamped to its own size, since `paint_quad`
+/// doesn't clamp them and a narrow dash would draw past its corners.
+fn dash_quads(bounds: Bounds<Pixels>) -> Vec<(Bounds<Pixels>, Corners<Pixels>)> {
+    let (dash, gap) = (px(DASH), px(DASH_GAP));
+    let height = bounds.size.height;
+    let mut quads = Vec::new();
+    let mut x = bounds.origin.x;
+    while x < bounds.right() {
+        let size = size(dash.min(bounds.right() - x), height);
+        quads.push((
+            Bounds::new(point(x, bounds.origin.y), size),
+            Corners::all(height / 2.).clamp_radii_for_quad_size(size),
+        ));
+        x += dash + gap;
+    }
+    quads
 }
 
 /// A waiting bar's dash and the gap after it.
@@ -1030,5 +1040,34 @@ mod tests {
             progress.stage = stage;
             assert_eq!(fetch_fraction(&progress), None, "{stage:?}");
         }
+    }
+
+    /// A last dash cut narrower than the bar is tall keeps its corners
+    /// inside itself; whole dashes stay fully rounded.
+    #[test]
+    fn the_last_dash_is_rounded_within_its_own_size() {
+        // 97 wide: six whole dashes, then one 1 px wide at x = 96.
+        let bounds = Bounds::new(point(px(10.), px(20.)), size(px(97.), px(4.)));
+        let quads = dash_quads(bounds);
+        assert_eq!(quads.len(), 7);
+        for (dash, radii) in &quads {
+            let most = dash.size.width.min(dash.size.height) / 2.;
+            for radius in [
+                radii.top_left,
+                radii.top_right,
+                radii.bottom_right,
+                radii.bottom_left,
+            ] {
+                assert!(radius <= most, "{radius:?} past {most:?} on {dash:?}");
+            }
+            assert!(dash.right() <= bounds.right());
+        }
+        let (first, radii) = quads[0];
+        assert_eq!(first.size, size(px(DASH), px(4.)));
+        assert_eq!(radii, Corners::all(px(2.)));
+        let (last, radii) = quads[6];
+        assert_eq!(last.origin.x, px(10. + 96.));
+        assert_eq!(last.size.width, px(1.));
+        assert_eq!(radii, Corners::all(px(0.5)));
     }
 }

@@ -2,8 +2,8 @@
 
 use super::{
     chrome_ui::{
-        dialog, flat_placeholder, glass_group, group, menu_item, notice, popover, row,
-        section_title, spinner, thumbnail,
+        button_frame, button_look, dialog, flat_placeholder, glass_group, group, menu_item, notice,
+        popover, row, section_title, spinner, thumbnail,
     },
     *,
 };
@@ -553,6 +553,34 @@ impl Import {
             }
         }
     }
+
+    /// One import finishes with `outcome`, the store at `revision` and the
+    /// user on `page`. When it was the last and found nothing, it says so
+    /// on that page, whatever the library already holds. Returns the
+    /// status for anything else.
+    fn finish_with(&mut self, outcome: ImportOutcome, revision: u64, page: Page) -> Option<String> {
+        let last = self.finish();
+        match outcome {
+            ImportOutcome::NothingFound { folder } if last => {
+                *self = Import::NothingFound {
+                    folder,
+                    revision,
+                    page,
+                };
+                None
+            }
+            outcome => outcome.status(),
+        }
+    }
+}
+
+/// Moves `page` to `to`. Leaving a page ends its "nothing found", so
+/// coming back doesn't bring it back.
+pub(super) fn change_page(page: &mut Page, import: &mut Import, to: Page) {
+    if *page != to {
+        import.left_page();
+    }
+    *page = to;
 }
 
 /// What one finished import tells the user.
@@ -641,14 +669,22 @@ impl ImportShown {
 }
 
 /// Whether `page` draws the import in its own empty state, so the notices
-/// leave it out: Home and All Videos while the library is empty, and Shows
-/// while it has no shows to list. Every other page gets the notice.
-fn draws_import(page: Page, library_empty: bool, no_shows: bool) -> bool {
+/// leave it out: Home while it draws the empty library (`home_empty`), All
+/// Videos while the library is empty, and Shows while it has no shows to
+/// list. Every other page gets the notice.
+fn draws_import(page: Page, home_empty: bool, library_empty: bool, no_shows: bool) -> bool {
     match page {
-        Page::Home | Page::Videos => library_empty,
+        Page::Home => home_empty,
+        Page::Videos => library_empty,
         Page::Shows => no_shows,
         _ => false,
     }
+}
+
+/// Whether Home draws the empty library under Recently Added: no local
+/// video to list there, unless paired libraries fill Home instead.
+fn home_draws_empty(library_empty: bool, paired: bool, any_listed: bool) -> bool {
+    !(library_empty && paired) && !any_listed
 }
 
 /// The import's notice on a page that doesn't draw the import: its label
@@ -671,6 +707,18 @@ fn import_notice_text(
         ImportShown::NothingFound(folder) => Some((nothing_found(folder.as_deref()), true)),
         _ => None,
     }
+}
+
+/// One frame of the import's notice: [`import_notice_text`], given whether
+/// the notice was `up` last frame, which this then updates.
+fn import_notice_frame(
+    shown: ImportShown,
+    page_draws_import: bool,
+    up: &std::cell::Cell<bool>,
+) -> Option<(String, bool)> {
+    let notice = import_notice_text(shown, page_draws_import, up.get());
+    up.set(notice.is_some());
+    notice
 }
 
 /// "No supported videos in Holiday 2024".
@@ -765,19 +813,23 @@ pub(super) enum DownloadsView {
 }
 
 /// What to draw for `local` when the check indicator is `shown` (past its
-/// delay, or held for its minimum), and `last_check` is the check it showed.
+/// delay, or held for its minimum), `last_check` is the check it showed,
+/// and `rows` whether this computer has transfers to list.
+///
+/// A settled answer replaces the indicator at once: a failure, with its
+/// current reason and Retry, or transfers to list. Only an empty answer
+/// waits out the indicator's minimum, so a spinner never flashes before
+/// "No transfers yet".
 fn downloads_view(
     local: &DownloadsEmpty,
+    rows: bool,
     shown: bool,
     last_check: Option<&DownloadsEmpty>,
 ) -> DownloadsView {
-    let check = if local.checking() {
-        Some(local)
-    } else if shown {
-        // The check just ended: it stays up for its minimum.
-        last_check
-    } else {
-        None
+    let check = match local {
+        _ if local.checking() => Some(local),
+        DownloadsEmpty::Empty if shown && !rows => last_check,
+        _ => None,
     };
     match (check, local) {
         (Some(DownloadsEmpty::Restoring), _) if shown => DownloadsView::Restoring,
@@ -802,20 +854,19 @@ fn downloads_view(
 #[derive(Clone, Debug, Default)]
 pub(super) struct Wait {
     delayed: crate::motion::Delayed,
-    busy_since: Option<Instant>,
-    shown_since: Option<Instant>,
     /// When the last redraw timer fires.
     armed: Option<Instant>,
 }
 
+/// How far past a change its redraw lands, and the shortest redraw timer:
+/// a change already due redraws after this, never at once, so the timer
+/// can't spin.
+const REDRAW_SLACK: Duration = Duration::from_millis(4);
+
 impl Wait {
     /// Feeds whether the work is busy now; returns whether to show it.
     pub(super) fn update(&mut self, busy: bool) -> bool {
-        let now = Instant::now();
-        let shown = self.delayed.update(busy);
-        self.busy_since = busy.then(|| self.busy_since.unwrap_or(now));
-        self.shown_since = shown.then(|| self.shown_since.unwrap_or(now));
-        shown
+        self.delayed.update(busy)
     }
 
     /// Whether the indicator is up, as of the last `update`.
@@ -823,29 +874,17 @@ impl Wait {
         self.delayed.visible()
     }
 
-    /// When the answer next changes by time alone: the delay's end while
-    /// busy and hidden, or the minimum's end while shown and idle.
-    fn next_change(&self) -> Option<Instant> {
-        if !self.delayed.pending() {
-            return None;
-        }
-        match (self.busy_since, self.shown_since) {
-            (Some(since), None) => Some(since + crate::motion::LOADING_DELAY),
-            (None, Some(since)) => Some(since + crate::motion::LOADING_MIN),
-            _ => None,
-        }
-    }
-
     /// How long to wait before drawing again, unless a timer already set
-    /// fires first (its redraw arms the next one).
+    /// fires first (its redraw arms the next one). The change comes from
+    /// the instants the delay itself recorded, so the redraw can't land
+    /// before it.
     fn arm(&mut self, now: Instant) -> Option<Duration> {
-        // A little past the change, so the redraw lands after it.
-        let due = self.next_change()? + Duration::from_millis(4);
+        let due = (self.delayed.next_change()? + REDRAW_SLACK).max(now + REDRAW_SLACK);
         if self.armed.is_some_and(|armed| armed > now && armed <= due) {
             return None;
         }
         self.armed = Some(due);
-        Some(due.saturating_duration_since(now))
+        Some(due - now)
     }
 }
 
@@ -981,8 +1020,21 @@ impl Flick {
     fn page_draws_import(&self) -> bool {
         draws_import(
             self.page,
+            self.page == Page::Home && self.home_draws_empty(),
             self.store.data.library.is_empty(),
             self.search_words().is_empty() && self.store.data.shows().is_empty(),
+        )
+    }
+
+    /// Whether Home draws the empty library, and so the import in it.
+    fn home_draws_empty(&self) -> bool {
+        let data = &self.store.data;
+        home_draws_empty(
+            data.library.is_empty(),
+            !data.remote.servers.is_empty(),
+            data.library
+                .iter()
+                .any(|v| data.normalized_title(&v.path).is_some()),
         )
     }
 
@@ -995,29 +1047,24 @@ impl Flick {
         self.store.data.library.len().saturating_sub(before)
     }
 
-    /// One import finished: confirm what it added, or say it found nothing.
-    /// An empty library keeps "nothing found" on screen with a way to choose
-    /// another folder; otherwise it's a passing status.
+    /// One import finished. "Nothing found" stays on the page it finished
+    /// on, in its empty state or its notice, with a way to choose another
+    /// folder; what it added shows in the library.
     fn finish_import(&mut self, outcome: ImportOutcome, cx: &mut Context<Self>) {
-        let last = self.import.finish();
+        let status = self
+            .import
+            .finish_with(outcome, self.store.data.revision(), self.page);
         self.feed_import_wait(cx);
-        match outcome {
-            ImportOutcome::NothingFound { folder }
-                if last && self.store.data.library.is_empty() =>
-            {
-                self.import = Import::NothingFound {
-                    folder,
-                    revision: self.store.data.revision(),
-                    page: self.page,
-                };
-            }
-            outcome => {
-                if let Some(status) = outcome.status() {
-                    self.show_status(status);
-                }
-            }
+        if let Some(status) = status {
+            self.show_status(status);
         }
         cx.notify();
+    }
+
+    /// Every page change goes through here, so what belonged to the page
+    /// being left goes with it.
+    pub(super) fn set_page(&mut self, page: Page) {
+        change_page(&mut self.page, &mut self.import, page);
     }
 
     /// Keep the single metadata request/chooser flow and report every file not admitted.
@@ -1206,7 +1253,7 @@ impl Flick {
             self.property("pause", "yes", cx);
         }
         self.view = View::Library;
-        self.page = Page::Downloads;
+        self.set_page(Page::Downloads);
         self.send(ServiceCommand::Resolve(input), cx);
     }
 
@@ -1214,6 +1261,7 @@ impl Flick {
         let events = self.services.drain().collect::<Vec<_>>();
         let changed = !events.is_empty();
         for event in events {
+            let banner = event_banner(&event, &self.transfer_availability);
             match event {
                 ServiceEvent::Search {
                     generation,
@@ -1274,12 +1322,16 @@ impl Flick {
                             }
                             self.pending_torrent = Some(torrent);
                         }
-                        Err(error) => self.error = Some(error),
+                        Err(_) => {
+                            if let Some(error) = banner {
+                                self.error = Some(error);
+                            }
+                        }
                     }
                 }
                 ServiceEvent::ShareChecking(path) => {
                     self.checking_share = Some(path);
-                    self.page = Page::Downloads;
+                    self.set_page(Page::Downloads);
                 }
                 ServiceEvent::Shared(result) => {
                     self.checking_share = None;
@@ -1289,9 +1341,13 @@ impl Flick {
                             self.magnet_field
                                 .update(cx, |field, cx| field.set_value(shared.magnet.clone(), cx));
                             self.shared_magnet = Some(shared.magnet);
-                            self.page = Page::Downloads;
+                            self.set_page(Page::Downloads);
                         }
-                        Err(error) => self.error = Some(error),
+                        Err(_) => {
+                            if let Some(error) = banner {
+                                self.error = Some(error);
+                            }
+                        }
                     }
                 }
                 ServiceEvent::TransferAvailability(availability) => {
@@ -1406,12 +1462,9 @@ impl Flick {
                         self.error = Some(format!("Could not save the library: {error}"));
                     }
                 }
-                ServiceEvent::Error(error) => {
+                ServiceEvent::Error(_) => {
                     self.resolving = false;
-                    // A failed startup, and each command it turns away,
-                    // also arrive as errors. The unavailable state already
-                    // says why, with Retry, so they don't repeat it.
-                    if !repeats_unavailable(&self.transfer_availability, &error) {
+                    if let Some(error) = banner {
                         self.error = Some(error);
                     }
                 }
@@ -2521,7 +2574,17 @@ impl Flick {
             }
             _ => None,
         };
-        if self.page == Page::Home && self.first_run() {
+        // The import's notice, except on a page that draws the import in
+        // its own empty state, the welcome screen included. Worked out
+        // before the welcome screen returns, so it also notes the notice
+        // is down there and doesn't come back over the videos it adds.
+        let welcome = self.page == Page::Home && self.first_run();
+        let import_notice = import_notice_frame(
+            self.import_shown(cx),
+            welcome || self.page_draws_import(),
+            &self.library_ui_state.import_notice_up,
+        );
+        if welcome {
             return v_flex()
                 .flex_1()
                 .min_h(px(0.))
@@ -2562,16 +2625,6 @@ impl Flick {
         if t.spec.page_title > 0. {
             body = body.child(self.page_header(cx));
         }
-        // The import's notice, except on a page that draws the import in
-        // its own empty state.
-        let import_notice = import_notice_text(
-            self.import_shown(cx),
-            self.page_draws_import(),
-            self.library_ui_state.import_notice_up.get(),
-        );
-        self.library_ui_state
-            .import_notice_up
-            .set(import_notice.is_some());
         let import_notice = import_notice.map(|(text, choose)| {
             notice(&t, false, text).mb_4().when(choose, |d| {
                 d.child(self.button(
@@ -4858,8 +4911,10 @@ impl Flick {
         }
     }
 
-    /// Retry for unavailable downloads. While the retry checks, it stays
-    /// where it is, says so, and ignores further clicks.
+    /// Retry for unavailable downloads. It keeps one width whichever label
+    /// it shows, so the notice beside it doesn't rewrap. While the retry
+    /// checks, it says so and looks busy: dimmed, with no hover, press, or
+    /// click. It keeps its ID, so keyboard focus stays on it.
     fn retry_transfers_button(
         &self,
         id: &'static str,
@@ -4867,14 +4922,35 @@ impl Flick {
         retrying: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        self.button(
-            id,
-            None,
-            if retrying { "Retrying…" } else { label },
-            true,
-            cx,
-            |this, _, cx| this.retry_transfers(cx),
-        )
+        let t = cx.theme();
+        let id = ElementId::from(id);
+        let mut frame = button_frame(t, div().id(id.clone()), &button_look(t, true));
+        let el = if retrying {
+            // The frame's resting style alone: no hover or press style.
+            let mut busy = div().id(id.clone());
+            *busy.style() = frame.style().clone();
+            busy.opacity(0.6)
+        } else {
+            frame
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| this.control_pressed = true),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.retry_transfers(cx);
+                }))
+        };
+        let shown = if retrying { RETRYING } else { label };
+        // Both labels laid out with no height reserve the wider one's width.
+        let room = |text: &'static str| div().h_0().invisible().child(t.case(text));
+        let label = v_flex()
+            .items_center()
+            .child(t.case(shown))
+            .child(room(label))
+            .child(room(RETRYING));
+        self.focusable(el.child(label), &id, None, t.radius, (0., 0.), cx)
     }
 
     /// This computer's transfers, from the one state that knows.
@@ -4898,7 +4974,12 @@ impl Flick {
             *last_check = Some(local.clone());
         }
         redraw_when_due(wait, cx);
-        downloads_view(&local, shown, last_check.as_ref())
+        downloads_view(
+            &local,
+            !self.downloads.is_empty(),
+            shown,
+            last_check.as_ref(),
+        )
     }
 
     /// Retry downloads after the transfer service failed to start. The
@@ -5039,9 +5120,17 @@ impl Flick {
                 );
             }
             if !machines.is_empty() {
-                page = page.child(section_title(&t, crate::remote_client::this_machine_name()));
-                if self.downloads.is_empty() && kept.is_none() {
-                    page = page.children(self.local_transfers_line(&local, cx));
+                // With no rows, this computer's name needs its line. While
+                // unavailable it has none, since the notice above says why,
+                // so the name goes too rather than heading nothing.
+                let no_rows = self.downloads.is_empty() && kept.is_none();
+                let line = no_rows
+                    .then(|| self.local_transfers_line(&local, cx))
+                    .flatten();
+                if !no_rows || line.is_some() {
+                    page = page
+                        .child(section_title(&t, crate::remote_client::this_machine_name()))
+                        .children(line);
                 }
             }
             if !self.downloads.is_empty() {
@@ -5930,6 +6019,9 @@ fn empty_actions(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
 }
 
 /// Where Flick looks for videos, for "nothing found" messages.
+/// Retry's label while a retry checks.
+const RETRYING: &str = "Retrying…";
+
 const SUPPORTED_VIDEOS: &str =
     "Flick looks for video files such as MP4, MKV, MOV, and WebM, including in subfolders.";
 
@@ -5974,6 +6066,23 @@ fn unavailable_hint(message: &str) -> Option<&'static str> {
         .iter()
         .any(|word| message.contains(word))
         .then_some("Check that Flick can read and write its download and data folders, then retry.")
+}
+
+/// The banner a service event's error raises, if any. A failed startup
+/// turns away every command after it (a magnet, a share, the rest) with
+/// its own message, and the unavailable state already says that, with
+/// Retry, so those don't repeat it.
+fn event_banner(
+    event: &ServiceEvent,
+    availability: &crate::services::TransferAvailability,
+) -> Option<String> {
+    let error = match event {
+        ServiceEvent::Resolved(Err(error))
+        | ServiceEvent::Shared(Err(error))
+        | ServiceEvent::Error(error) => error,
+        _ => return None,
+    };
+    (!repeats_unavailable(availability, error)).then(|| error.clone())
 }
 
 /// Whether `error` only repeats why downloads are unavailable.
@@ -6234,19 +6343,19 @@ mod tests {
         let found = ImportShown::NothingFound(Some("Holiday 2024".into()));
         // An empty library: Home and All Videos draw the import themselves.
         for page in [Page::Home, Page::Videos] {
-            assert!(draws_import(page, true, true));
+            assert!(draws_import(page, true, true, true));
             assert_eq!(import_notice_text(running(true), true, false), None);
             // With videos, they leave it to the notice.
-            assert!(!draws_import(page, false, false));
+            assert!(!draws_import(page, false, false, false));
         }
         // Empty Shows draws the running import instead of "No shows yet";
         // Shows with shows (or searching) leaves it to the notice.
-        assert!(draws_import(Page::Shows, true, true));
-        assert!(!draws_import(Page::Shows, false, false));
+        assert!(draws_import(Page::Shows, true, true, true));
+        assert!(!draws_import(Page::Shows, false, false, false));
         // History, Downloads, and Settings always get the notice, even with
         // an empty library: progress once the delay passes, then the result.
         for page in [Page::History, Page::Downloads, Page::Settings] {
-            let draws = draws_import(page, true, true);
+            let draws = draws_import(page, true, true, true);
             assert!(!draws, "{page:?}");
             assert_eq!(import_notice_text(running(false), draws, false), None);
             assert_eq!(
@@ -6341,21 +6450,21 @@ mod tests {
         let restoring = DownloadsEmpty::Restoring;
         // Under the delay: the space is kept, blank.
         assert_eq!(
-            downloads_view(&restoring, false, None),
+            downloads_view(&restoring, false, false, None),
             DownloadsView::Reserved
         );
         assert_eq!(
-            downloads_view(&restoring, true, Some(&restoring)),
+            downloads_view(&restoring, false, true, Some(&restoring)),
             DownloadsView::Restoring
         );
         // Restored quickly: straight to the result, no spinner flash.
         assert_eq!(
-            downloads_view(&DownloadsEmpty::Empty, false, Some(&restoring)),
+            downloads_view(&DownloadsEmpty::Empty, false, false, Some(&restoring)),
             DownloadsView::Empty
         );
         // Restored after the indicator showed: it stays its minimum.
         assert_eq!(
-            downloads_view(&DownloadsEmpty::Empty, true, Some(&restoring)),
+            downloads_view(&DownloadsEmpty::Empty, false, true, Some(&restoring)),
             DownloadsView::Restoring
         );
         let failed = DownloadsEmpty::Unavailable {
@@ -6363,7 +6472,7 @@ mod tests {
             retrying: false,
         };
         assert_eq!(
-            downloads_view(&failed, false, Some(&restoring)),
+            downloads_view(&failed, false, false, Some(&restoring)),
             DownloadsView::Unavailable {
                 message: "Startup timed out".into(),
                 retrying: false,
@@ -6377,7 +6486,7 @@ mod tests {
             retrying: true,
         };
         assert_eq!(
-            downloads_view(&retrying, false, Some(&retrying)),
+            downloads_view(&retrying, false, false, Some(&retrying)),
             DownloadsView::Unavailable {
                 message: "Startup timed out".into(),
                 retrying: true,
@@ -6385,7 +6494,7 @@ mod tests {
             }
         );
         assert_eq!(
-            downloads_view(&retrying, true, Some(&retrying)),
+            downloads_view(&retrying, false, true, Some(&retrying)),
             DownloadsView::Unavailable {
                 message: "Startup timed out".into(),
                 retrying: true,
@@ -6460,6 +6569,301 @@ mod tests {
         // Fast work ends under the delay: nothing more to draw.
         assert!(!wait.update(false));
         assert_eq!(wait.arm(Instant::now()), None);
+    }
+
+    /// The redraw comes from the instants the delay itself recorded, so it
+    /// never lands before the change, and one already due waits a few
+    /// milliseconds instead of firing at once, over and over.
+    #[test]
+    fn a_wait_redraws_after_its_change_and_never_at_once() {
+        use super::{REDRAW_SLACK, Wait};
+        use crate::motion::LOADING_DELAY;
+        use std::time::{Duration, Instant};
+        let mut wait = Wait::default();
+        let before = Instant::now();
+        assert!(!wait.update(true));
+        let after = Instant::now();
+        let delay = wait.arm(after).expect("the delay's end");
+        assert!(after + delay >= before + LOADING_DELAY + REDRAW_SLACK);
+        assert!(after + delay <= after + LOADING_DELAY + REDRAW_SLACK);
+        // Drawn late, past the change: the floor, never zero.
+        let late = after + Duration::from_secs(1);
+        let mut wait = Wait {
+            armed: None,
+            ..wait
+        };
+        assert_eq!(wait.arm(late), Some(REDRAW_SLACK));
+        assert!(REDRAW_SLACK > Duration::ZERO);
+        // Asked again before that fires: no second timer.
+        assert_eq!(wait.arm(late), None);
+        assert_eq!(wait.arm(late + REDRAW_SLACK / 2), None);
+        // Once it fired and the change is still due: the floor again.
+        assert_eq!(wait.arm(late + REDRAW_SLACK), Some(REDRAW_SLACK));
+    }
+
+    /// A magnet or a share turned away by a failed startup comes back with
+    /// the startup's own message, which the unavailable state already
+    /// shows with Retry: no banner repeats it.
+    #[test]
+    fn rejected_commands_dont_repeat_why_downloads_are_unavailable() {
+        use super::event_banner;
+        use crate::services::{Event, TransferAvailability};
+        let message = "Downloads are unavailable: startup timed out.";
+        let unavailable = TransferAvailability::Unavailable {
+            message: message.into(),
+            roots: Vec::new(),
+            roots_complete: false,
+        };
+        for event in [
+            Event::Resolved(Err(message.into())),
+            Event::Shared(Err(message.into())),
+            Event::Error(message.into()),
+            // The same text with a trailing newline is still a repeat.
+            Event::Shared(Err(format!("{message}\n"))),
+        ] {
+            assert_eq!(event_banner(&event, &unavailable), None);
+        }
+        // Their own failures still get the banner.
+        assert_eq!(
+            event_banner(
+                &Event::Resolved(Err("Not a magnet link".into())),
+                &unavailable
+            ),
+            Some("Not a magnet link".into())
+        );
+        assert_eq!(
+            event_banner(&Event::Shared(Err("Nothing to share".into())), &unavailable),
+            Some("Nothing to share".into())
+        );
+        // With downloads available, nothing is a repeat.
+        assert_eq!(
+            event_banner(
+                &Event::Resolved(Err(message.into())),
+                &TransferAvailability::Ready
+            ),
+            Some(message.into())
+        );
+        assert_eq!(event_banner(&Event::ResolveCancelled, &unavailable), None);
+    }
+
+    /// A settled check replaces the indicator at once, even inside its
+    /// minimum: a failure with its current reason and Retry, or transfers
+    /// to list. Only an empty answer waits the minimum out.
+    #[test]
+    fn a_settled_check_replaces_the_indicator_at_once() {
+        use super::{DownloadsEmpty, DownloadsView, downloads_view};
+        let restoring = DownloadsEmpty::Restoring;
+        let retrying = DownloadsEmpty::Unavailable {
+            message: "Old reason".into(),
+            retrying: true,
+        };
+        let failed = DownloadsEmpty::Unavailable {
+            message: "New reason".into(),
+            retrying: false,
+        };
+        let settled_failure = DownloadsView::Unavailable {
+            message: "New reason".into(),
+            retrying: false,
+            spinner: false,
+        };
+        // A failed check, or a failed retry, shows the failure, its current
+        // reason, and Retry right away, rows or not.
+        for last in [&restoring, &retrying] {
+            for rows in [false, true] {
+                assert_eq!(
+                    downloads_view(&failed, rows, true, Some(last)),
+                    settled_failure,
+                    "{last:?}"
+                );
+            }
+        }
+        // A retry that brings transfers back drops the notice above them.
+        assert_eq!(
+            downloads_view(&DownloadsEmpty::Empty, true, true, Some(&retrying)),
+            DownloadsView::Empty
+        );
+        assert_eq!(
+            downloads_view(&DownloadsEmpty::Empty, true, true, Some(&restoring)),
+            DownloadsView::Empty
+        );
+        // An empty answer keeps the indicator its minimum.
+        assert_eq!(
+            downloads_view(&DownloadsEmpty::Empty, false, true, Some(&retrying)),
+            DownloadsView::Unavailable {
+                message: "Old reason".into(),
+                retrying: true,
+                spinner: true,
+            }
+        );
+        assert_eq!(
+            downloads_view(&DownloadsEmpty::Empty, false, true, Some(&restoring)),
+            DownloadsView::Restoring
+        );
+    }
+
+    /// The last import that found nothing says so on the page it finished
+    /// on, even with videos in the library.
+    #[test]
+    fn an_import_that_finds_nothing_says_so_whatever_the_library_holds() {
+        use super::{
+            Import, ImportOutcome, ImportShown, Page, draws_import, home_draws_empty,
+            import_notice_text,
+        };
+        let folder = || Some("Holiday 2024".to_owned());
+        let label = "Adding videos from Holiday 2024…";
+        let nothing = || ImportOutcome::NothingFound { folder: folder() };
+        let mut import = Import::default();
+        import.start(folder(), std::time::Instant::now());
+        assert_eq!(import.finish_with(nothing(), 9, Page::Home), None);
+        assert_eq!(
+            import,
+            Import::NothingFound {
+                folder: folder(),
+                revision: 9,
+                page: Page::Home
+            }
+        );
+        // Home with videos leaves the import to the notice, which says so,
+        // with Choose Another Folder.
+        let home_empty = home_draws_empty(false, false, true);
+        assert!(!draws_import(Page::Home, home_empty, false, false));
+        let shown = ImportShown::of(import.current(9, Page::Home), label, false);
+        assert_eq!(
+            import_notice_text(shown, false, false),
+            Some(("No supported videos in Holiday 2024".into(), true))
+        );
+        // Shows with only movies draws it in place of "No shows yet", and
+        // goes back to "No shows yet" only once the user leaves.
+        let mut import = Import::default();
+        import.start(folder(), std::time::Instant::now());
+        import.finish_with(nothing(), 9, Page::Shows);
+        assert!(draws_import(Page::Shows, false, false, true));
+        assert_eq!(
+            ImportShown::of(import.current(9, Page::Shows), label, false),
+            ImportShown::NothingFound(folder())
+        );
+        import.left_page();
+        assert_eq!(
+            ImportShown::of(import.current(9, Page::Shows), label, false),
+            ImportShown::Idle
+        );
+        // An import that isn't the last keeps the others running.
+        let mut import = Import::default();
+        import.start(folder(), std::time::Instant::now());
+        import.start(None, std::time::Instant::now());
+        assert!(import.finish_with(nothing(), 9, Page::Home).is_some());
+        assert!(import.running());
+        // What an import added shows in the library.
+        assert_eq!(
+            import.finish_with(ImportOutcome::Added(3), 9, Page::Home),
+            Some("Added 3 videos".into())
+        );
+        assert_eq!(import, Import::Idle);
+    }
+
+    /// Home with a paired server and no local videos lists the remote
+    /// libraries, not the empty library, so the notice shows the import.
+    #[test]
+    fn paired_home_shows_the_import_in_its_notice() {
+        use super::{ImportShown, Page, draws_import, home_draws_empty, import_notice_text};
+        let paired = home_draws_empty(true, true, false);
+        assert!(!paired);
+        assert!(!draws_import(Page::Home, paired, true, true));
+        let running = ImportShown::Running {
+            label: "Adding videos from Holiday 2024…".into(),
+            indicator: true,
+            ended: false,
+        };
+        assert_eq!(
+            import_notice_text(running, false, false),
+            Some(("Adding videos from Holiday 2024…".into(), false))
+        );
+        assert_eq!(
+            import_notice_text(ImportShown::NothingFound(None), false, true),
+            Some(("No supported videos found".into(), true))
+        );
+        // Unpaired, the empty Home draws the import itself, and so does a
+        // Home whose videos all lack a title to list.
+        assert!(home_draws_empty(true, false, false));
+        assert!(home_draws_empty(false, true, false));
+        assert!(!home_draws_empty(false, true, true));
+    }
+
+    /// Pages that change without `show_page` (GNOME's Find shortcut, a
+    /// link opening Downloads) still end "nothing found".
+    #[test]
+    fn nothing_found_ends_on_every_page_change() {
+        use super::{Import, Page, change_page};
+        let found = |page| Import::NothingFound {
+            folder: None,
+            revision: 3,
+            page,
+        };
+        // GNOME's Find moves Videos to Home; coming back finds nothing.
+        let (mut page, mut import) = (Page::Videos, found(Page::Videos));
+        change_page(&mut page, &mut import, Page::Home);
+        assert_eq!((page, &import), (Page::Home, &Import::Idle));
+        change_page(&mut page, &mut import, Page::Videos);
+        assert_eq!(import.current(3, page), &Import::Idle);
+        // A link opens Downloads from Settings.
+        let (mut page, mut import) = (Page::Settings, found(Page::Settings));
+        change_page(&mut page, &mut import, Page::Downloads);
+        assert_eq!(import, Import::Idle);
+        // Staying on the page keeps it.
+        let (mut page, mut import) = (Page::Home, found(Page::Home));
+        change_page(&mut page, &mut import, Page::Home);
+        assert_eq!(import, found(Page::Home));
+        // And every page change goes through `change_page`.
+        let assignment = concat!(".pa", "ge = ");
+        // `page` is private to `ui`, so only it and its modules can set it.
+        for (file, source) in [
+            ("ui.rs", include_str!("ui.rs")),
+            ("chrome_ui.rs", include_str!("chrome_ui.rs")),
+            ("fetch_ui.rs", include_str!("fetch_ui.rs")),
+            ("library_files_ui.rs", include_str!("library_files_ui.rs")),
+            ("library_ui.rs", include_str!("library_ui.rs")),
+            ("onboarding_ui.rs", include_str!("onboarding_ui.rs")),
+            ("palette_ui.rs", include_str!("palette_ui.rs")),
+            ("pip_ui.rs", include_str!("pip_ui.rs")),
+            ("player_ui.rs", include_str!("player_ui.rs")),
+            ("remote_library_ui.rs", include_str!("remote_library_ui.rs")),
+            ("settings_ui.rs", include_str!("settings_ui.rs")),
+        ] {
+            assert!(
+                !source.contains(assignment),
+                "{file} sets the page directly; use set_page"
+            );
+        }
+    }
+
+    /// The welcome screen draws the import itself, so it puts the notice
+    /// down. An import that ends there doesn't flash a notice over the
+    /// videos it brings.
+    #[test]
+    fn the_welcome_screen_puts_the_import_notice_down() {
+        use super::{ImportShown, import_notice_frame};
+        let up = std::cell::Cell::new(false);
+        let running = ImportShown::Running {
+            label: "Adding videos…".into(),
+            indicator: true,
+            ended: false,
+        };
+        let ended = ImportShown::Running {
+            label: "Adding videos…".into(),
+            indicator: true,
+            ended: true,
+        };
+        // Up on Settings while the import runs.
+        assert!(import_notice_frame(running, false, &up).is_some());
+        assert!(up.get());
+        // Then the welcome screen draws it, and the notice is down.
+        assert_eq!(import_notice_frame(ended.clone(), true, &up), None);
+        assert!(!up.get());
+        // Videos arrive: Home lists them, with no notice over them.
+        assert_eq!(import_notice_frame(ended.clone(), false, &up), None);
+        // Had the notice stayed up, it would have kept its minimum there.
+        up.set(true);
+        assert!(import_notice_frame(ended, false, &up).is_some());
     }
 
     #[test]

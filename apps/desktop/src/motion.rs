@@ -370,6 +370,17 @@ impl Delayed {
         self.shown.is_some()
     }
 
+    /// When [`Delayed::update`] next changes its answer by time alone, from
+    /// the instants it recorded: the delay's end while the work runs unseen,
+    /// or the minimum's end once it's over but still shown.
+    pub fn next_change(&self) -> Option<Instant> {
+        match (self.started, self.shown) {
+            (Some(started), None) => Some(started + LOADING_DELAY),
+            (None, Some(shown)) => Some(shown + LOADING_MIN),
+            _ => None,
+        }
+    }
+
     /// True while an `update` call could still change the answer by time
     /// alone; ask for another frame (or tick) while this holds.
     pub fn pending(&self) -> bool {

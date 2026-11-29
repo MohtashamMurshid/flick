@@ -165,6 +165,74 @@ Tested on `fix-34` on the Mac mini:
   - Windows' primary hover fill gives white text about 4.4:1. That predates this PR and is outside these fixes.
   - No shipping build (full Xcode) and no interactive playback.
 
+#### Council round 2 fixes
+
+Round 2: Claude Opus 8.5/10 (Approve), Gemini 7.5/10 (Block), GPT Sol 7/10 (Block). The fixes, on `fix-34b` from `7d7e3f4`; `main` hadn't moved since round 1's merge:
+1. **Rejected commands don't repeat "unavailable".** `Resolved(Err)` and `Shared(Err)` now go through the same check as `Error` (`event_banner`). A magnet or share that the failed service turns away comes back with the startup's exact message, which the unavailable state already shows with Retry.
+2. **A settled check replaces its indicator at once.** `downloads_view` holds the indicator for `LOADING_MIN` only before an empty answer. A failure shows its current reason with Retry right away. Transfers that come back show with no notice above them. Retry's label returns as soon as a retry settles, so a second retry can't start under "Retrying…".
+3. **Retry keeps one width.** Its label sits over zero-height copies of both labels, so the button is as wide as the wider of its label ("Retry" or "Retry downloads") and "Retrying…". The notice beside it doesn't rewrap. While retrying, it takes the frame's resting style with no hover or press style, dimmed to 60%, with no pointer cursor or click handler. It keeps its ID and focus handle.
+4. **The last import that finds nothing always says so,** on the page it finished on, whatever the library holds. Home and All Videos with videos get the notice with Choose Another Folder…. Shows with only movies draws it in place of "No shows yet" until the user leaves. `Import::finish_with` holds the rule; it doesn't use `show_status`.
+5. **Paired Home.** Home leaves the import to its notice unless it draws the empty library itself (`home_draws_empty`). With a paired server and no local videos it lists the remote libraries, so the notice shows the progress and the result.
+6. **Every page change ends "nothing found".** All seven places that set `self.page` now call `Flick::set_page`, which calls `change_page`. Besides `show_page`, they are GNOME's Find shortcut (`focus_search`) and the five places that open Downloads: for a magnet, for a share (while checking and when done), for a link download, and for a remote save. A unit test fails if any `ui` module assigns the page directly.
+7. **The welcome screen puts the import notice down.** The notice's frame (`import_notice_frame`) is now worked out before the welcome screen returns, and the welcome screen counts as drawing the import, so `import_notice_up` goes false there.
+8. **`Wait`'s clock.** `motion::Delayed::next_change` gives the next change from the delay's own start and shown instants, and `Wait` no longer keeps separate ones. A redraw that's already due waits `REDRAW_SLACK` (4 ms), never zero.
+9. **"This Mac" on paired Downloads** is left out when the unavailable notice is all it would head.
+10. **The last dash** gets `Corners::all(height / 2.).clamp_radii_for_quad_size(size)`. `dash_quads` lays out the dashes.
+
+Not changed: the remote poster's corners under `ObjectFit::Cover`, which match local posters on `main`.
+
+Outside this PR's files: `motion.rs` gained `Delayed::next_change`, placed between `visible` and `pending`, away from #33's `Delayed` changes. In `ui.rs`, `show_page` and `focus_search` call `set_page`. `remote_library_ui.rs`'s `show_downloads_for_remote` calls it too. In `page_body`'s notice area (#35's), the import notice's computation moved above the welcome screen's return.
+
+Tested on `fix-34b` on the Mac mini:
+- **Checks**
+  - `cargo fmt --all -- --check` passed.
+  - Both clippy configurations (`--features runtime-shaders` and `--no-default-features`, each with `--all-targets -- -D warnings`) passed.
+  - `cargo test --locked --features runtime-shaders --all-targets` passed: 141 library unit tests and 369 desktop unit tests (17 ignored), plus 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests.
+- **Eight new unit tests:**
+  - `Resolved` and `Shared` errors carrying the startup message raise no banner, while their own errors still do
+  - a settled failure or success replacing the indicator during its hold, while an empty answer still waits it out
+  - an import that finds nothing in a library with videos, on Home and on Shows with only movies, and one that isn't the last
+  - paired Home leaving the import to its notice
+  - "nothing found" ending on page changes that bypass `show_page`, plus the check for direct page assignments
+  - the welcome screen putting the notice down
+  - `Wait` redrawing after the delay's own change, and never with a zero timer
+  - the last dash's radii clamped to its own size
+
+  The paired-Downloads and import-page tests use the new `downloads_view` and `draws_import` signatures.
+- **Captures:** a `runtime-shaders` debug build with IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, a throwaway profile, and a temporary driver, removed before committing.
+  - **How unavailability was made real:** the profile's `transfers/explicit-shares.json` was a FIFO, which `TransferSession::start` reads with a blocking read. Writing garbage to it failed startup; writing the saved JSON let startup succeed. The driver wrote each one at a chosen moment, so a failure or a success could land after the indicator came up.
+  - **Fixtures:** the saved transfer came from a real share of an APFS clone of the test clip, with `FLICK_LOCAL_TRANSFERS=1`. The failed link row came from a `FLICK_YTDLP` stand-in that exits with an error without touching the network.
+
+  Seen in captures:
+  - **A retry failing during the hold:**
+    - **Downloads' empty state, 1100×740:** "Retrying…" (busy) with the old reason and the spinner at +350 ms. The failure was written at +518 ms. At +585 ms, with the hold still up, the page showed the new reason ("invalid type: integer `1`…"), the alert icon, and Retry.
+    - **The notice above a failed link row, 760×500:** at +451 ms, the new reason and Retry in place of "Retrying…".
+  - **A slow successful retry, Downloads:** "Retrying…" with the spinner at +340 ms, and the saved JSON written at +356 ms. At +422 ms, with the hold still up, the restored row ("Checking files… 2%") showed with no notice above it.
+  - **An empty import into a library with five videos:**
+    - Home showed "No supported videos in empty-folder" with Choose Another Folder… above Recently Added.
+    - Shows, with only movies, showed the same in place of "No shows yet".
+    - After going to All Videos and back, Shows showed "No shows yet".
+  - **Retry's width,** measured in pixels; it was the same at rest, retrying, and failed:
+    - Downloads' empty state: x 611–696
+    - the Downloads notice at 760×500: x 641–726, with the notice text wrapping the same
+    - Home's "Retry downloads" notice at 760×500: x 601–726
+- **Styles captured:** Mac dark, at 1100×740 and 760×500.
+- **Driver stand-ins** for clicks:
+  - `retry_transfers` for Retry
+  - `import_folder` for Add Folder…'s result
+  - `show_page` for navigation
+  - `send(ServiceCommand::Share)` for Share Files…'s result
+  - `download_link_here` for a pasted link
+  - `poll_services` just before a capture, standing in for the 500 ms library tick that would pick up the event anyway
+
+  The driver logged each capture's time since Retry and whether the indicator's hold was up. No state was forced.
+- **Not done:**
+  - Nobody clicked. The busy button's missing hover and press styles come from code only.
+  - Not captured, only unit tested: paired Home's import notice, "This Mac" with only the notice, the welcome flag, GNOME's Find clearing "nothing found", and the clamped last dash. No `Resolved` or `Shared` rejection was captured.
+  - "Nothing found" still lapses when the store's revision moves, and poster and metadata updates move it too. In a library still extracting posters, the notice can go early. This is reasoned from code and not changed here.
+  - The spinner still draws the "skip 10 s" glyph, which #33 replaces.
+  - No shipping build (full Xcode) and no interactive playback.
+
 ### Shorter README with a dark macOS screenshot on 2026-11-29
 
 Requested by the user: show the new macOS look in dark mode and cut the README's text.
