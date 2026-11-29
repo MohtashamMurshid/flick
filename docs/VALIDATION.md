@@ -6,6 +6,17 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Google Cast library on 2026-11-30
+
+**Backend checks on Apple silicon macOS with Rust 1.99.0**
+
+- `cargo check -p flick-cast` passed after resolving the new dependencies in `Cargo.lock`.
+- `cargo fmt --all -- --check` and `cargo clippy --locked -p flick-cast --all-targets -- -D warnings` passed.
+- `cargo test --locked -p flick-cast` passed 15 tests. The Cast receiver mock used loopback TLS and a generated self-signed certificate. The tests covered playback commands, WebVTT load metadata, out-of-order replies, heartbeat timeout, socket loss, malformed framing, and synthetic mDNS TXT records. The HTTP tests used generated loopback fixtures, including a sparse file to check ranges past 4 GiB.
+- `cargo check --locked --workspace --exclude flick` and `cargo doc --locked --no-deps -p flick-cast` passed.
+
+Desktop builds, live mDNS discovery, and interactive playback on a Cast device remain unverified.
+
 ### Player motion and states on 2026-11-29
 
 Batch 1 of the motion and state work, the player, on `motion.rs`:
