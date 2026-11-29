@@ -14,6 +14,9 @@ use std::sync::{Arc, Mutex};
 pub enum RemoteCommand {
     Play,
     Pause,
+    /// macOS and MPRIS have a play/pause command; Windows reports Play and
+    /// Pause separately.
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     TogglePlayPause,
     Next,
     Previous,
