@@ -207,6 +207,38 @@ impl Visualization {
     }
 }
 
+/// Where an overlay sits on the picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Center,
+}
+
+impl Corner {
+    pub const ALL: [Self; 5] = [
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+        Self::Center,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TopLeft => "Top left",
+            Self::TopRight => "Top right",
+            Self::BottomLeft => "Bottom left",
+            Self::BottomRight => "Bottom right",
+            Self::Center => "Center",
+        }
+    }
+}
+
 /// Equalizer band centers in Hz, an octave apart.
 pub const EQ_BANDS: [u32; 10] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 /// Band gain limits and step, in dB.
@@ -288,6 +320,16 @@ pub struct PlayerPreferences {
     pub scripts_folder: Option<PathBuf>,
     /// Open mpv's JSON IPC socket for other programs.
     pub ipc: bool,
+    /// Text over every video, as VLC's Marquee, with `$t` for the title,
+    /// `$T` the time, `$D` the duration, and `$H` the clock.
+    pub marquee: String,
+    pub marquee_corner: Corner,
+    /// An image over every video, as VLC's Logo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logo: Option<PathBuf>,
+    pub logo_corner: Corner,
+    /// The logo's opacity in percent.
+    pub logo_opacity: u32,
     /// Added to mpv's `vf` after Flick's own picture adjustments.
     pub video_filters: String,
     /// Added to mpv's `af` after the equalizer.
@@ -330,6 +372,11 @@ impl Default for PlayerPreferences {
             scripts: false,
             scripts_folder: None,
             ipc: false,
+            marquee: String::new(),
+            marquee_corner: Corner::TopLeft,
+            logo: None,
+            logo_corner: Corner::TopRight,
+            logo_opacity: 80,
             video_filters: String::new(),
             audio_filters: String::new(),
             mpv_options: String::new(),
@@ -353,6 +400,7 @@ impl PlayerPreferences {
         }
         self.eq_preamp = self.eq_preamp.clamp(-EQ_LIMIT, EQ_LIMIT);
         self.pitch = self.pitch.clamp(-12, 12);
+        self.logo_opacity = self.logo_opacity.clamp(10, 100);
         for gains in self.eq_presets.values_mut() {
             for gain in gains {
                 *gain = (*gain).clamp(-EQ_LIMIT, EQ_LIMIT);

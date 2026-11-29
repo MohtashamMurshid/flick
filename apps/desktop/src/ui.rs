@@ -20,6 +20,8 @@ mod music_ui;
 mod network_ui;
 #[path = "onboarding_ui.rs"]
 mod onboarding_ui;
+#[path = "overlay_ui.rs"]
+mod overlay_ui;
 #[path = "overlays_ui.rs"]
 mod overlays_ui;
 #[path = "palette_ui.rs"]
@@ -248,6 +250,7 @@ struct PreferenceFields {
     mpv_options: Entity<TextInput>,
     subtitle_font: Entity<TextInput>,
     subtitle_encoding: Entity<TextInput>,
+    marquee: Entity<TextInput>,
 }
 
 impl PreferenceFields {
@@ -290,16 +293,25 @@ impl PreferenceFields {
                 |data, value| data.appearance.subtitles.encoding = value,
                 |this, _| this.apply_subtitle_style(),
             ),
+            // Shown as typed: `follow_overlays_on_video` reads it each tick.
+            marquee: preference_field(
+                cx,
+                "None, or text such as $t · $H",
+                &player.marquee,
+                |data, value| data.player.marquee = value,
+                |_, cx| cx.notify(),
+            ),
         }
     }
 
-    fn all(&self) -> [&Entity<TextInput>; 5] {
+    fn all(&self) -> [&Entity<TextInput>; 6] {
         [
             &self.video_filters,
             &self.audio_filters,
             &self.mpv_options,
             &self.subtitle_font,
             &self.subtitle_encoding,
+            &self.marquee,
         ]
     }
 }
@@ -561,6 +573,8 @@ pub struct Flick {
     convert_profile: convert_ui::Profile,
     sleep: Option<player_extras::Sleep>,
     sleep_action: player_extras::SleepAction,
+    /// The marquee and logo last sent to libmpv.
+    video_overlays: overlay_ui::Overlays,
     /// The browser and VLC-app remote control, while it is on.
     web_remote: Option<crate::web_remote::WebRemote>,
     /// Why the remote control could not start.
@@ -941,6 +955,7 @@ impl Flick {
             convert_profile: Default::default(),
             sleep: None,
             sleep_action: Default::default(),
+            video_overlays: Default::default(),
             web_remote: None,
             web_remote_error: None,
             web_remote_library_dirty: true,
@@ -3479,6 +3494,7 @@ impl Flick {
             self.apply_launch(window, cx);
         }
         if self.file_loaded {
+            self.follow_overlays_on_video(target, cx);
             self.apply_visualization(cx);
             self.detect_view360(cx);
             if self.video_adjust.view360.is_some() {

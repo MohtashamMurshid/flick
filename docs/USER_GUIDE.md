@@ -110,6 +110,10 @@ The TV can also open direct HTTP or HTTPS media links it can reach. For a video 
 
 **Shift+L** repeats the video until pressed again. To go to a time, open the command center and type it, such as `12:34` or `1:02:03`.
 
+### Text and a logo over the video
+
+**Settings → Overlays** puts text over every video, as VLC's Marquee, and an image, as its Logo. The text can include `$t` for the title, `$T` for the time, `$D` for the duration, and `$H` for the clock, such as `$t · $H`, and changes as you type. Each sits in a corner or the center; the logo has an opacity from 30% to 100%.
+
 ### Streaming links
 
 Paste a YouTube, X, or other video link into the command center and choose **Play without downloading** to stream it; pages need [yt-dlp](https://github.com/yt-dlp/yt-dlp), found as link downloads find it. A `flick://open?url=` link does the same from a browser bookmarklet or another app, for `http` and `https` links only.

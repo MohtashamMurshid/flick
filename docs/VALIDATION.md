@@ -29,6 +29,7 @@ On the Mac mini (Apple M6, macOS 27.2, screen locked) with Rust 1.99.0, on branc
 - mpv scripts: a Lua script loaded, showed an on-screen message, wrote a file on `file-loaded`, and its `y` binding ran from a forwarded key; `q` no longer reaches mpv's built-in quit. The JSON IPC socket answered `get_property`.
 - Command line: `--start 20 --volume 50 --speed 1.5 --repeat` with two files applied (checked over IPC); a second launch handed its file to the running Flick and exited in 0.02 s.
 - Network page: Internet Radio lists live radio-browser.info stations with favicons and details; Media Servers says none answered (no DLNA server here). Messages page lists both logs.
+- Overlays: with a marquee of `$t · $T / $D · $H` at bottom left and an 80% transparent PNG logo at top right, the 1080p clip showed the title, live time, duration, and clock and the logo over the picture on the GPU layer; a centered marquee and a 50% bottom-left logo drew the same on the software renderer (`FLICK_PRESENTATION=software`). Settings › Overlays drew its five rows. Unit tests cover the placeholders, ASS markup stripping, logo corners, and premultiplied BGRA scaling.
 
 **Performance against VLC 3.0.24** (release builds; both windows about 1920×965; 20 s after warm-up; CPU from `ps` user+system time; GPU from `IOAccelerator` "Device Utilization %"; energy from `top`'s POWER; drops from mpv's `frame-drop-count` and VLC's HTTP `stats`)
 

@@ -405,6 +405,8 @@ impl Flick {
             .child(div().h(px(24.)))
             .child(self.screenshot_settings(cx))
             .child(div().h(px(24.)))
+            .child(self.overlay_settings(cx))
+            .child(div().h(px(24.)))
             .child(self.transfer_settings(cx))
             .child(div().h(px(24.)))
             .child(self.remote_settings(cx))

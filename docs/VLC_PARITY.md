@@ -74,7 +74,7 @@ Where VLC still wins: plain H.264 playback costs Flick more CPU. Nearly all of t
 | 360° video | Have | Turned on for spherical panoramas named as 360°, or from the Video panel; drag to look around. libmpv reports no spherical metadata, so a panorama without the name needs the panel. |
 | HDR | Partial | Tone-mapped to SDR well. VLC 3.0.24 didn't show the test's 10-bit HDR HEVC at all. No EDR (HDR on XDR displays) yet. |
 | Screenshots | Have | To a file or the clipboard; Live Text too. |
-| Logo and marquee overlays | Missing | This FFmpeg has no `drawtext`; libmpv's on-screen text could carry it. |
+| Logo and marquee overlays | Have | Settings › Overlays: text with the title, time, duration, or clock, and an image with its opacity, in a corner or the center. libmpv draws them on either renderer. |
 | Wallpaper mode, magnifier, puzzle, and other novelty filters | Missing | Zoom and pan cover the magnifier. |
 | Quality | Better | High-quality scaling uses libmpv's Lanczos and linear-light downscaling. |
 
@@ -151,4 +151,4 @@ Gaps that would take Flick past VLC everywhere, roughly by size:
 2. Translations and screen-reader support (a string catalog; AccessKit in GPUI).
 3. Packaged Windows and Linux releases, and GPU presentation there.
 4. DVD menus (libdvdnav in the bundled libmpv), gapless audio, EDR output for HDR.
-5. Logo and marquee overlays, teletext, novelty filters, mobile apps.
+5. Teletext, novelty filters, mobile apps.
