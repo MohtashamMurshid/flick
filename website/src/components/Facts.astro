@@ -1,0 +1,14 @@
+---
+const facts = [
+  ["Plays nearly anything", "mpv can"],
+  ["Looks native", "on macOS, Windows 11, and GNOME"],
+  ["Built in Rust", "with GPUI and libmpv"],
+  ["Hardware decoding", "where available"],
+];
+---
+
+<section class="facts" aria-label="At a glance">
+  <ul>
+    {facts.map(([lead, rest]) => <li><strong>{lead}</strong> {rest}</li>)}
+  </ul>
+</section>

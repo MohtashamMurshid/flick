@@ -1,0 +1,19 @@
+---
+// The eyebrow pill and two-tone title that open each section.
+interface Props {
+  id: string;
+  eyebrow: string;
+  title: string;
+  quiet: string;
+}
+const { id, eyebrow, title, quiet } = Astro.props;
+---
+
+<div class="section-head">
+  <p class="eyebrow">{eyebrow}</p>
+  <h2 class="title" id={id}>
+    <span>{title}</span>
+    <span class="display-quiet">{quiet}</span>
+  </h2>
+  <slot />
+</div>

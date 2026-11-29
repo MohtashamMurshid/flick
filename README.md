@@ -164,6 +164,7 @@ See [Packaging for macOS](docs/PACKAGING.md) for signing, notarization, and lice
 | [Serving a Flick library](docs/REMOTE.md) | Running `flick-serve` on a Mac mini: build, pairing, accepting downloads, launchd, and the HTTP interface |
 | [Headless proposal](docs/HEADLESS_PLAN.md) | A deferred proposal for a headless agent interface |
 | [Validation](docs/VALIDATION.md) | Every check that has been run, by date and platform |
+| [Website](website/README.md) | The site at [flick.mohtasham.dev](https://flick.mohtasham.dev), and how to build and deploy it |
 
 ## Contributing
 
