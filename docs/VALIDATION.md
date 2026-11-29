@@ -6,6 +6,42 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### GPUI versions of the UI skills on 2026-11-29
+
+Requested by the user: port Emil Kowalski's UI skills to Rust and GPUI for Flick's animation and state work. Six project skills were added to `.claude/skills/`:
+- **`gpui-motion`:** from `animate`, `choreograph`, `animation-performance`, and `emil-design-eng`.
+- **`gpui-review-motion`:** from `review-animations` and its standards.
+- **`gpui-states`:** new, built on Emil's rules and the state bugs the council found.
+- **`flick-break-ui`:** from `break-ui` and its catalog.
+- **`flick-ui-check`:** the capture harness from earlier sessions.
+- **`learn-taste`:** copied unchanged.
+
+They are Markdown for agents and change nothing in the build.
+
+Checks:
+
+- **GPUI claims checked against `gpui-0.2.2` source:**
+  - **`elements/animation.rs`:** the start time is kept in element state keyed by the element ID. A one-shot animation stops requesting frames when it finishes. A `debug_assert!` requires eased values within `0..=1`. The built-in easings are the ones listed.
+  - **`window.rs`:**
+    - `request_animation_frame` notifies the current view.
+    - `with_element_offset` exists and is used during prepaint.
+    - Opacity multiplies down the tree and is applied to shadows.
+  - **`img.rs`:** `LOADING_DELAY` is 200 ms, and `with_loading` and `with_fallback` work as described.
+  - **`div.rs`:** `TOOLTIP_SHOW_DELAY` is 500 ms, and `.hover()`, `.active()`, and `.focus()` have no transitions.
+  - **`view.rs`:** `AnyView::cached` exists.
+  - **`styled.rs`:** `truncate`, `line_clamp`, `whitespace_nowrap`, and `flex_shrink_0` exist; there is no `min_w_0`.
+- **Flick claims checked against the source:**
+  - `t.reduce_motion` in `theme.rs`
+  - `FADE` (180 ms) and `STATUS_TIMEOUT` (1.5 s) in `ui.rs`
+  - the `Root view rendered` trace
+  - `cx.observe(&flick, …)` in `pip_ui.rs`
+  - `library_file_unavailable` showing "Unavailable"
+  - the lowercase `appearance.style` names
+- **`cubic_bezier`** in `gpui-motion` compiled with Rust 1.99.0 and matched CSS reference points: `ease` at 0.5 gives 0.8024, and the strong ease-out gives 0.966. The strong ease-in-out increased steadily over 10,001 samples.
+- **Not checked:**
+  - The `Fade`, closing-phase, and offset-element snippets haven't been compiled in Flick. They are patterns for the first animation change, which must add them to `motion.rs` with tests.
+  - The driver and fixture-server snippets in `flick-ui-check` come from the update notice checks above. In `flick-ui-check` they are written out generically and weren't run again in that form.
+
 ### Website at flick.mohtasham.dev on 2026-11-29
 
 Requested by the user: a website for Flick, hosted on Vercel at flick.mohtasham.dev, with a download section that matches the release setup above. The site lives in `website/`: an Astro 7.4.12 static site with one landing page and a 404 page. It is the Vercel project `flick` in the `mohtashams-projects` team, deployed with `vercel deploy --prod` from `website/`. [website/README.md](../website/README.md) describes it.

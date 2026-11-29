@@ -40,6 +40,10 @@ The exact set changes with each Homebrew update; the manifest in each bundle rec
 
 Distributing such a bundle distributes GPL binaries. Flick's own source is under the MIT License, which is compatible with the GPL; the corresponding-source offer, Rust crate notices, and codec patents are unresolved. See [Packaging for macOS](docs/PACKAGING.md#licenses-and-what-the-bundle-ships) before publishing a build.
 
+## Agent skills adapted from Emil Kowalski
+
+Four agent skills in `.claude/skills/` adapt material from Emil Kowalski's skills (<https://github.com/emilkowalski/skills>): `gpui-motion`, `gpui-review-motion`, `gpui-states`, and `flick-break-ui`. A fifth, `learn-taste`, is copied unchanged apart from a note at its end. They are development guidance for agents; none of it is compiled into Flick. Copyright (c) 2026 Emil Kowalski, under the MIT License. The full text is in [.claude/skills/LICENSE-emilkowalski.md](.claude/skills/LICENSE-emilkowalski.md).
+
 ## GPUI text input example
 
 `src/input.rs` is adapted from GPUI 0.2.2 `examples/input.rs`.
