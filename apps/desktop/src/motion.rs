@@ -138,7 +138,8 @@ impl Fade {
         self.value_at(Instant::now())
     }
 
-    fn value_at(&self, now: Instant) -> f32 {
+    /// The level at `now`.
+    pub fn value_at(&self, now: Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.start).as_secs_f32();
         let t = (elapsed / self.duration.as_secs_f32().max(f32::EPSILON)).min(1.0);
         self.from + (self.to - self.from) * ease_out()(t)
@@ -151,7 +152,12 @@ impl Fade {
 
     /// Still moving.
     pub fn running(&self) -> bool {
-        self.start.elapsed() < self.duration && self.from != self.to
+        self.running_at(Instant::now())
+    }
+
+    /// Still moving at `now`.
+    pub fn running_at(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) < self.duration && self.from != self.to
     }
 
     /// Head for `to` from wherever the fade is now. With `instant` (reduce
@@ -160,7 +166,8 @@ impl Fade {
         self.retarget_at(to, duration, instant, Instant::now());
     }
 
-    fn retarget_at(&mut self, to: f32, duration: Duration, instant: bool, now: Instant) {
+    /// [`Fade::retarget`] at `now`.
+    pub fn retarget_at(&mut self, to: f32, duration: Duration, instant: bool, now: Instant) {
         if instant || duration.is_zero() {
             *self = Self::at(to);
             return;

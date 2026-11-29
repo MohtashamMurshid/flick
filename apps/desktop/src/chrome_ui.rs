@@ -691,16 +691,16 @@ pub(super) struct SwitchSlide {
 impl SwitchSlide {
     /// The slide for a click that turns a switch `on` from the other side,
     /// continuing `previous` if it was still moving the same switch.
-    fn toggled(previous: Option<SwitchSlide>, id: ElementId, on: bool) -> Self {
+    fn toggled(previous: Option<SwitchSlide>, id: ElementId, on: bool, now: Instant) -> Self {
         let target = if on { 1. } else { 0. };
         let (generation, mut knob) = match previous {
-            Some(slide) if slide.id == id && slide.knob.running() => {
+            Some(slide) if slide.id == id && slide.knob.running_at(now) => {
                 (slide.generation + 1, slide.knob)
             }
             Some(slide) => (slide.generation + 1, crate::motion::Fade::at(1. - target)),
             None => (0, crate::motion::Fade::at(1. - target)),
         };
-        knob.retarget(target, crate::motion::SWITCH_SLIDE, false);
+        knob.retarget_at(target, crate::motion::SWITCH_SLIDE, false, now);
         Self {
             id,
             generation,
@@ -716,8 +716,9 @@ impl SwitchSlide {
         id: ElementId,
         on: bool,
         instant: bool,
+        now: Instant,
     ) -> Option<Self> {
-        (!instant).then(|| Self::toggled(previous, id, on))
+        (!instant).then(|| Self::toggled(previous, id, on, now))
     }
 
     /// The knob's progress, 0 (off) to 1 (on), while this slide still moves
@@ -1848,6 +1849,7 @@ impl Flick {
                     toggled.clone(),
                     !on,
                     instant,
+                    Instant::now(),
                 );
                 on_toggle(this, window, cx);
             }))
@@ -2550,7 +2552,7 @@ mod tests {
     use crate::theme::{
         ACCENTS, Fonts, HIGH_TEXT_CONTRAST, Style, TEXT_CONTRAST, Theme, composite, contrast_ratio,
     };
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const STYLES: [Style; 7] = [
         Style::Mac,
@@ -2653,14 +2655,16 @@ mod tests {
         let fonts = Fonts::for_tests();
         let t = Theme::new(Style::Windows, false, None, &fonts);
         let id: gpui::ElementId = "autoplay".into();
-        let on = SwitchSlide::toggled(None, id.clone(), true);
-        std::thread::sleep(Duration::from_millis(15));
-        let before = on.knob.value();
-        let off = SwitchSlide::toggled(Some(on), id.clone(), false);
-        let after = off.knob.value();
+        let t0 = Instant::now();
+        let on = SwitchSlide::toggled(None, id.clone(), true, t0);
+        let mid = t0 + Duration::from_millis(15);
+        let before = on.knob.value_at(mid);
+        let off = SwitchSlide::toggled(Some(on), id.clone(), false, mid);
+        let after = off.knob.value_at(mid);
         assert_eq!(off.knob.target(), 0.);
-        // A few microseconds later: the same place, and the same track.
-        assert!((after - before).abs() < 0.05, "{before} -> {after}");
+        assert!(before > 0. && before < 1., "{before}");
+        // At the moment it turns: the same place, and the same track.
+        assert!((after - before).abs() < 1e-4, "{before} -> {after}");
         let (a, b) = (switch_frame(&t, before), switch_frame(&t, after));
         assert!((a.track.a - b.track.a).abs() < 0.05);
         assert!((a.knob_x - b.knob_x).abs() < 1.);
@@ -2673,28 +2677,37 @@ mod tests {
     #[test]
     fn a_keyboard_toggle_mid_slide_snaps() {
         let id: gpui::ElementId = "autoplay".into();
-        let sliding = SwitchSlide::after_toggle(None, id.clone(), true, false);
-        assert!(sliding.as_ref().is_some_and(|slide| slide.knob.running()));
+        let t0 = Instant::now();
+        let sliding = SwitchSlide::after_toggle(None, id.clone(), true, false, t0);
+        assert!(
+            sliding
+                .as_ref()
+                .is_some_and(|slide| slide.knob.running_at(t0))
+        );
         // Space on the focused switch while the knob is still moving.
-        assert!(SwitchSlide::after_toggle(sliding, id.clone(), false, true).is_none());
+        let mid = t0 + Duration::from_millis(30);
+        assert!(SwitchSlide::after_toggle(sliding, id.clone(), false, true, mid).is_none());
         // A click after that slides again, from the side it snapped to.
-        let again = SwitchSlide::after_toggle(None, id, true, false).unwrap();
+        let again = SwitchSlide::after_toggle(None, id, true, false, mid).unwrap();
         assert_eq!(again.knob.target(), 1.);
     }
 
     #[test]
     fn a_clicked_switch_slides_toward_its_new_state() {
-        let on = SwitchSlide::toggled(None, "autoplay".into(), true);
+        let t0 = Instant::now();
+        let on = SwitchSlide::toggled(None, "autoplay".into(), true, t0);
         assert_eq!(on.generation, 0);
         assert_eq!(on.knob.target(), 1.);
         // Clicking again heads back from wherever the knob is.
-        let off = SwitchSlide::toggled(Some(on), "autoplay".into(), false);
+        let off = SwitchSlide::toggled(Some(on), "autoplay".into(), false, t0);
         assert_eq!(off.generation, 1);
         assert_eq!(off.knob.target(), 0.);
         // Another switch starts from its own side.
-        let other = SwitchSlide::toggled(Some(off), "labels".into(), true);
+        let other = SwitchSlide::toggled(Some(off), "labels".into(), true, t0);
         assert_eq!(other.generation, 2);
         assert_eq!(other.knob.target(), 1.);
-        assert!(other.knob.running());
+        assert!(other.knob.running_at(t0));
+        // And it has stopped once the slide's time is up.
+        assert!(!other.knob.running_at(t0 + crate::motion::SWITCH_SLIDE));
     }
 }

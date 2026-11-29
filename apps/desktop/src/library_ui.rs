@@ -1070,6 +1070,11 @@ impl Flick {
     /// Every page change goes through here, so what belonged to the page
     /// being left goes with it.
     pub(super) fn set_page(&mut self, page: Page) {
+        // A finished import's notice keeps its minimum only on the page
+        // that showed it; it doesn't follow the user to another page.
+        if self.page != page {
+            self.library_ui_state.import_notice_up.set(false);
+        }
         change_page(&mut self.page, &mut self.import, page);
     }
 
@@ -1384,7 +1389,7 @@ impl Flick {
                         }
                     }
                     self.transfer_availability = availability;
-                    self.local_downloads(cx);
+                    self.local_downloads(false, cx);
                 }
                 ServiceEvent::TransferRoots(roots) => {
                     self.transfer_roots = Some(roots);
@@ -1416,7 +1421,7 @@ impl Flick {
                         self.posters_dirty = true;
                         // Transfers are back: a retry has settled.
                         self.library_ui_state.transfers_retry = None;
-                        self.local_downloads(cx);
+                        self.local_downloads(false, cx);
                     }
                     self.transfers_changed(cx);
                     if verified && let Err(error) = self.store.queue_save() {
@@ -1513,7 +1518,12 @@ impl Flick {
                     let (torrents, videos): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
                         path.extension().is_some_and(|v| v.eq_ignore_ascii_case("torrent"))
                     });
-                    let _ = this.update_in(cx, |this, _, cx| this.begin_import(None, cx));
+                    // Only torrents is no video import, as when they're dropped:
+                    // it leaves the last import's result alone.
+                    let importing = !videos.is_empty();
+                    if importing {
+                        let _ = this.update_in(cx, |this, _, cx| this.begin_import(None, cx));
+                    }
                     let (videos, errors) = cx.background_executor()
                         .spawn(async move { validate_library_files(videos) }).await;
                     let _ = this.update_in(cx, |this, _, cx| {
@@ -1522,7 +1532,9 @@ impl Flick {
                         this.resolve_imported_torrents(torrents, errors, cx);
                         this.persist();
                         let (found, errors, torrents) = counts;
-                        this.finish_import(ImportOutcome::of(found, added, None, errors, torrents), cx);
+                        if importing {
+                            this.finish_import(ImportOutcome::of(found, added, None, errors, torrents), cx);
+                        }
                     });
                 }
                 result => {
@@ -5090,12 +5102,17 @@ impl Flick {
     /// This computer's transfers with timing applied: a check waits for the
     /// loading delay and then stays its minimum. Called from the events
     /// too, so the clock starts with the check even off the Downloads page.
-    fn local_downloads(&self, cx: &Context<Self>) -> DownloadsView {
+    /// Only an indicator a frame drew (`rendering`) is held for its minimum:
+    /// a check that passed its delay between frames and settled empty shows
+    /// "No transfers yet" straight away.
+    fn local_downloads(&self, rendering: bool, cx: &Context<Self>) -> DownloadsView {
         let local = self.local_transfers();
         let mut state = self.library_ui_state.downloads_wait.borrow_mut();
         let (wait, last_check) = &mut *state;
         let shown = wait.update(local.checking());
-        if local.checking() {
+        if !shown {
+            *last_check = None;
+        } else if rendering && local.checking() {
             *last_check = Some(local.clone());
         }
         redraw_when_due(wait, cx);
@@ -5121,7 +5138,7 @@ impl Flick {
             Ok(()) => {
                 self.library_ui_state.transfers_retry = Some(message);
                 self.transfer_availability = crate::services::TransferAvailability::Checking;
-                self.local_downloads(cx);
+                self.local_downloads(false, cx);
             }
             Err(error) => self.error = Some(error),
         }
@@ -5182,7 +5199,7 @@ impl Flick {
         let remote_transfers = machines.iter().any(|m| !m.transfers.is_empty());
         let kept = self.kept_rows(cx);
         let queued = !self.store.data.remote.queued.is_empty();
-        let local = self.local_downloads(cx);
+        let local = self.local_downloads(true, cx);
         if self.downloads.is_empty()
             && self.fetches.is_empty()
             && machines.is_empty()

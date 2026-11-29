@@ -254,6 +254,21 @@ Checks:
 - **Tests:** `cargo test --locked --features runtime-shaders --package flick` passed: 141 library tests, 369 desktop tests (17 ignored), and the integration suites. `a_settled_check_replaces_the_indicator_at_once` now expects a retry that worked with no rows to drop the notice. The `event_banner` test covers a rejection arriving while a retry checks.
 - **Not done:** no captures for this pass. Both cases last under 400 ms or depend on event order, and are covered by the tests.
 
+#### CodeRabbit review fixes
+
+CodeRabbit left eight comments on `291f980`. Four are fixed here, on branch `t3/polish-library-states`, with `runtime-shaders`:
+- **The switch tests no longer depend on the clock.** `Fade` gained `value_at`, `running_at`, and a public `retarget_at`, and `SwitchSlide::toggled` and `after_toggle` take the instant. The four switch tests pass explicit times, so a runner stalling for 120 ms can't fail them.
+- **The import notice's hold stays on its page.** `set_page` clears `import_notice_up` when the page actually changes, so a finished import's "Adding videos…" doesn't carry to the next page for the rest of its minimum. Sol raised this in round 3 too.
+- **Picking only `.torrent` files doesn't start a video import.** That import used to replace "No supported videos" on Home and then end quietly. Dropping the same files never started one.
+- **Only a Downloads indicator a frame drew is held.** If the check passed its delay between frames (the events advance the clock) and then settled empty, the next frame showed "Checking saved downloads…" for 400 ms after the check had finished. `local_downloads` now records the check only when rendering, so that case shows "No transfers yet" straight away.
+
+Not changed:
+- **The changeset's import confirmation, and "Already in your library".** Both go through `show_status`, which #35's toast host now draws over the library. The comments predate merging `main`.
+- **`single_folder`'s `is_dir()` on a drop.** It runs once per drop on a path the system just handed over, to name the folder in "Adding videos from …".
+- **No check status beside link downloads when no machine is paired.** The page lists the link rows meanwhile, and the local rows appear when the check ends. A status line there would be a new layout.
+
+Checks: `cargo fmt --all` passed. `cargo clippy --locked --all-targets -- -D warnings` passed with `runtime-shaders` and with `--no-default-features`. `cargo test --locked --features runtime-shaders --package flick` passed: 141 library tests, 391 desktop tests (17 ignored), and the integration suites. No captures were taken for this pass.
+
 #### Merged with main after #35
 
 `main` gained #35 (overlays and feedback), which also rewrote the notice area above each library page. The merge keeps both:
