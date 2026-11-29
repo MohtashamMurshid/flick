@@ -320,6 +320,8 @@ Flick draws its interface in a macOS, Windows 11, or GNOME style and matches the
 
 **Settings** also sets text size, contrast, and button labels under **Accessibility**, and subtitle size, color, background, and position under **Subtitles**. Auto contrast follows the system's increased-contrast setting on macOS, Windows, and GNOME. Colors meet WCAG AA contrast in every style, scheme, and accent.
 
+With VoiceOver on, Flick speaks what changes in the player: the title when a video or song starts, pausing and playing, the volume once it settles, status messages such as the speed, and errors. Every player command is in the menu bar (Playback, Video, Audio, and Subtitles), which VoiceOver reads, and has a key. VoiceOver can't yet move through the library or the player's own buttons.
+
 ## Updates
 
 When a newer Flick is out, the library shows **Flick X is available** above the page. **Download** opens the new version's DMG in your browser on a Mac with Apple silicon; on other computers there's no download to offer, so use **What's New** for the release page and build from source. Closing the notice hides it until a later version comes out. A downloaded DMG needs **Open Anyway** again, as described in [Install on macOS](../README.md#install-on-macos); the `curl` install command avoids that.

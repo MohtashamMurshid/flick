@@ -575,6 +575,8 @@ pub struct Flick {
     sleep_action: player_extras::SleepAction,
     /// The marquee and logo last sent to libmpv.
     video_overlays: overlay_ui::Overlays,
+    /// Spoken feedback for VoiceOver; see `announce`.
+    announcer: crate::announce::Announcer,
     /// The song queued in libmpv to follow this one without a gap: its
     /// path in the queue, and the source libmpv got.
     gapless_next: Option<(PathBuf, String)>,
@@ -965,6 +967,7 @@ impl Flick {
             sleep_action: Default::default(),
             video_overlays: Default::default(),
             gapless_next: None,
+            announcer: Default::default(),
             gapless_adopting: false,
             sdr_video: None,
             web_remote: None,
@@ -3582,6 +3585,7 @@ impl Flick {
             self.playback_ended(reason);
         }
         self.follow_media_keys(window, cx);
+        self.follow_announcements();
         self.float_window(window);
         let at_clip_end = clip_end.is_some_and(|end| self.snapshot.position >= end);
         let ended = self.file_loaded && (self.snapshot.eof || at_clip_end);
@@ -4162,6 +4166,23 @@ impl Flick {
     fn show_status_for(&mut self, text: impl Into<SharedString>, duration: Duration) {
         self.status = Some((text.into(), Instant::now()));
         self.status_for = duration;
+    }
+
+    /// Speaks what changed on screen, while a screen reader listens.
+    fn follow_announcements(&mut self) {
+        if !self.announcer.listening() {
+            return;
+        }
+        let shown = crate::announce::Shown {
+            title: self.file_loaded.then(|| self.playing_title().to_string()),
+            paused: self.snapshot.paused,
+            volume: (!self.snapshot.muted).then(|| self.snapshot.volume.round().max(0.) as u32),
+            status: self.status.as_ref().map(|(text, _)| text.to_string()),
+            error: self.error.clone(),
+        };
+        for text in self.announcer.changes(shown) {
+            crate::announce::speak(&text);
+        }
     }
 
     /// Moves the opening and buffering indicators along: "Opening …" once

@@ -122,7 +122,7 @@ Where VLC still wins: CPU and energy. Nearly all of the difference is libmpv's O
 | Skins | Better | Built-in styles (macOS, Windows 11, GNOME) and themes. VLC's skins are Windows and Linux only; its macOS bundle has no skins module. Neither loads skin files on a Mac. |
 | Media library | Better | Continue Watching, Shows with next-episode play, Music by album and artist, History. |
 | Translations | Missing | English only; every string is in code. VLC has about 100 languages. |
-| Screen readers | Missing | GPUI 0.2.2 exposes no accessibility tree. |
+| Screen readers | Partial | VoiceOver speaks the title, pausing, the volume, status messages, and errors, and reads the menu bar, which has every player command. It can't move through the library or the player's buttons: GPUI 0.2.2 exposes no accessibility tree. VLC's Cocoa controls are readable. |
 
 ## Streaming, sharing, and control
 

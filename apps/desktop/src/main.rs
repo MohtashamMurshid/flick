@@ -1,3 +1,4 @@
+mod announce;
 mod assets;
 mod awake;
 mod benchmark;
