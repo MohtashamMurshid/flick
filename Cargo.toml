@@ -1,6 +1,6 @@
 [package]
 name = "flick"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.99"
 description = "A desktop video player with a built-in library, torrent streaming, and link downloads, built with Rust, GPUI, and libmpv"
