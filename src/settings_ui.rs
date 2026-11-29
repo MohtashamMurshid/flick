@@ -14,7 +14,7 @@ use crate::{
         TEXT_SCALE,
     },
 };
-use gpui::{AnyElement, FontWeight, hsla, linear_color_stop, linear_gradient};
+use gpui::{AnyElement, FontWeight, Rgba, hsla, linear_color_stop, linear_gradient};
 
 impl Flick {
     pub(super) fn settings_page(&self, cx: &Context<Self>) -> Div {
@@ -27,16 +27,27 @@ impl Flick {
             (StyleChoice::Windows, "Windows 11", "Fluent with Mica"),
             (StyleChoice::Gnome, "GNOME", "libadwaita"),
         ];
-        let mut tile_row = h_flex().flex_wrap().items_start().gap_4();
-        for (choice, label, detail) in tiles {
-            tile_row = tile_row.child(self.style_tile(
-                choice,
-                label,
-                detail.to_owned(),
-                appearance.style == choice,
-                cx,
-            ));
-        }
+        let company_tiles = [
+            (StyleChoice::Cloudflare, "Cloudflare", "Kumo"),
+            (StyleChoice::Vercel, "Vercel", "Geist"),
+            (StyleChoice::Linear, "Linear", "Linear app"),
+            (StyleChoice::PostHog, "PostHog", "Lemon UI"),
+        ];
+        let tile_row = |tiles: &[(StyleChoice, &'static str, &str)]| {
+            let mut row = h_flex().flex_wrap().items_start().gap_4();
+            for &(choice, label, detail) in tiles {
+                row = row.child(self.style_tile(
+                    choice,
+                    label,
+                    detail.to_owned(),
+                    appearance.style == choice,
+                    cx,
+                ));
+            }
+            row
+        };
+        let platform_row = tile_row(&tiles);
+        let company_row = tile_row(&company_tiles);
         let scheme = self.segmented(
             "scheme",
             &[
@@ -48,8 +59,13 @@ impl Flick {
             cx,
             |this, scheme, window, cx| this.set_appearance(|a| a.scheme = scheme, window, cx),
         );
-        let style_accent =
-            crate::theme::Theme::new(t.style, t.dark, None, cx.global::<Fonts>()).accent;
+        let style_accent = crate::theme::Theme::new(
+            appearance.style.resolve(),
+            t.dark,
+            None,
+            cx.global::<Fonts>(),
+        )
+        .accent;
         let mut dots = h_flex().gap_1p5();
         for (index, (name, color)) in std::iter::once(("Default", None))
             .chain(ACCENTS.iter().map(|(name, color)| (*name, Some(*color))))
@@ -296,7 +312,21 @@ impl Flick {
                     .text_color(t.muted)
                     .child("The interface style changes window chrome, controls, typography, and the player for each platform."),
             )
-            .child(tile_row)
+            .child(platform_row)
+            .child(
+                div()
+                    .mt_5()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Company Design Systems"),
+            )
+            .child(
+                div()
+                    .mb_2()
+                    .text_size(t.font(t.text_size - 1.))
+                    .text_color(t.muted)
+                    .child("The app shell, controls, type, icons, and colors of each company's product."),
+            )
+            .child(company_row)
             .child(div().h(px(16.)))
             .child(group(
                 &t,
@@ -1440,8 +1470,7 @@ impl Flick {
         cx.notify();
     }
 
-    /// `chrome_ui`'s switch takes a `&'static str` id, so one per server
-    /// needs this copy keyed by any id. Same look and behaviour.
+    /// A switch keyed by any id, one per server.
     fn keyed_switch(
         &self,
         id: impl Into<ElementId>,
@@ -1449,57 +1478,7 @@ impl Flick {
         cx: &Context<Self>,
         on_toggle: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let t = cx.theme();
-        let (width, height, knob) = match t.style {
-            Style::Mac => (34., 20., 16.),
-            Style::Windows => (40., 20., 12.),
-            Style::Gnome => (46., 26., 22.),
-        };
-        let inset = (height - knob) / 2.;
-        let id = id.into();
-        let (track, knob_color) = match (t.style, on) {
-            (_, true) => (
-                t.accent,
-                if t.style == Style::Windows {
-                    t.on_accent
-                } else {
-                    rgb(0xffffff)
-                },
-            ),
-            (Style::Windows, false) => (rgba(0x00000000), t.muted),
-            (_, false) => (t.control_hover, rgb(0xffffff)),
-        };
-        let el = div()
-            .id(id.clone())
-            .relative()
-            .flex_none()
-            .flex()
-            .items_center()
-            .w(px(width))
-            .h(px(height))
-            .rounded_full()
-            .bg(track)
-            .when(t.style == Style::Windows && !on, |d| {
-                d.border_1().border_color(t.muted)
-            })
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.control_pressed = true),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                on_toggle(this, window, cx);
-            }))
-            .child(
-                div()
-                    .ml(px(if on { width - knob - inset } else { inset }))
-                    .size(px(knob))
-                    .rounded_full()
-                    .bg(knob_color)
-                    .when(t.style != Style::Windows, |d| d.shadow_sm()),
-            );
-        self.focusable(el, &id, None, height / 2., (0., 0.), cx)
+        self.switch(id, on, cx, on_toggle)
     }
 
     /// Edits a server's name in place; every change is saved.
@@ -1748,6 +1727,29 @@ impl Flick {
                     .h(px(13.))
                     .child(div().size(px(7.)).rounded_full().bg(rgb(0x5a5a60))),
             ),
+            StyleChoice::Cloudflare
+            | StyleChoice::Vercel
+            | StyleChoice::Linear
+            | StyleChoice::PostHog => {
+                // Each company's own colors on a wallpaper of its brand colors.
+                let (angle, from, to) = match choice {
+                    StyleChoice::Cloudflare => (135., 0xfbad41, 0xf6821f),
+                    StyleChoice::Vercel => (160., 0x4d4d4d, 0x000000),
+                    StyleChoice::Linear => (160., 0x7170ff, 0x08090a),
+                    // PostHog
+                    _ => (135., 0xf54e00, 0xf8be2a),
+                };
+                let palette =
+                    crate::theme::Theme::new(choice.resolve(), t.dark, None, cx.global::<Fonts>());
+                company_window(
+                    linear_gradient(
+                        angle,
+                        linear_color_stop(rgb(from), 0.),
+                        linear_color_stop(rgb(to), 1.),
+                    ),
+                    &palette,
+                )
+            }
         };
         let id = ElementId::from(SharedString::from(format!("style-{label}")));
         let tile = v_flex()
@@ -1809,6 +1811,135 @@ impl Flick {
 
 fn dot(color: u32) -> Div {
     div().size(px(5.)).rounded_full().bg(rgb(color))
+}
+
+/// A tiny window drawn in a company style's own shell and colors.
+fn company_window(wallpaper: gpui::Background, p: &crate::theme::Theme) -> Div {
+    let line = |width: f32, color: Rgba| div().w(px(width)).h(px(3.)).rounded_full().bg(color);
+    let links = |gap: f32| {
+        v_flex()
+            .gap(px(gap))
+            .child(div().h(px(6.)).rounded(px(2.)).bg(p.selection))
+            .child(line(18., p.muted))
+            .child(line(14., p.muted))
+            .child(line(16., p.muted))
+    };
+    let page = |top_bar: bool| {
+        v_flex()
+            .flex_1()
+            .h_full()
+            .bg(p.window)
+            .when(top_bar, |d| {
+                d.child(
+                    h_flex()
+                        .h(px(9.))
+                        .px(px(5.))
+                        .gap(px(3.))
+                        .bg(if p.style == Style::Vercel {
+                            p.chrome
+                        } else {
+                            p.window
+                        })
+                        .border_b_1()
+                        .border_color(p.border)
+                        .child(line(8., p.muted))
+                        .child(line(10., p.text)),
+                )
+            })
+            .child(
+                v_flex()
+                    .gap(px(4.))
+                    .p(px(6.))
+                    .child(line(28., p.text))
+                    .child(
+                        div()
+                            .h(px(14.))
+                            .rounded(px(p.card_radius.min(4.)))
+                            .bg(p.surface)
+                            .border_1()
+                            .border_color(p.border),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(3.))
+                            .child(div().w(px(20.)).h(px(7.)).rounded(px(2.)).bg(p.accent))
+                            .child(
+                                div()
+                                    .w(px(14.))
+                                    .h(px(7.))
+                                    .rounded(px(2.))
+                                    .bg(p.control)
+                                    .border_1()
+                                    .border_color(p.border),
+                            ),
+                    ),
+            )
+    };
+    let sidebar = |width: f32| {
+        v_flex()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .p(px(4.))
+            .bg(p.sidebar)
+            .border_r_1()
+            .border_color(p.border)
+    };
+    let body = match p.style {
+        // Linear's page is an inset, rounded panel beside a sidebar that
+        // sits on the window background.
+        Style::Linear => h_flex()
+            .size_full()
+            .bg(p.chrome)
+            .child(v_flex().w(px(30.)).h_full().p(px(4.)).child(links(3.)))
+            .child(
+                div().flex_1().h_full().py(px(3.)).pr(px(3.)).child(
+                    div()
+                        .size_full()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(p.border)
+                        .overflow_hidden()
+                        .child(page(false)),
+                ),
+            ),
+        // Kumo's sidebar has a header strip above its links.
+        Style::Cloudflare => h_flex()
+            .size_full()
+            .child(
+                sidebar(32.)
+                    .p_0()
+                    .child(div().h(px(9.)).border_b_1().border_color(p.border))
+                    .child(div().p(px(4.)).child(links(3.))),
+            )
+            .child(page(true)),
+        Style::Vercel => h_flex()
+            .size_full()
+            .child(sidebar(32.).child(links(3.)))
+            .child(page(true)),
+        _ => h_flex()
+            .size_full()
+            .child(
+                sidebar(30.)
+                    .child(div().mb(px(3.)).h(px(6.)).rounded(px(2.)).bg(p.inset))
+                    .child(links(2.)),
+            )
+            .child(page(true)),
+    };
+    div().relative().size_full().bg(wallpaper).child(
+        div()
+            .absolute()
+            .left(px(18.))
+            .right(px(18.))
+            .top(px(16.))
+            .bottom(px(-8.))
+            .rounded(px(p.card_radius.min(8.)))
+            .overflow_hidden()
+            .border_1()
+            .border_color(p.border)
+            .shadow_md()
+            .child(body),
+    )
 }
 
 /// A tiny window on a wallpaper, used to preview each style.

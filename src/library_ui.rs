@@ -1,15 +1,17 @@
 //! Library pages, navigation, downloads, and sharing.
 
 use super::{
-    chrome_ui::{dialog, group, notice, row, section_title, thumbnail, traffic_light_space},
+    chrome_ui::{
+        dialog, group, menu_item, notice, popover, row, section_title, thumbnail,
+        traffic_light_space,
+    },
     *,
 };
 use crate::store::Sort;
 use flick::library::format_bytes;
 use gpui::{
     AnyElement, Asset, AssetLogger, FontWeight, ImageAssetLoader, ImageCache, Resource, Rgba,
-    ScrollHandle, ScrollStrategy, UniformListScrollHandle, anchored, deferred, linear_color_stop,
-    linear_gradient, point, uniform_list,
+    ScrollHandle, ScrollStrategy, UniformListScrollHandle, anchored, deferred, point, uniform_list,
 };
 
 /// Derived views and retained scroll/image state. No GPUI entity is required at construction.
@@ -1126,7 +1128,7 @@ impl Flick {
                     .h(px(t.titlebar_height))
                     .pl(px(14. + traffic_light_space()))
                     .gap_3()
-                    .child(app_icon(16., 4.))
+                    .child(app_icon(16.))
                     .child(div().flex_none().text_size(t.font(12.)).child("Flick"))
                     .child(div().flex_1())
                     .child(self.search_field(window, cx).w(t.font(380.)).flex_shrink())
@@ -1219,7 +1221,195 @@ impl Flick {
                     )
                     .into_any_element()
             }
+            // Cloudflare's dashboard: a full-height Kumo sidebar, then a
+            // breadcrumb bar with search over the page.
+            Style::Cloudflare => {
+                let topbar = div()
+                    .id("toolbar")
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .h(px(t.titlebar_height))
+                    .px_6()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(self.breadcrumbs(&t))
+                    .child(div().flex_1())
+                    .child(self.search_field(window, cx).w(t.font(280.)).flex_shrink())
+                    .when_some(controls, |d, c| d.child(c));
+                h_flex()
+                    .size_full()
+                    .items_start()
+                    .bg(t.window)
+                    .child(self.sidebar(None, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .child(self.titlebar_area(topbar, cx))
+                            .child(body),
+                    )
+                    .into_any_element()
+            }
+            // Vercel's dashboard: a background-100 sidebar and header, with
+            // pages on background-200.
+            Style::Vercel => {
+                let topbar = div()
+                    .id("toolbar")
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .h(px(t.titlebar_height))
+                    .px_4()
+                    .gap_3()
+                    .bg(t.chrome)
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(self.breadcrumbs(&t))
+                    .child(div().flex_1())
+                    .child(self.search_field(window, cx).w(t.font(260.)).flex_shrink())
+                    .when_some(controls, |d, c| d.child(c));
+                h_flex()
+                    .size_full()
+                    .items_start()
+                    .bg(t.window)
+                    .child(self.sidebar(None, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .child(self.titlebar_area(topbar, cx))
+                            .child(body),
+                    )
+                    .into_any_element()
+            }
+            // Linear: the sidebar sits on the window background and the page
+            // is a bordered, rounded panel inset from the window edges.
+            Style::Linear => {
+                let header = div()
+                    .id("toolbar")
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .h(px(t.titlebar_height))
+                    .pl_4()
+                    .pr_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(self.breadcrumbs(&t))
+                    .child(div().flex_1())
+                    .child(self.action_icons(cx))
+                    .child(self.search_field(window, cx).w(t.font(220.)).flex_shrink())
+                    .when_some(controls, |d, c| d.child(c));
+                h_flex()
+                    .size_full()
+                    .items_start()
+                    .bg(t.chrome)
+                    .child(self.sidebar(None, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .py_2()
+                            .pr_2()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .rounded(px(10.))
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .bg(t.window)
+                                    .shadow_xs()
+                                    .overflow_hidden()
+                                    .child(self.titlebar_area(header, cx))
+                                    .child(body),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            // PostHog: the navigation bar, then a scene header holding the
+            // breadcrumbs over the scene.
+            Style::PostHog => {
+                let header = div()
+                    .id("toolbar")
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .h(px(t.titlebar_height))
+                    .px_4()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(self.breadcrumbs(&t))
+                    .child(div().flex_1())
+                    .child(self.search_field(window, cx).w(t.font(240.)).flex_shrink())
+                    .when_some(controls, |d, c| d.child(c));
+                h_flex()
+                    .size_full()
+                    .items_start()
+                    .bg(t.window)
+                    .child(self.sidebar(None, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .child(self.titlebar_area(header, cx))
+                            .child(body),
+                    )
+                    .into_any_element()
+            }
         }
+    }
+
+    /// The page's place in the app: Kumo's Breadcrumbs, Vercel's slashes,
+    /// Linear's header title, or PostHog's scene trail.
+    fn breadcrumbs(&self, t: &Theme) -> Div {
+        let page = self.page.title();
+        let (separator, size) = match t.style {
+            Style::Vercel => ("/", 14.),
+            Style::Linear => ("›", 13.),
+            Style::PostHog => ("/", 13.),
+            _ => ("›", 14.),
+        };
+        let crumb = |text: &'static str| {
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_color(t.muted)
+                .child(text)
+        };
+        h_flex()
+            .min_w(px(0.))
+            .gap_2()
+            .text_size(t.font(size))
+            .child(crumb("Flick"))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(if t.style == Style::Vercel {
+                        Rgba { a: 0.35, ..t.text }
+                    } else {
+                        t.muted
+                    })
+                    .child(separator),
+            )
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text)
+                    .child(page),
+            )
     }
 
     fn sidebar(&self, controls: Option<AnyElement>, cx: &Context<Self>) -> Div {
@@ -1334,6 +1524,233 @@ impl Flick {
                             .child(settings),
                     )
             }
+            // Kumo's Sidebar: a 58 px header over a border, labeled groups,
+            // and a footer above a border.
+            Style::Cloudflare => {
+                let header = div()
+                    .id("sidebar-titlebar")
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .gap_2()
+                    .h(px(58.))
+                    .pl(px(16. + traffic_light_space()))
+                    .pr_4()
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(app_icon(22.))
+                    .child(
+                        div()
+                            .text_size(t.font(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Flick"),
+                    );
+                let label = |text: &'static str, first: bool| {
+                    div()
+                        .when(!first, |d| d.mt_4())
+                        .mb_2()
+                        .px_3()
+                        .text_size(t.font(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.muted)
+                        .child(text)
+                };
+                v_flex()
+                    .flex_none()
+                    .w(px(t.sidebar_width))
+                    .h_full()
+                    .bg(t.sidebar)
+                    .border_r_1()
+                    .border_color(t.border)
+                    .child(self.titlebar_area(header, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .px_2()
+                            .py_3()
+                            .gap(px(1.))
+                            .child(label("Library", true))
+                            .children(library)
+                            .child(label("Transfers", false))
+                            .child(transfers),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_none()
+                            .px_2()
+                            .py_2()
+                            .gap(px(1.))
+                            .border_t_1()
+                            .border_color(t.border)
+                            .child(settings),
+                    )
+            }
+            // Vercel: the scope switcher, then the page links, with Settings
+            // at the foot.
+            Style::Vercel => {
+                let header = div()
+                    .id("sidebar-titlebar")
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .gap_2()
+                    .h(px(t.titlebar_height))
+                    .pl(px(12. + traffic_light_space()))
+                    .pr_3()
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(app_icon(20.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child("Flick"),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px_1p5()
+                            .rounded_full()
+                            .bg(t.inset)
+                            .text_size(t.font(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.muted)
+                            .child("Local"),
+                    )
+                    .child(div().flex_1())
+                    .child(icon("chevron-down", 14., t.muted));
+                v_flex()
+                    .flex_none()
+                    .w(px(t.sidebar_width))
+                    .h_full()
+                    .bg(t.sidebar)
+                    .border_r_1()
+                    .border_color(t.border)
+                    .child(self.titlebar_area(header, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .px_2()
+                            .py_2()
+                            .gap(px(2.))
+                            .children(library)
+                            .child(div().my_2().mx_2().h(px(1.)).bg(t.border))
+                            .child(transfers),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_none()
+                            .px_2()
+                            .pb_2()
+                            .gap(px(2.))
+                            .child(settings),
+                    )
+            }
+            // Linear: a workspace switcher over the links, sections with
+            // small headings, and no background of its own.
+            Style::Linear => {
+                let top = div()
+                    .id("sidebar-titlebar")
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .h(px(if cfg!(target_os = "macos") { 44. } else { 8. }))
+                    .pl(px(traffic_light_space()));
+                let workspace = h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .h(px(32.))
+                    .px_2()
+                    .rounded(px(6.))
+                    .child(app_icon(18.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Flick"))
+                    .child(icon("chevron-down", 12., t.muted));
+                let heading = |text: &'static str| {
+                    h_flex()
+                        .mt_3()
+                        .h(px(28.))
+                        .px_2()
+                        .gap_1()
+                        .text_size(t.font(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.muted)
+                        .child(text)
+                        .child(icon("chevron-down", 10., t.muted))
+                };
+                v_flex()
+                    .flex_none()
+                    .w(px(t.sidebar_width))
+                    .h_full()
+                    .px_2()
+                    .pb_2()
+                    .child(self.titlebar_area(top, cx))
+                    .child(workspace)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .mt_2()
+                            .gap(px(1.))
+                            .children(library)
+                            .child(heading("Transfers"))
+                            .child(transfers),
+                    )
+                    .child(settings)
+            }
+            // PostHog's navigation bar: a project switcher on a highlight,
+            // then links, a divider, and the footer.
+            Style::PostHog => {
+                let top = div()
+                    .id("sidebar-titlebar")
+                    .flex_none()
+                    .h(px(if cfg!(target_os = "macos") { 38. } else { 4. }));
+                let project = h_flex()
+                    .flex_none()
+                    .mx_1()
+                    .mt_1()
+                    .gap_1p5()
+                    .p_1()
+                    .rounded(px(8.))
+                    .bg(t.inset)
+                    .child(app_icon(20.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Flick"),
+                    )
+                    .child(icon("chevron-down", 14., t.muted));
+                v_flex()
+                    .flex_none()
+                    .w(px(t.sidebar_width))
+                    .h_full()
+                    .bg(t.sidebar)
+                    .border_r_1()
+                    .border_color(t.border)
+                    .child(self.titlebar_area(top, cx))
+                    .child(project)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .px_1()
+                            .pt_2()
+                            .gap(px(1.))
+                            .children(library)
+                            .child(div().my_1().h(px(1.)).bg(t.border))
+                            .child(transfers),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_none()
+                            .px_1()
+                            .pb_2()
+                            .gap(px(1.))
+                            .child(settings),
+                    )
+            }
         }
     }
 
@@ -1346,10 +1763,28 @@ impl Flick {
     ) -> Stateful<Div> {
         let t = cx.theme();
         let on = self.view == View::Library && self.page == page;
-        let (height, radius, gap, icon_color) = match t.style {
-            Style::Mac => (28., 7., 8., t.accent),
-            Style::Windows => (36., 4., 14., t.text),
-            Style::Gnome => (36., 6., 12., t.text),
+        let (height, radius, gap, icon_size) = t.spec.nav;
+        // Label and icon colors. The company dashboards draw links in a
+        // secondary gray and the current page in the text color.
+        let (label_color, icon_color, pad) = match t.style {
+            Style::Mac => (None, t.accent, 10.),
+            Style::Windows | Style::Gnome => (None, t.text, 10.),
+            Style::Cloudflare => (None, if on { t.text } else { t.muted }, 12.),
+            Style::Vercel | Style::PostHog => (
+                Some(if on { t.text } else { t.muted }),
+                if on { t.text } else { t.muted },
+                if t.style == Style::Vercel { 8. } else { 6. },
+            ),
+            Style::Linear => (None, t.muted, 8.),
+        };
+        let label_size = match t.style {
+            Style::Cloudflare | Style::Linear => Some(13.),
+            _ => None,
+        };
+        let hover = if t.style == Style::Vercel {
+            t.control_hover
+        } else {
+            t.selection
         };
         let id = ElementId::from(SharedString::from(format!("nav-{}", page.title())));
         let el =
@@ -1358,15 +1793,18 @@ impl Flick {
                 .relative()
                 .flex_none()
                 .h(px(height))
-                .px_2p5()
+                .px(px(pad))
                 .gap(px(gap))
                 .rounded(px(radius))
                 .cursor_pointer()
                 .when(on, |d| d.bg(t.selection))
-                .when(!on, |d| d.hover(|s| s.bg(t.selection)))
+                .when(!on, |d| d.hover(move |s| s.bg(hover)))
                 .when(on && t.style == Style::Gnome, |d| {
                     d.font_weight(FontWeight::SEMIBOLD)
                 })
+                .when(t.style.is_company(), |d| d.font_weight(FontWeight::MEDIUM))
+                .when_some(label_color, |d, color| d.text_color(color))
+                .when_some(label_size, |d, size| d.text_size(t.font(size)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, _| this.control_pressed = true),
@@ -1386,11 +1824,7 @@ impl Flick {
                             .bg(t.accent),
                     )
                 })
-                .child(icon(
-                    name,
-                    if t.style == Style::Mac { 16. } else { 18. },
-                    icon_color,
-                ))
+                .child(icon(name, icon_size, icon_color))
                 .child(
                     div()
                         .flex_1()
@@ -1400,17 +1834,26 @@ impl Flick {
                         .child(page.title()),
                 )
                 .when_some(badge, |d, badge| {
-                    d.child(
-                        div()
-                            .px_1p5()
-                            .rounded_full()
-                            .text_size(t.font(11.))
-                            .when(t.style == Style::Mac, |d| d.text_color(t.muted))
-                            .when(t.style != Style::Mac, |d| {
-                                d.bg(t.accent).text_color(t.on_accent)
-                            })
-                            .child(badge),
-                    )
+                    let pill = div()
+                        .px_1p5()
+                        .rounded_full()
+                        .text_size(t.font(11.))
+                        .child(badge);
+                    d.child(match t.style {
+                        Style::Mac | Style::Linear => pill.text_color(t.muted),
+                        // Kumo's sidebar badge: a dashed outline.
+                        Style::Cloudflare => pill
+                            .py_0p5()
+                            .border_1()
+                            .border_dashed()
+                            .border_color(t.border)
+                            .font_weight(FontWeight::MEDIUM),
+                        Style::Vercel => pill
+                            .bg(t.inset)
+                            .text_color(t.text)
+                            .font_weight(FontWeight::MEDIUM),
+                        _ => pill.bg(t.accent).text_color(t.on_accent),
+                    })
                 });
         self.focusable(el, &id, None, radius, (0., 0.), cx)
     }
@@ -1430,10 +1873,14 @@ impl Flick {
     /// Width available to page content, used to size card grids.
     fn content_width(&self, window: &Window, cx: &Context<Self>) -> f32 {
         let t = cx.theme();
+        // Borders and margins beside the page, plus its padding on both sides.
         let chrome = match t.style {
             Style::Mac => 8. + 44.,
             Style::Windows => 1. + 64.,
             Style::Gnome => 1. + 56.,
+            Style::Cloudflare | Style::Vercel => 1. + 64.,
+            Style::Linear => 10. + 48.,
+            Style::PostHog => 1. + 48.,
         };
         let frame = if matches!(
             window.window_decorations(),
@@ -1476,6 +1923,10 @@ impl Flick {
             Style::Mac => (22., 4.),
             Style::Windows => (32., 22.),
             Style::Gnome => (28., 10.),
+            Style::Cloudflare => (32., 28.),
+            Style::Vercel => (32., 32.),
+            Style::Linear => (24., 24.),
+            Style::PostHog => (24., 20.),
         };
         let width = self.content_width(window, cx);
         let virtual_page = matches!(self.page, Page::Videos | Page::History | Page::Shows);
@@ -1492,26 +1943,8 @@ impl Flick {
             body =
                 self.with_scroll_keys(body, "page-scroll", &self.library_ui_state.page_scroll, cx);
         }
-        if t.style == Style::Windows {
-            let mut header = h_flex().flex_none().mb_5().gap_2().child(
-                div()
-                    .flex_1()
-                    .text_size(t.font(28.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.page.title()),
-            );
-            let actions = self.page_actions();
-            for (index, (name, label, control)) in actions.iter().copied().enumerate() {
-                header = header.child(self.button(
-                    ("page-button", index),
-                    Some(name),
-                    label,
-                    index + 1 == actions.len(),
-                    cx,
-                    move |this, w, cx| this.handle(control, w, cx),
-                ));
-            }
-            body = body.child(header);
+        if t.spec.page_title > 0. {
+            body = body.child(self.page_header(cx));
         }
         let has_notices = self.error.is_some()
             || self.importing
@@ -1622,6 +2055,63 @@ impl Flick {
         body.into_any_element()
     }
 
+    /// The title above a page, with its actions: Windows' page header,
+    /// Kumo's heading and description, Geist's heading-32, Linear's title, or
+    /// PostHog's scene title section.
+    fn page_header(&self, cx: &Context<Self>) -> Div {
+        let t = cx.theme();
+        let (weight, description, gap_below) = match t.style {
+            Style::Windows => (FontWeight::SEMIBOLD, false, 20.),
+            Style::Cloudflare => (FontWeight::SEMIBOLD, true, 24.),
+            Style::Vercel => (FontWeight::SEMIBOLD, true, 28.),
+            Style::Linear => (FontWeight::SEMIBOLD, false, 20.),
+            Style::PostHog => (FontWeight::BOLD, true, 16.),
+            Style::Mac | Style::Gnome => (FontWeight::SEMIBOLD, false, 20.),
+        };
+        let mut actions = h_flex().flex_none().gap_2();
+        let page_actions = self.page_actions();
+        for (index, (name, label, control)) in page_actions.iter().copied().enumerate() {
+            actions = actions.child(self.button(
+                ("page-button", index),
+                Some(name),
+                label,
+                index + 1 == page_actions.len(),
+                cx,
+                move |this, w, cx| this.handle(control, w, cx),
+            ));
+        }
+        let title = v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .gap_1()
+            .child(
+                div()
+                    .text_size(t.font(t.spec.page_title))
+                    .font_weight(weight)
+                    .child(self.page.title()),
+            )
+            .when(description, |d| {
+                d.child(
+                    div()
+                        .text_size(t.font(if t.style == Style::PostHog { 13. } else { 14. }))
+                        .text_color(t.muted)
+                        .child(self.page.description()),
+                )
+            });
+        let header = h_flex()
+            .flex_none()
+            .when(description, |d| d.items_end())
+            .gap_2()
+            .mb(px(gap_below))
+            .child(title)
+            .child(actions);
+        match t.style {
+            // Lemon UI's SceneDivider under the title section.
+            Style::PostHog => header.pb_4().border_b_1().border_color(t.border),
+            _ => header,
+        }
+    }
+
     /// Page keys work within results and file choosers, including their bottom actions.
     fn with_scroll_keys(
         &self,
@@ -1678,14 +2168,7 @@ impl Flick {
             .gap_3()
             .max_w(px(520.))
             .text_center()
-            .child(app_icon(
-                72.,
-                match t.style {
-                    Style::Mac => 18.,
-                    Style::Windows => 14.,
-                    Style::Gnome => 36.,
-                },
-            ))
+            .child(app_icon(72.))
             .child(
                 div()
                     .mt_2()
@@ -1998,18 +2481,14 @@ impl Flick {
             .overflow_y_scroll()
             .p_1p5()
             .children(entries);
-        let panel = v_flex()
+        let panel = popover(&t)
             .id("search-menu")
             .occlude()
+            .p_0()
             .w(t.font(440.))
             .max_w(px((f32::from(viewport.width) - 16.).max(240.)))
-            .bg(t.popover)
-            .border_1()
-            .border_color(t.border)
-            .rounded(px(t.card_radius))
-            .shadow_lg()
+            .when(!t.style.is_company(), |d| d.rounded(px(t.card_radius)))
             .overflow_hidden()
-            .text_color(t.text)
             .text_size(t.font(t.text_size))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // A press on the search field closes this too; the field opens
@@ -2066,16 +2545,11 @@ impl Flick {
     ) -> AnyElement {
         let t = cx.theme();
         let id = search_menu_id(index);
-        let el = h_flex()
-            .id(id.clone())
-            .relative()
+        let el = menu_item(t, h_flex().id(id.clone()).relative())
             .gap_3()
-            .px_2()
+            .h_auto()
             .min_h(px(44.))
             .py_1()
-            .rounded(px(t.radius))
-            .cursor_pointer()
-            .hover(|s| s.bg(t.selection))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 action(this, window, cx);
                 cx.notify();
@@ -2103,7 +2577,11 @@ impl Flick {
                     .px_2()
                     .py_0p5()
                     .rounded(px(t.radius))
-                    .bg(t.control)
+                    .bg(if t.style.is_company() {
+                        t.inset
+                    } else {
+                        t.control
+                    })
                     .text_size(t.font(12.))
                     .child(verb),
             );
@@ -2342,17 +2820,11 @@ impl Flick {
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = cx.theme().clone();
-        let mut panel = v_flex()
+        let mut panel = popover(&t)
             .id("card-menu-panel")
             .occlude()
-            .p_1()
             .min_w(px(220.))
-            .bg(t.popover)
-            .border_1()
-            .border_color(t.border)
-            .rounded(px(t.card_radius))
-            .shadow_lg()
-            .text_color(t.text)
+            .when(!t.style.is_company(), |d| d.rounded(px(t.card_radius)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
@@ -2364,15 +2836,7 @@ impl Flick {
             }));
         for (index, (name, label, action)) in items.into_iter().enumerate() {
             let id = ElementId::from(("card-menu", index));
-            let item = h_flex()
-                .id(id.clone())
-                .relative()
-                .gap_2()
-                .px_2()
-                .py_1p5()
-                .rounded(px(t.radius))
-                .cursor_pointer()
-                .hover(|s| s.bg(t.selection))
+            let item = menu_item(&t, h_flex().id(id.clone()).relative())
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.close_menus();
                     this.focus.focus(window);
@@ -2431,37 +2895,48 @@ impl Flick {
         path: &std::path::Path,
         cx: &Context<Self>,
     ) -> Div {
+        let t = cx.theme();
+        // The company styles' small buttons: Kumo's sm, Geist's tiny,
+        // Linear's 24 px, and Lemon UI's xsmall.
+        let small = match t.style {
+            Style::Cloudflare => Some((26., 8., 12.)),
+            Style::Vercel | Style::Linear => Some((24., 8., 12.)),
+            Style::PostHog => Some((24., 6., 12.)),
+            _ => None,
+        };
+        let compact = |button: Stateful<Div>| match small {
+            Some((height, pad, size)) => button
+                .h(px(height))
+                .px(px(pad))
+                .rounded(px(t.radius.min(6.)))
+                .text_size(t.font(size)),
+            None => button.text_size(t.font(11.)),
+        };
         h_flex()
             .flex_none()
             .gap_1()
-            .child(
-                self.button(
-                    action_id(section, path, FocusSlot::Remove),
-                    None,
-                    "Remove",
-                    false,
-                    cx,
-                    {
-                        let path = path.to_owned();
-                        move |this, w, cx| this.remove_library_video(path.clone(), w, cx)
-                    },
-                )
-                .text_size(cx.theme().font(11.)),
-            )
-            .child(
-                self.button(
-                    action_id(section, path, FocusSlot::Delete),
-                    None,
-                    "Delete…",
-                    false,
-                    cx,
-                    {
-                        let path = path.to_owned();
-                        move |this, w, cx| this.request_delete_video(path.clone(), w, cx)
-                    },
-                )
-                .text_size(cx.theme().font(11.)),
-            )
+            .child(compact(self.button(
+                action_id(section, path, FocusSlot::Remove),
+                None,
+                "Remove",
+                false,
+                cx,
+                {
+                    let path = path.to_owned();
+                    move |this, w, cx| this.remove_library_video(path.clone(), w, cx)
+                },
+            )))
+            .child(compact(self.button(
+                action_id(section, path, FocusSlot::Delete),
+                None,
+                "Delete…",
+                false,
+                cx,
+                {
+                    let path = path.to_owned();
+                    move |this, w, cx| this.request_delete_video(path.clone(), w, cx)
+                },
+            )))
     }
 
     /// A video card in a grid of `cols` columns holding `count` cards. Arrow
@@ -4271,21 +4746,46 @@ impl GridStep {
 }
 
 /// Flick's app icon: a play glyph on a warm-to-violet gradient.
-fn app_icon(size: f32, radius: f32) -> Div {
+/// Flick's app icon, the firefly from `docs/brand/flick-app-icon.svg`, as
+/// the Dock and the README show it.
+fn app_icon(size: f32) -> Div {
+    static ICON: std::sync::LazyLock<Arc<gpui::Image>> = std::sync::LazyLock::new(|| {
+        let svg = swap_red_blue(include_str!("../docs/brand/flick-app-icon.svg"));
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Svg,
+            svg.into_bytes(),
+        ))
+    });
     div()
         .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
         .size(px(size))
-        .rounded(px(radius))
-        .bg(linear_gradient(
-            145.,
-            linear_color_stop(rgb(0xff8a4c), 0.),
-            linear_color_stop(rgb(0x6a5cff), 1.),
-        ))
+        // The tile's corner radius in the drawing is 57 of 256.
+        .rounded(px(size * 57. / 256.))
         .when(size > 24., |d| d.shadow_md())
-        .child(icon("play", (size * 0.5).round(), rgb(0xffffff)))
+        .child(img(ICON.clone()).size_full())
+}
+
+/// GPUI 0.2.2 converts PNG and JPEG frames from RGBA to BGRA for drawing,
+/// but not SVG ones, so an SVG image shows with red and blue exchanged.
+/// Exchanging them in the drawing's `#rrggbb` colors first cancels that out.
+fn swap_red_blue(svg: &str) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(at) = rest.find('#') {
+        out.push_str(&rest[..at]);
+        out.push('#');
+        match rest.get(at + 1..at + 7) {
+            Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                out.push_str(&hex[4..6]);
+                out.push_str(&hex[2..4]);
+                out.push_str(&hex[0..2]);
+                rest = &rest[at + 7..];
+            }
+            _ => rest = &rest[at + 1..],
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Column count and card width that fill `width` with cards at least `min` wide.
@@ -4356,10 +4856,17 @@ fn empty_state(t: &Theme, name: &'static str, title: &'static str, detail: &'sta
 }
 
 pub(super) fn checkbox(t: &Theme, checked: bool) -> Div {
-    let (size, radius) = match t.style {
-        Style::Mac => (14., 4.),
-        Style::Windows => (20., 4.),
-        Style::Gnome => (18., 5.),
+    let (size, radius) = t.spec.checkbox;
+    // Kumo and Geist fill a checked box with the text color; the others
+    // with the accent.
+    let (fill, mark) = match t.style {
+        Style::Cloudflare | Style::Vercel => (t.text, t.window),
+        _ => (t.accent, t.on_accent),
+    };
+    let outline = if t.style.is_company() {
+        crate::theme::mix(t.border, t.text, 0.2)
+    } else {
+        t.muted
     };
     div()
         .flex_none()
@@ -4368,9 +4875,13 @@ pub(super) fn checkbox(t: &Theme, checked: bool) -> Div {
         .justify_center()
         .size(px(size))
         .rounded(px(radius))
-        .when(checked, |d| d.bg(t.accent))
-        .when(!checked, |d| d.border_1().border_color(t.muted))
-        .when(checked, |d| d.child(icon("check", size - 4., t.on_accent)))
+        .when(checked, |d| d.bg(fill))
+        .when(!checked, |d| {
+            d.border_1()
+                .border_color(outline)
+                .when(t.style.is_company(), |d| d.bg(t.control))
+        })
+        .when(checked, |d| d.child(icon("check", size - 4., mark)))
 }
 
 /// A Downloads row's state, for local and remote transfers alike.
@@ -4449,6 +4960,16 @@ impl RowFigures {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn app_icon_colors_are_swapped_for_gpui() {
+        assert_eq!(
+            super::swap_red_blue(r##"<rect fill="#27132F"/><circle fill="#FFB627"/> url(#tile)"##),
+            r##"<rect fill="#2F1327"/><circle fill="#27B6FF"/> url(#tile)"##
+        );
+        let svg = super::swap_red_blue(include_str!("../docs/brand/flick-app-icon.svg"));
+        assert!(svg.contains("#2F1327") && svg.contains("url(#tile)"));
+    }
+
     use super::{
         FocusSlot, GridStep, LibraryUiState, POSTER_CACHE_CAPACITY, PosterLru, VideoFilter,
         action_id, first_visible_row, grid_row_range, scroll_key_offset, search_menu_step,

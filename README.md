@@ -37,6 +37,7 @@ Flick is built in Rust with [GPUI](https://crates.io/crates/gpui) for the interf
 - **Guided setup.** A first launch asks where your videos are, whether to share this library, and where downloads go.
 - **Command center.** Press ⌘K or Ctrl+K to find a video, search online, paste a link, or run any command.
 - **Native look on every platform.** macOS, Windows 11, and GNOME styles, each with its own chrome and player controls. Light and dark schemes, accent colors, and WCAG AA contrast in every combination.
+- **Company design systems.** Cloudflare (Kumo), Vercel (Geist), Linear, and PostHog (Lemon UI) styles, each with that product's app shell, controls, player bar, type, icons, and light and dark colors.
 - **Keyboard first.** Tab and the arrow keys move through the library and controls, and player shortcuts can be rebound or switched to mpv's or VLC's keys. On macOS the menu bar has the player's commands too.
 
 <table>

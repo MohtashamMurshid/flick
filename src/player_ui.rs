@@ -26,6 +26,64 @@ pub(super) fn controls_height(style: Style) -> f32 {
         Style::Mac => 128.,
         Style::Windows => 116.,
         Style::Gnome => 78.,
+        Style::Cloudflare => 84.,
+        Style::Vercel => 112.,
+        Style::Linear => 72.,
+        Style::PostHog => 68.,
+    }
+}
+
+/// A timeline's track height and colors.
+struct TimelineLook {
+    height: f32,
+    track: Rgba,
+    fill: Rgba,
+    /// Chapter marks.
+    mark: Rgba,
+}
+
+fn timeline_look(t: &Theme, style: Style) -> TimelineLook {
+    let on_video = TimelineLook {
+        height: 4.,
+        track: rgba(0xffffff40),
+        fill: t.accent,
+        mark: rgba(0xffffffcc),
+    };
+    let mark = Rgba { a: 0.6, ..t.text };
+    match style {
+        Style::Mac => TimelineLook {
+            fill: rgb(ON_VIDEO),
+            ..on_video
+        },
+        Style::Windows | Style::Gnome => on_video,
+        // Kumo's Meter: an 8 px bar of kumo-fill.
+        Style::Cloudflare => TimelineLook {
+            height: 8.,
+            track: if t.dark { rgb(0x262626) } else { rgb(0xe5e5e5) },
+            fill: t.accent,
+            mark,
+        },
+        // Geist's Progress: gray-200 behind the gray-1000 value.
+        Style::Vercel => TimelineLook {
+            height: 6.,
+            track: if t.dark { rgb(0x1f1f1f) } else { rgb(0xebebeb) },
+            fill: t.accent,
+            mark,
+        },
+        Style::Linear => TimelineLook {
+            height: 4.,
+            track: Rgba { a: 0.12, ..t.text },
+            fill: t.accent,
+            mark,
+        },
+        // The session replay seekbar: 6 px of border-primary, played in
+        // translucent orange.
+        Style::PostHog => TimelineLook {
+            height: 6.,
+            track: t.border,
+            fill: rgba(0xec6f1ab3),
+            mark,
+        },
     }
 }
 
@@ -293,6 +351,33 @@ impl Flick {
         )
     }
 
+    /// A button in the playback controls. The company styles draw their
+    /// controls on their own surfaces, with their ghost icon buttons.
+    fn bar_button(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        tooltip: impl Into<SharedString>,
+        control: Control,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let t = cx.theme();
+        if !self.controls_style(cx).is_company() {
+            return self.overlay_button(id, name, tooltip, control, cx);
+        }
+        self.tinted_icon_button(
+            id,
+            name,
+            tooltip,
+            t.spec.icon_button,
+            t.text,
+            t.control_hover,
+            None,
+            cx,
+            move |this, w, cx| this.handle(control, w, cx),
+        )
+    }
+
     /// A labeled overlay button, used when "Show button labels" is on.
     fn overlay_label_button(
         &self,
@@ -424,6 +509,50 @@ impl Flick {
                 .child(div().flex_1())
                 .child(keys)
                 .when_some(controls, |d, c| d.child(c)),
+            // The company styles show where the video sits: Library, then
+            // its title, in each one's breadcrumb form.
+            Style::Cloudflare | Style::Vercel | Style::Linear | Style::PostHog => {
+                let separator = match t.style {
+                    Style::Vercel | Style::PostHog => "/",
+                    _ => "›",
+                };
+                bar.pl(px(8. + traffic_light_space()))
+                    .pr_2()
+                    .child(back)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap_2()
+                            .text_size(t.font(t.text_size))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(rgba(0xffffffb3))
+                                    .child("Library"),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(rgba(0xffffff80))
+                                    .child(separator),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .font_weight(if t.style == Style::PostHog {
+                                        FontWeight::BOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .child(title.clone()),
+                            ),
+                    )
+                    .child(keys)
+                    .when_some(controls, |d, c| d.child(c))
+            }
         };
         self.titlebar_area(bar, cx)
     }
@@ -437,10 +566,30 @@ impl Flick {
         } else {
             ("play", "Play (Space)")
         };
-        let (size, bg, fg): (f32, Rgba, Rgba) = match style {
-            Style::Mac => (40., rgba(0x00000000), rgb(ON_VIDEO)),
-            Style::Windows => (44., t.accent, t.on_accent),
-            Style::Gnome => (38., rgba(0xffffff26), rgb(ON_VIDEO)),
+        // Size, fill, icon color, hover fill, and corner radius (`None` is
+        // round).
+        let (size, bg, fg, hover, radius): (f32, Rgba, Rgba, Rgba, Option<f32>) = match style {
+            Style::Mac => (
+                40.,
+                rgba(0x00000000),
+                rgb(ON_VIDEO),
+                rgba(ON_VIDEO_HOVER),
+                None,
+            ),
+            Style::Windows => (44., t.accent, t.on_accent, rgba(ON_VIDEO_HOVER), None),
+            Style::Gnome => (
+                38.,
+                rgba(0xffffff26),
+                rgb(ON_VIDEO),
+                rgba(ON_VIDEO_HOVER),
+                None,
+            ),
+            // Kumo's and Geist's primary buttons, square.
+            Style::Cloudflare => (36., t.accent, t.on_accent, t.accent_tint(0.85), Some(8.)),
+            Style::Vercel => (32., t.accent, t.on_accent, t.accent_tint(0.85), Some(6.)),
+            Style::Linear => (32., rgba(0x00000000), t.text, t.control_hover, Some(6.)),
+            // The session replay controller's large tertiary play button.
+            Style::PostHog => (40., rgba(0x00000000), t.text, t.control_hover, Some(6.)),
         };
         let el = div()
             .id("play")
@@ -450,21 +599,32 @@ impl Flick {
             .items_center()
             .justify_center()
             .size(px(size))
-            .rounded_full()
+            .map(|d| match radius {
+                Some(radius) => d.rounded(px(radius)),
+                None => d.rounded_full(),
+            })
             .bg(bg)
             .cursor_pointer()
-            .hover(move |s| s.bg(rgba(ON_VIDEO_HOVER)))
+            .hover(move |s| s.bg(hover))
             .tooltip(move |_, cx| cx.new(|_| Hint(tip.into())).into())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.handle(Control::Play, window, cx);
             }))
-            .child(icon(name, if style == Style::Mac { 26. } else { 20. }, fg));
+            .child(icon(
+                name,
+                match style {
+                    Style::Mac | Style::PostHog => 26.,
+                    Style::Vercel | Style::Linear => 16.,
+                    _ => 20.,
+                },
+                fg,
+            ));
         self.focusable(
             el,
             &"play".into(),
             Some(tip.into()),
-            size / 2.,
+            radius.unwrap_or(size / 2.),
             (0., 0.),
             cx,
         )
@@ -479,19 +639,13 @@ impl Flick {
         } else {
             0.
         };
-        let fill = if style == Style::Mac {
-            rgb(ON_VIDEO)
-        } else {
-            t.accent
-        };
+        let look = timeline_look(t, style);
+        let fill = look.fill;
+        let round = |size: f32, color: Rgba| div().size(px(size)).rounded_full().bg(color);
         let knob = match style {
-            Style::Mac => self.scrubbing.then(|| {
-                div()
-                    .size(px(12.))
-                    .rounded_full()
-                    .bg(rgb(ON_VIDEO))
-                    .into_any_element()
-            }),
+            Style::Mac => self
+                .scrubbing
+                .then(|| round(12., rgb(ON_VIDEO)).into_any_element()),
             Style::Windows => Some(
                 div()
                     .flex()
@@ -503,20 +657,31 @@ impl Flick {
                     .child(div().size(px(10.)).rounded_full().bg(t.accent))
                     .into_any_element(),
             ),
-            Style::Gnome => Some(
-                div()
-                    .size(px(14.))
-                    .rounded_full()
-                    .bg(rgb(ON_VIDEO))
+            Style::Gnome => Some(round(14., rgb(ON_VIDEO)).shadow_sm().into_any_element()),
+            Style::Cloudflare | Style::Vercel => self.scrubbing.then(|| {
+                round(12., rgb(0xffffff))
+                    .border_1()
+                    .border_color(t.border)
                     .shadow_sm()
+                    .into_any_element()
+            }),
+            Style::Linear => Some(round(10., rgb(0xffffff)).shadow_sm().into_any_element()),
+            // PostHog's seekbar thumb: 15 px of accent in a surface ring.
+            Style::PostHog => Some(
+                round(15., t.accent)
+                    .border_2()
+                    .border_color(t.surface)
                     .into_any_element(),
             ),
         };
         let knob_size = match style {
-            Style::Mac => 12.,
+            Style::Mac | Style::Cloudflare | Style::Vercel => 12.,
             Style::Windows => 18.,
             Style::Gnome => 14.,
+            Style::Linear => 10.,
+            Style::PostHog => 15.,
         };
+        let track = look.height;
         let duration = self.snapshot.duration;
         let chapters = self
             .snapshot
@@ -526,12 +691,12 @@ impl Flick {
             .map(|chapter| {
                 div()
                     .absolute()
-                    .top(px(-2.))
+                    .top(px(track / 2. - 4.))
                     .left(relative(timeline_fraction(chapter.time, duration)))
                     .w(px(2.))
                     .h(px(8.))
                     .rounded_full()
-                    .bg(rgba(0xffffffcc))
+                    .bg(look.mark)
             })
             .collect::<Vec<_>>();
         let loop_span = self.snapshot.loop_start.map(|start| {
@@ -542,7 +707,7 @@ impl Flick {
                 .map_or(a, |end| timeline_fraction(end, duration));
             div()
                 .absolute()
-                .top(px(-2.))
+                .top(px(track / 2. - 4.))
                 .left(relative(a))
                 .w(relative((b - a).max(0.)))
                 .min_w(px(2.))
@@ -569,9 +734,9 @@ impl Flick {
                 div()
                     .relative()
                     .w_full()
-                    .h(px(4.))
+                    .h(px(track))
                     .rounded_full()
-                    .bg(rgba(0xffffff40))
+                    .bg(look.track)
                     .child(div().w(relative(progress)).h_full().rounded_full().bg(fill))
                     .children(chapters)
                     .children(loop_span)
@@ -579,7 +744,7 @@ impl Flick {
                         d.child(
                             div()
                                 .absolute()
-                                .top(px(2. - knob_size / 2.))
+                                .top(px(track / 2. - knob_size / 2.))
                                 .left(relative(progress))
                                 .ml(px(-knob_size / 2.))
                                 .child(knob),
@@ -681,12 +846,18 @@ impl Flick {
         let volume_bounds = self.volume_bounds.clone();
         let max = f64::from(self.store.data.player.max_volume);
         let volume = (self.snapshot.volume / max).clamp(0., 1.) as f32;
-        let fill = if self.snapshot.muted {
-            rgba(0xffffff66)
-        } else if t.style == Style::Mac {
-            rgb(ON_VIDEO)
+        let style = self.controls_style(cx);
+        let company = style.is_company();
+        let fill = match (self.snapshot.muted, company) {
+            (true, false) => rgba(0xffffff66),
+            (true, true) => Rgba { a: 0.4, ..t.text },
+            (false, _) if t.style == Style::Mac => rgb(ON_VIDEO),
+            (false, _) => t.accent,
+        };
+        let track = if company {
+            timeline_look(t, style).track
         } else {
-            t.accent
+            rgba(0xffffff40)
         };
         div()
             .id("volume-slider")
@@ -709,9 +880,9 @@ impl Flick {
             .child(
                 div()
                     .w_full()
-                    .h(px(3.))
+                    .h(px(if company { 4. } else { 3. }))
                     .rounded_full()
-                    .bg(rgba(0xffffff40))
+                    .bg(track)
                     .child(div().w(relative(volume)).h_full().rounded_full().bg(fill)),
             )
             .on_mouse_down(
@@ -735,6 +906,12 @@ impl Flick {
 
     fn speed_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.theme();
+        let company = self.controls_style(cx).is_company();
+        let (fg, hover) = if company {
+            (t.text, t.control_hover)
+        } else {
+            (rgb(ON_VIDEO), rgba(ON_VIDEO_HOVER))
+        };
         let el = div()
             .id("speed")
             .relative()
@@ -746,8 +923,10 @@ impl Flick {
             .rounded(px(t.radius))
             .cursor_pointer()
             .text_size(t.font(12.))
-            .text_color(rgb(ON_VIDEO))
-            .hover(|s| s.bg(rgba(ON_VIDEO_HOVER)))
+            .text_color(fg)
+            .when(company, |d| d.font_weight(FontWeight::MEDIUM))
+            .when(t.style == Style::Vercel, |d| d.font_family(t.mono.clone()))
+            .hover(move |s| s.bg(hover))
             .tooltip(|_, cx| cx.new(|_| Hint("Playback speed".into())).into())
             .child(format!("{}×", self.snapshot.speed))
             .on_click(cx.listener(|this, _, window, cx| this.handle(Control::Speed, window, cx)));
@@ -776,10 +955,17 @@ impl Flick {
                 .flex_none()
                 .min_w(px(44.))
                 .text_size(t.font(11.5))
-                .text_color(rgba(0xffffffc0))
+                .text_color(if style.is_company() {
+                    t.muted
+                } else {
+                    rgba(0xffffffc0)
+                })
+                .when(style == Style::Vercel, |d| {
+                    d.font_family(t.mono.clone()).text_size(t.font(12.))
+                })
                 .child(text)
         };
-        let mute = self.overlay_button(
+        let mute = self.bar_button(
             "mute",
             if self.snapshot.muted {
                 "volume-x"
@@ -801,37 +987,36 @@ impl Flick {
         } else {
             ("seek-back", "seek-forward")
         };
-        let back = self.overlay_button(
+        let back = self.bar_button(
             "back",
             back_icon,
             format!("Back {step} seconds (←)"),
             Control::Back,
             cx,
         );
-        let forward = self.overlay_button(
+        let forward = self.bar_button(
             "forward",
             forward_icon,
             format!("Forward {step} seconds (→)"),
             Control::Forward,
             cx,
         );
-        let tracks = self.overlay_button(
+        let tracks = self.bar_button(
             "tracks",
             "captions",
             "Audio & subtitles",
             Control::Tracks,
             cx,
         );
-        let video =
-            self.overlay_button("video", "sliders", "Video adjustments", Control::Video, cx);
-        let pip = self.overlay_button(
+        let video = self.bar_button("video", "sliders", "Video adjustments", Control::Video, cx);
+        let pip = self.bar_button(
             "pip",
             "picture-in-picture",
             "Picture in picture (P)",
             Control::Pip,
             cx,
         );
-        let full = self.overlay_button(
+        let full = self.bar_button(
             "fullscreen",
             if fullscreen { "minimize" } else { "maximize" },
             if fullscreen {
@@ -1008,6 +1193,173 @@ impl Flick {
                 .child(video)
                 .child(pip)
                 .child(full)
+                .into_any_element(),
+            // A floating Kumo surface: base fill, a line ring, rounded-xl.
+            Style::Cloudflare => h_flex()
+                .absolute()
+                .bottom(px(16.))
+                .left(px(16.))
+                .right(px(16.))
+                .justify_center()
+                .child(
+                    h_flex()
+                        .id("player-bar")
+                        .w_full()
+                        .max_w(px(920.))
+                        .h(px(60.))
+                        .px_3()
+                        .gap_1()
+                        .rounded(px(12.))
+                        .bg(t.surface)
+                        .border_1()
+                        .border_color(t.border)
+                        .shadow_lg()
+                        .text_color(t.text)
+                        .on_mouse_down(MouseButton::Left, swallow)
+                        .child(self.play_button(cx))
+                        .child(back)
+                        .child(forward)
+                        .child(div().w_2())
+                        .child(time(position))
+                        .child(self.timeline_bar(cx))
+                        .child(time(duration).text_right())
+                        .child(div().w_2())
+                        .child(self.speed_button(cx))
+                        .child(mute)
+                        .child(self.volume_slider(64., cx))
+                        .child(tracks)
+                        .child(video)
+                        .child(pip)
+                        .child(full),
+                )
+                .into_any_element(),
+            // A Geist material: the timeline over a row of ghost buttons,
+            // with the primary play button and Geist Mono times.
+            Style::Vercel => h_flex()
+                .absolute()
+                .bottom(px(24.))
+                .left_0()
+                .right_0()
+                .justify_center()
+                .child(
+                    v_flex()
+                        .id("player-bar")
+                        .w(relative(0.72))
+                        .max_w(px(760.))
+                        .px_4()
+                        .pt_3()
+                        .pb_3()
+                        .gap_2()
+                        .rounded(px(12.))
+                        .bg(t.surface)
+                        .border_1()
+                        .border_color(t.border)
+                        .shadow_lg()
+                        .text_color(t.text)
+                        .on_mouse_down(MouseButton::Left, swallow)
+                        .child(h_flex().child(self.timeline_bar(cx)))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .child(self.play_button(cx))
+                                .child(back)
+                                .child(forward)
+                                .child(
+                                    div()
+                                        .ml_2()
+                                        .font_family(t.mono.clone())
+                                        .text_size(t.font(12.))
+                                        .text_color(t.muted)
+                                        .child(format!("{position} / {duration}")),
+                                )
+                                .child(div().flex_1())
+                                .child(self.speed_button(cx))
+                                .child(tracks)
+                                .child(video)
+                                .child(pip)
+                                .child(mute)
+                                .child(self.volume_slider(64., cx))
+                                .child(full),
+                        ),
+                )
+                .into_any_element(),
+            // One compact bar in Linear's popover colors.
+            Style::Linear => h_flex()
+                .absolute()
+                .bottom(px(20.))
+                .left_0()
+                .right_0()
+                .justify_center()
+                .child(
+                    h_flex()
+                        .id("player-bar")
+                        .w(relative(0.76))
+                        .max_w(px(820.))
+                        .h(px(44.))
+                        .px_1p5()
+                        .gap_0p5()
+                        .rounded(px(10.))
+                        .bg(t.popover)
+                        .border_1()
+                        .border_color(if t.dark { rgba(0xffffff14) } else { t.border })
+                        .shadow_lg()
+                        .text_color(t.text)
+                        .on_mouse_down(MouseButton::Left, swallow)
+                        .child(self.play_button(cx))
+                        .child(back)
+                        .child(forward)
+                        .child(div().w_1())
+                        .child(time(position))
+                        .child(self.timeline_bar(cx))
+                        .child(time(remaining).text_right())
+                        .child(div().w_1())
+                        .child(self.speed_button(cx))
+                        .child(mute)
+                        .child(self.volume_slider(56., cx))
+                        .child(tracks)
+                        .child(video)
+                        .child(pip)
+                        .child(full),
+                )
+                .into_any_element(),
+            // PostHog's session replay controller: docked along the bottom on
+            // the surface color, the seekbar across the top, then the buttons.
+            Style::PostHog => v_flex()
+                .id("player-bar")
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .bg(t.surface)
+                .border_t_1()
+                .border_color(t.border)
+                .text_color(t.text)
+                .on_mouse_down(MouseButton::Left, swallow)
+                .child(h_flex().px_2().child(self.timeline_bar(cx)))
+                .child(
+                    h_flex()
+                        .px_2()
+                        .pb_1()
+                        .gap_0p5()
+                        .child(back)
+                        .child(self.play_button(cx))
+                        .child(forward)
+                        .child(
+                            div()
+                                .ml_2()
+                                .text_size(t.font(13.))
+                                .text_color(t.muted)
+                                .child(format!("{position} / {duration}")),
+                        )
+                        .child(div().flex_1())
+                        .child(self.speed_button(cx))
+                        .child(tracks)
+                        .child(video)
+                        .child(pip)
+                        .child(mute)
+                        .child(self.volume_slider(64., cx))
+                        .child(full),
+                )
                 .into_any_element(),
         }
     }
@@ -1311,19 +1663,14 @@ impl Flick {
                 .child(label);
             self.focusable(el, &id, None, t.radius, (-2., -2.), cx)
         };
-        let mut panel = v_flex()
+        let mut panel = super::chrome_ui::popover(&t)
             .id("panel")
             .occlude()
             .p_1p5()
             .w(px(300.))
             .max_h(px(380.))
             .overflow_y_scroll()
-            .bg(t.popover)
-            .border_1()
-            .border_color(t.border)
-            .rounded(px(t.card_radius))
-            .shadow_lg()
-            .text_color(t.text)
+            .when(!t.style.is_company(), |d| d.rounded(px(t.card_radius)))
             .text_size(t.font(13.))
             .child(
                 div()
