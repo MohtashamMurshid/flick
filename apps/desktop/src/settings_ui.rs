@@ -607,6 +607,20 @@ impl Flick {
                 .into_any_element(),
             );
         }
+        if cfg!(target_os = "macos") {
+            rows.push(
+                row(
+                    &t,
+                    Some("keyboard"),
+                    "Control playback from any app",
+                    Some(crate::global_keys::description().into()),
+                    self.switch("global-keys", player.global_keys, cx, |this, _, cx| {
+                        this.set_player(|p| p.global_keys = !p.global_keys, cx)
+                    }),
+                )
+                .into_any_element(),
+            );
+        }
         // Only the GPU renderer, on macOS, scales with libmpv's shaders.
         if cfg!(target_os = "macos") {
             rows.push(

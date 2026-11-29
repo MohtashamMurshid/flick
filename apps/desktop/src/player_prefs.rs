@@ -320,6 +320,9 @@ pub struct PlayerPreferences {
     pub scripts_folder: Option<PathBuf>,
     /// Open mpv's JSON IPC socket for other programs.
     pub ipc: bool,
+    /// Control playback from any app with Control-Option-Command keys; see
+    /// `global_keys`. macOS only.
+    pub global_keys: bool,
     /// Text over every video, as VLC's Marquee, with `$t` for the title,
     /// `$T` the time, `$D` the duration, and `$H` the clock.
     pub marquee: String,
@@ -372,6 +375,7 @@ impl Default for PlayerPreferences {
             scripts: false,
             scripts_folder: None,
             ipc: false,
+            global_keys: false,
             marquee: String::new(),
             marquee_corner: Corner::TopLeft,
             logo: None,

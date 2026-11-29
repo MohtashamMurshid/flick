@@ -277,6 +277,8 @@ Press ⌘K on macOS or Ctrl+K elsewhere, from the library or the player. One lar
 
 Player keys can be changed on the **Keyboard Shortcuts** page, which also lists them. **Keys like** there switches every player key to mpv's and IINA's, or VLC's, as a starting point. Press `?` to show them in the player, or open the page from the library. Tab, Escape, Enter, number keys, and Ctrl or ⌘ with O, K, comma, L, or Q keep their fixed jobs and can't be reassigned.
 
+On macOS, **Settings → Playback → Control playback from any app** makes ⌃⌥⌘ with a key work while another app is in front: Space plays or pauses, ← and → seek, [ and ] go to the previous and next video, ↑ and ↓ change the volume, and M mutes. They need no accessibility permission. Media keys work everywhere without it.
+
 | Key | Action |
 | --- | --- |
 | Space | Play or pause |

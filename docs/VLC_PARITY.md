@@ -114,7 +114,7 @@ Where VLC still wins: CPU and energy. Nearly all of the difference is libmpv's O
 | Picture in picture | Better | VLC 3 for macOS has none. |
 | Rebindable keys with a VLC keymap | Have | |
 | Media keys and Now Playing | Have | |
-| Global hotkeys | Partial | Media keys only. |
+| Global hotkeys | Partial | macOS: ⌃⌥⌘ with Space, arrows, brackets, and M play, seek, skip, change the volume, and mute from any app (Settings › Playback). The keys are fixed; VLC lets any action have one. Media keys everywhere. |
 | Messages (log) window | Have | Help › Messages. |
 | Media information and codec statistics | Have | |
 | Metadata editor | Have | Tags of songs and videos (MP4, MOV, M4A, MP3, FLAC, and others). |

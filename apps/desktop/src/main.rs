@@ -3,6 +3,7 @@ mod awake;
 mod benchmark;
 mod cast;
 mod cli;
+mod global_keys;
 #[cfg(target_os = "macos")]
 mod gpu_present;
 mod input;

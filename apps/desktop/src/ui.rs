@@ -2356,6 +2356,11 @@ impl Flick {
     fn follow_media_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::now_playing::RemoteCommand as R;
         let watching = self.file_loaded && (self.view == View::Player || self.pip.is_some());
+        for shortcut in crate::global_keys::take() {
+            if watching {
+                self.shortcut(shortcut, window, cx);
+            }
+        }
         for command in self.now_playing.take() {
             if !watching {
                 break;
@@ -2776,6 +2781,7 @@ impl Flick {
                     tracing::debug!(%error, name, "Player preference not supported by this libmpv");
                 }
             }
+            crate::global_keys::set_enabled(preferences.global_keys);
             // Scripts show their messages through libmpv's on-screen text.
             let _ = player
                 .set_optional_property("osd-level", if preferences.scripts { "1" } else { "0" });
