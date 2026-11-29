@@ -7,6 +7,7 @@ mod live_text;
 mod logs;
 mod menus;
 mod model;
+mod motion;
 mod notify;
 mod now_playing;
 mod playback;
