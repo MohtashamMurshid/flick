@@ -5,7 +5,7 @@
 //! `Settings::library`, because the file watcher checks every library path
 //! on disk; they live in memory in `crate::remote_client`.
 
-use flick::remote::protocol::Quality;
+use flick_remote::protocol::Quality;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

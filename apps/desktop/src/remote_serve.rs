@@ -1,5 +1,5 @@
 //! "Share my library on Tailscale": the remote library server from
-//! `flick::remote::server`, run inside the desktop app instead of as
+//! `flick_remote::server`, run inside the desktop app instead of as
 //! `flick-serve`. It runs on its own Tokio runtime thread, like `Services`,
 //! and makes the same choices as `flick-serve --library`: the live
 //! `settings.json` as the source, `<data dir>/remote` as the state folder,
@@ -24,7 +24,7 @@
 //! `shares` only while an allowed share folder exists; `links` only while
 //! yt-dlp is found. They are worked out again whenever the settings change.
 //! Both backends answer through the same helpers in
-//! `flick::remote::transfers`, so they refuse and list alike.
+//! `flick_remote::transfers`, so they refuse and list alike.
 //!
 //! Each start makes one [`PairingCodes`] and hands the server a clone, so
 //! "Show Pairing Code" opens the code `POST /v1/pair` accepts (and
@@ -40,7 +40,7 @@
 use crate::services::{
     FetchListing, FetchState, QueryError, QueryHandle, QueryReply, QueryRequest, TransferListing,
 };
-use flick::remote::{
+use flick_remote::{
     auth, bind,
     ids::{self, Salt},
     pairing::CODE_LIFETIME,
@@ -64,7 +64,7 @@ use std::{
 };
 
 /// Free space where downloads go; the settings page shows it too.
-pub use flick::remote::transfers::storage;
+pub use flick_remote::transfers::storage;
 
 /// Shown when `tailscale ip -4` gives no Tailscale address.
 pub const TAILSCALE_MISSING: &str = if cfg!(target_os = "macos") {
@@ -763,7 +763,7 @@ fn capabilities(settings: &TransferSettings) -> Vec<Capability> {
         return Vec::new();
     }
     let mut capabilities = vec![Capability::Downloads, Capability::StreamIncomplete];
-    if flick::fetch::ytdlp::Tools::discover().is_ok() {
+    if flick_fetch::ytdlp::Tools::discover().is_ok() {
         capabilities.push(Capability::Links);
     }
     if !ShareRoots::quiet(&settings.share_roots).is_empty() {
@@ -1078,7 +1078,7 @@ pub fn transfer_row(listing: &TransferListing, salt: &Salt) -> TransferRow {
                 verified_bytes: file.verified_bytes,
                 selected: file.selected,
                 will_delete: transfers::will_delete(file, listing.share),
-                video_id: (file.selected && flick::library::is_video(&file.path))
+                video_id: (file.selected && flick_core::library::is_video(&file.path))
                     .then(|| library_id(salt, &file.path))
                     .flatten(),
             })
@@ -1097,9 +1097,9 @@ fn fetch_row(fetch: &FetchListing, salt: &Salt) -> FetchRow {
     let (phase, error) = match &fetch.state {
         FetchState::Running => (
             match fetch.progress.stage {
-                flick::fetch::FetchStage::Starting => FetchPhase::Resolving,
-                flick::fetch::FetchStage::Downloading => FetchPhase::Downloading,
-                flick::fetch::FetchStage::Processing | flick::fetch::FetchStage::Verifying => {
+                flick_fetch::FetchStage::Starting => FetchPhase::Resolving,
+                flick_fetch::FetchStage::Downloading => FetchPhase::Downloading,
+                flick_fetch::FetchStage::Processing | flick_fetch::FetchStage::Verifying => {
                     FetchPhase::Merging
                 }
             },
@@ -1129,7 +1129,7 @@ fn fetch_row(fetch: &FetchListing, salt: &Salt) -> FetchRow {
         saved: fetch
             .saved
             .iter()
-            .filter(|path| flick::library::is_video(path))
+            .filter(|path| flick_core::library::is_video(path))
             .filter_map(|path| library_id(salt, path))
             .collect(),
     }
@@ -1163,8 +1163,8 @@ fn computer_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flick::remote::protocol::TransferPhase;
-    use flick::torrent::TransferState;
+    use flick_remote::protocol::TransferPhase;
+    use flick_torrent::TransferState;
     use std::{
         io::{Read, Write},
         time::{Duration, Instant},
@@ -1473,8 +1473,8 @@ mod tests {
         assert!(!alive(again), "stopping the server ends caffeinate");
     }
 
-    fn snapshot_file(index: usize, path: PathBuf, selected: bool) -> flick::torrent::FileProgress {
-        flick::torrent::FileProgress {
+    fn snapshot_file(index: usize, path: PathBuf, selected: bool) -> flick_torrent::FileProgress {
+        flick_torrent::FileProgress {
             index,
             path,
             length: 100,
@@ -1492,7 +1492,7 @@ mod tests {
         let video = folder.join("Film.mp4");
         std::fs::write(&video, b"video").unwrap();
         let listing = TransferListing {
-            snapshot: flick::torrent::TransferSnapshot {
+            snapshot: flick_torrent::TransferSnapshot {
                 infohash: "a".repeat(40),
                 name: "Film".into(),
                 state: TransferState::Checking,
@@ -1555,7 +1555,7 @@ mod tests {
         assert!(row.files[2].will_delete && !row.files[2].selected);
         assert_eq!(
             crate::services::deletion_list(&listing),
-            flick::remote::transfers::deletion_paths(&row)
+            flick_remote::transfers::deletion_paths(&row)
         );
         // A share's files are never deleted through the wire.
         let shared = TransferListing {
@@ -1733,15 +1733,15 @@ mod tests {
         };
         let (input, key) = parse(hash).unwrap();
         assert!(
-            matches!(input, flick::torrent::TorrentInput::Magnet(m) if m == format!("magnet:?xt=urn:btih:{lower}"))
+            matches!(input, flick_torrent::TorrentInput::Magnet(m) if m == format!("magnet:?xt=urn:btih:{lower}"))
         );
         assert_eq!(key, lower);
         let magnet = format!("magnet:?dn=Film&xt=urn:btih:{hash}&tr=x");
         let (input, key) = parse(&format!("  {magnet} ")).unwrap();
-        assert!(matches!(input, flick::torrent::TorrentInput::Magnet(m) if m == magnet));
+        assert!(matches!(input, flick_torrent::TorrentInput::Magnet(m) if m == magnet));
         assert_eq!(key, lower);
         let (input, key) = parse("https://example.com/a.torrent").unwrap();
-        assert!(matches!(input, flick::torrent::TorrentInput::Url(_)));
+        assert!(matches!(input, flick_torrent::TorrentInput::Url(_)));
         assert_eq!(key, "https://example.com/a.torrent");
         // Invalid input is 422, as the headless server answers.
         for refused in [
@@ -1796,7 +1796,7 @@ mod tests {
         std::fs::write(dir.path().join("settings.json"), "{}").unwrap();
         let root = dir.path().join("transfers");
         let services = crate::services::Services::start_config(
-            flick::torrent::TransferConfig::local(root.join("downloads"), root.join("state")),
+            flick_torrent::TransferConfig::local(root.join("downloads"), root.join("state")),
             vec![],
         );
         let (tap, taps) = mpsc::channel();
@@ -1935,8 +1935,8 @@ mod tests {
         )
         .unwrap();
         let seed = runtime
-            .block_on(flick::torrent::TransferSession::start(
-                flick::torrent::TransferConfig::local(
+            .block_on(flick_torrent::TransferSession::start(
+                flick_torrent::TransferConfig::local(
                     dir.path().join("seed-downloads"),
                     dir.path().join("seed-state"),
                 ),
@@ -1947,7 +1947,7 @@ mod tests {
             .unwrap();
 
         // The window's worker, slowed so progress is seen before completion.
-        let mut config = flick::torrent::TransferConfig::local(
+        let mut config = flick_torrent::TransferConfig::local(
             dir.path().join("app-downloads"),
             dir.path().join("app-state"),
         );
@@ -2110,7 +2110,7 @@ mod tests {
                     call(TransferCommand::Remove {
                         id: shared.infohash.clone(),
                         delete_files: true,
-                        confirm: flick::remote::transfers::deletion_paths(&row),
+                        confirm: flick_remote::transfers::deletion_paths(&row),
                     })
                     .await,
                     Ok(TransferReply::Done)
@@ -2124,7 +2124,7 @@ mod tests {
                 // The owner's own download elsewhere on disk: a paired
                 // Flick may unregister it, never delete its files.
                 let resolver =
-                    flick::torrent::TransferSession::start(flick::torrent::TransferConfig::local(
+                    flick_torrent::TransferSession::start(flick_torrent::TransferConfig::local(
                         dir.path().join("resolver-downloads"),
                         dir.path().join("resolver-state"),
                     ))
@@ -2132,7 +2132,7 @@ mod tests {
                     .unwrap();
                 let resolved = resolver
                     .resolve(
-                        flick::torrent::TorrentInput::Bytes(shared.torrent_bytes().to_vec()),
+                        flick_torrent::TorrentInput::Bytes(shared.torrent_bytes().to_vec()),
                         vec![],
                         Duration::from_secs(10),
                     )
@@ -2163,7 +2163,7 @@ mod tests {
                 let refused = call(TransferCommand::Remove {
                     id: shared.infohash.clone(),
                     delete_files: true,
-                    confirm: flick::remote::transfers::deletion_paths(&local),
+                    confirm: flick_remote::transfers::deletion_paths(&local),
                 })
                 .await
                 .err()

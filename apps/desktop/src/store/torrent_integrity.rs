@@ -228,7 +228,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn releasing_local_transfer_keeps_partial_siblings_quarantined_until_verified()
     -> anyhow::Result<()> {
-        use flick::torrent::{TorrentInput, TransferConfig, TransferSession};
+        use flick_torrent::{TorrentInput, TransferConfig, TransferSession};
         use std::time::Duration;
         let root = tempfile::tempdir()?;
         let config = |name: &str| {

@@ -5,7 +5,7 @@ use std::{
 };
 
 use super::{Settings, Sort, TorrentIdentity, eligible_resume};
-use flick::library::{Show, group_shows};
+use flick_core::library::{Show, group_shows};
 
 type EpisodeNeighbors = HashMap<PathBuf, (Option<PathBuf>, Option<PathBuf>)>;
 

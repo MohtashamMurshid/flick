@@ -6,6 +6,34 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Workspace crates, step 2 of 2, on 2026-11-29
+
+The shared code that never touches GPUI or libmpv is now in four crates, and `flick-serve` is its own app:
+- **`crates/flick-core`:** `library` and `presentation`.
+- **`crates/flick-fetch`:** link downloads, `subtitles`, and the `flick-fetch` diagnostic.
+- **`crates/flick-torrent`:** transfers, `catalog`, and the `flick-transfer` diagnostic.
+- **`crates/flick-remote`:** the protocol and server.
+- **`apps/serve`:** `flick-serve`. Its end-to-end tests moved there with it, because they start its binary (`CARGO_BIN_EXE_flick-serve`).
+
+The rest of the change:
+- **Dependencies and versions:** the root manifest lists every shared dependency version once in `[workspace.dependencies]`. Every crate inherits the workspace version, and `knope.toml` bumps all six `Cargo.lock` entries together.
+- **CI:** the job that skips the desktop app is now "Crates without desktop". It lints and tests everything but the desktop app (`--workspace --exclude flick`) and checks their dependency tree for GPUI. That replaces `--no-default-features`.
+- **Commands:** `cargo run` needs `--package flick` in the workspace. The README, CONTRIBUTING, TRANSFERS, REMOTE, and the serve installer say so.
+
+Tested on branch `t3/workspace-crates`, on top of `t3/monorepo-layout`, on the Mac mini:
+
+- **Rust checks**
+  - `cargo fmt --all -- --check` passed.
+  - `cargo clippy --locked --workspace --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --workspace --no-default-features --all-targets -- -D warnings` passed.
+  - Both test runs passed with the same totals as before the split:
+    - library unit tests: 141, now 7 in `flick-core`, 51 in `flick-fetch` (1 ignored), 62 in `flick-remote`, and 21 in `flick-torrent`
+    - desktop unit tests (`runtime-shaders` run): 342, 17 ignored
+    - integration tests: 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer
+- **Dependency isolation:** `cargo tree --workspace --exclude flick` contains no `gpui`, `blade-graphics`, `cocoa`, `metal`, or `winit`, and the desktop app's tree does contain `gpui`.
+- **Knope 0.24.0:** `knope --validate` passed. A dry run with a throwaway patch changeset would set the workspace version and the `flick`, `flick-core`, `flick-fetch`, `flick-remote`, `flick-serve`, and `flick-torrent` entries in `Cargo.lock` to 0.1.2.
+- **Lint:** actionlint 1.7.12 passed on the workflows. ShellCheck 0.11.0 passed on the scripts this change touches. `scripts/make-test-video.sh` has an SC2016 info note on `main` too, and CI doesn't check that file.
+- **Not done:** no release build or package was made from this layout. The `macos-package` job and `release.yml` build `--package flick` the same way they did in step 1.
+
 ### Workspace layout, step 1 of 2, on 2026-11-29
 
 Requested by the user: a monorepo layout now that the repository holds a website as well as the app. This step moves files and changes no code.

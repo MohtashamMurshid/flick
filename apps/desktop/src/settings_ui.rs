@@ -854,7 +854,7 @@ impl Flick {
                 .child(div().text_color(t.muted).child(if bps == 0 {
                     "Unlimited".to_owned()
                 } else {
-                    format!("{}/s", flick::library::format_bytes(u64::from(bps)))
+                    format!("{}/s", flick_core::library::format_bytes(u64::from(bps)))
                 }))
                 .child(self.slider(
                     key,
@@ -1184,7 +1184,7 @@ impl Flick {
                     format!(
                         "{} · {} free",
                         folder.display(),
-                        flick::library::format_bytes(free)
+                        flick_core::library::format_bytes(free)
                     )
                     .into(),
                 ),

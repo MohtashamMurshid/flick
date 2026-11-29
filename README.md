@@ -83,10 +83,10 @@ Flick is not notarized by Apple, so macOS blocks it the first time it opens. Cho
    ```sh
    git clone https://github.com/MohtashamMurshid/flick.git
    cd flick
-   cargo run --locked
+   cargo run --locked --package flick
    ```
 
-   To open a file directly: `cargo run --locked -- "/path/to/video.mp4"`.
+   To open a file directly: `cargo run --locked --package flick -- "/path/to/video.mp4"`.
 
 If `cargo` isn't found right after installing Rust, open a new terminal or run `. "$HOME/.cargo/env"` first.
 

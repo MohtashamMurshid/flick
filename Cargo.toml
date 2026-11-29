@@ -1,10 +1,9 @@
-# Flick's Cargo workspace. apps/ holds what ships (the desktop app), crates/
-# will hold shared libraries, and packages/ holds non-Rust assets shared by
-# the app and the website. docs/RELEASING.md explains the version below.
+# Flick's Cargo workspace. apps/ holds what ships (the desktop app and
+# flick-serve), crates/ the shared libraries, which never depend on GPUI or
+# libmpv, and packages/ the non-Rust assets shared by the app and the website. docs/RELEASING.md explains the version below.
 [workspace]
 resolver = "3"
-members = ["apps/desktop"]
-default-members = ["apps/desktop"]
+members = ["apps/desktop", "apps/serve", "crates/*"]
 
 [workspace.package]
 version = "0.1.1"
@@ -12,6 +11,36 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT"
 repository = "https://github.com/MohtashamMurshid/flick"
+
+# One version of each dependency for every member; members opt in with
+# `name.workspace = true`.
+[workspace.dependencies]
+flick-core = { path = "crates/flick-core" }
+flick-fetch = { path = "crates/flick-fetch" }
+flick-remote = { path = "crates/flick-remote" }
+flick-torrent = { path = "crates/flick-torrent" }
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+clap = { version = "4", features = ["derive"] }
+directories = "6"
+fs2 = "0.4"
+futures-util = { version = "0.3", default-features = false }
+getrandom = "0.3"
+# GPUI 0.2.2 pulls xattr 0.2.3, which needs the ENOATTR alias removed in libc 0.2.190.
+libc = "=0.2.189"
+libloading = "0.8"
+librqbit = { version = "=9.0.1", default-features = false, features = ["rust-tls"] }
+librqbit-bencode = "=9.0.1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "fs", "io-util", "process"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-segmentation = "1"
 
 [profile.dev]
 debug = 0

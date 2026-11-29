@@ -121,8 +121,8 @@ impl Flick {
             items.extend(self.download_to_items(Sheet::Torrent));
             return items;
         }
-        if let Some(link) = flick::fetch::web_link(&query) {
-            let page = matches!(link, Ok(flick::fetch::WebLink::Page(_)));
+        if let Some(link) = flick_fetch::web_link(&query) {
+            let page = matches!(link, Ok(flick_fetch::WebLink::Page(_)));
             if let Ok(link) = &link {
                 items.push(Item {
                     section: "Play",
@@ -135,7 +135,7 @@ impl Flick {
                 });
             }
             let (title, detail) = match link {
-                Ok(link @ flick::fetch::WebLink::Archive(_)) => (
+                Ok(link @ flick_fetch::WebLink::Archive(_)) => (
                     format!("Download from {}", link.site()),
                     "Choose files first".to_owned(),
                 ),
@@ -513,7 +513,7 @@ impl Flick {
                 }
             }
             Action::Link if is_torrent_link(&query) => {
-                self.resolve(flick::torrent::TorrentInput::Magnet(query), cx)
+                self.resolve(flick_torrent::TorrentInput::Magnet(query), cx)
             }
             Action::Link => {
                 self.search_link(&query, cx);
@@ -527,7 +527,7 @@ impl Flick {
                 };
                 self.remote.remember_destination(sheet, Some(server));
                 if sheet == Sheet::Torrent {
-                    self.resolve(flick::torrent::TorrentInput::Magnet(query), cx)
+                    self.resolve(flick_torrent::TorrentInput::Magnet(query), cx)
                 } else {
                     self.search_link(&query, cx);
                 }

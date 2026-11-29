@@ -1,0 +1,16 @@
+[package]
+name = "flick-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "What a video is to Flick: video files, show and episode names, and display sizes"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

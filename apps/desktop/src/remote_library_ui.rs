@@ -16,8 +16,8 @@ use crate::remote_client::{
 use crate::remote_discovery::{DiscoveryEvent, FoundFlick};
 use crate::remote_keep::{KeepEvent, KeepProgress, KeepRequest};
 use crate::store::remote::{KeptCopy, QueuedCommand, RemoteServer, WakeTarget};
-use flick::library::format_bytes;
-use flick::remote::protocol::{Library, Progress, TransferPhase, TransferRow, Video};
+use flick_core::library::format_bytes;
+use flick_remote::protocol::{Library, Progress, TransferPhase, TransferRow, Video};
 use gpui::{AnyElement, FontWeight};
 use std::path::Path;
 
@@ -59,7 +59,7 @@ pub(super) struct RemoteUiState {
 pub(super) struct SaveToUi {
     /// What the torrent sheet is resolving, so choosing another machine
     /// resolves it there.
-    pub(super) torrent_input: Option<flick::torrent::TorrentInput>,
+    pub(super) torrent_input: Option<flick_torrent::TorrentInput>,
     /// The machine the torrent sheet resolves on; None for this Mac.
     pub(super) torrent_machine: Option<String>,
     /// The torrent sheet for another machine.
@@ -84,7 +84,7 @@ pub(super) struct RemoteTorrent {
     /// From `remote_client::wire_input`.
     pub(super) input: String,
     /// None while the server finds peers.
-    pub(super) info: Option<flick::remote::protocol::TorrentInfo>,
+    pub(super) info: Option<flick_remote::protocol::TorrentInfo>,
     pub(super) selected: HashSet<usize>,
     /// Download Selected was pressed and the server has not answered.
     pub(super) starting: bool,
@@ -102,7 +102,7 @@ impl RemoteTorrent {
 
 /// A pasted video page link waiting for Save to.
 pub(super) struct LinkSheet {
-    pub(super) link: flick::fetch::WebLink,
+    pub(super) link: flick_fetch::WebLink,
     pub(super) url: String,
     /// None for this Mac.
     pub(super) machine: Option<String>,
@@ -114,7 +114,7 @@ pub(super) struct ShareSheet {
     pub(super) machine: Option<String>,
     /// The virtual folder being browsed on a server; empty lists its roots.
     pub(super) dir: String,
-    pub(super) listing: Option<flick::remote::protocol::BrowseListing>,
+    pub(super) listing: Option<flick_remote::protocol::BrowseListing>,
     pub(super) error: Option<String>,
     /// The folder being hashed on the server.
     pub(super) sharing: Option<String>,
@@ -185,8 +185,8 @@ pub(super) fn delete_answered(
 
 /// `TorrentInput` is not `Clone`; the torrent sheet keeps a copy to resolve
 /// again on another machine.
-pub(super) fn copy_input(input: &flick::torrent::TorrentInput) -> flick::torrent::TorrentInput {
-    use flick::torrent::TorrentInput;
+pub(super) fn copy_input(input: &flick_torrent::TorrentInput) -> flick_torrent::TorrentInput {
+    use flick_torrent::TorrentInput;
     match input {
         TorrentInput::Magnet(text) => TorrentInput::Magnet(text.clone()),
         TorrentInput::File(path) => TorrentInput::File(path.clone()),
@@ -215,11 +215,11 @@ pub(super) fn browse_parent(dir: &str) -> String {
 /// The files the torrent sheet selects first: the videos, or everything
 /// when there are none.
 pub(super) fn default_selection(
-    files: &[flick::remote::protocol::TorrentFileInfo],
+    files: &[flick_remote::protocol::TorrentFileInfo],
 ) -> HashSet<usize> {
     let videos: HashSet<usize> = files
         .iter()
-        .filter(|file| flick::library::is_video(Path::new(&file.path)))
+        .filter(|file| flick_core::library::is_video(Path::new(&file.path)))
         .map(|file| file.index)
         .collect();
     if videos.is_empty() {
@@ -460,7 +460,7 @@ pub(super) struct FoundRow {
 /// The rows of the discovery list: each answering Flick with its name, and
 /// whether it is already paired (by address or MagicDNS name).
 pub(super) fn found_rows(found: &[FoundFlick], servers: &[RemoteServer]) -> Vec<FoundRow> {
-    let port = flick::remote::protocol::DEFAULT_PORT;
+    let port = flick_remote::protocol::DEFAULT_PORT;
     found
         .iter()
         .map(|flick| {
@@ -665,9 +665,9 @@ pub(super) fn keep_request(
         url: format!(
             "{}{}",
             playback.base_url,
-            flick::remote::protocol::paths::media(&playback.video_id)
+            flick_remote::protocol::paths::media(&playback.video_id)
         ),
-        authorization: flick::remote::protocol::bearer(&playback.token),
+        authorization: flick_remote::protocol::bearer(&playback.token),
         download_dir: download_dir.to_owned(),
     }
 }
@@ -888,7 +888,7 @@ impl Flick {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        let path = flick::library::canonical_video(&path).unwrap_or(path);
+        let path = flick_core::library::canonical_video(&path).unwrap_or(path);
         self.remote_ui
             .keep_failed
             .retain(|f| !(f.server == server && f.video == video));
@@ -2355,7 +2355,7 @@ impl Flick {
     /// worker, or a paired server, whose file list fills the sheet.
     pub(super) fn resolve_on(
         &mut self,
-        input: flick::torrent::TorrentInput,
+        input: flick_torrent::TorrentInput,
         machine: Option<String>,
         cx: &mut Context<Self>,
     ) {
@@ -2470,10 +2470,10 @@ impl Flick {
     /// links. Returns false when it downloads on this Mac as before.
     pub(super) fn open_link_sheet(
         &mut self,
-        link: &flick::fetch::WebLink,
+        link: &flick_fetch::WebLink,
         cx: &mut Context<Self>,
     ) -> bool {
-        let flick::fetch::WebLink::Page(url) = link else {
+        let flick_fetch::WebLink::Page(url) = link else {
             return false;
         };
         if !self.offers_save_to(Sheet::Link) {
@@ -3427,10 +3427,10 @@ impl Flick {
         let id = transfer.id.clone();
         let key = format!("{}-{id}", gpui::hash(&server));
         let paused = matches!(transfer.phase, TransferPhase::Paused | TransferPhase::Error);
-        let video = |file: &&flick::remote::protocol::TransferFileRow| {
+        let video = |file: &&flick_remote::protocol::TransferFileRow| {
             file.selected
                 && file.video_id.is_some()
-                && flick::library::is_video(Path::new(&file.path))
+                && flick_core::library::is_video(Path::new(&file.path))
         };
         let playable = transfer.files.iter().filter(video).find(|file| {
             file.verified_bytes >= file.size
@@ -3622,7 +3622,7 @@ impl Flick {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flick::remote::protocol::Episode;
+    use flick_remote::protocol::Episode;
 
     #[test]
     fn server_messages_end_as_sentences() {
@@ -3765,7 +3765,7 @@ mod tests {
 
     #[test]
     fn remote_torrent_sheet_selects_videos_first() {
-        use flick::remote::protocol::TorrentFileInfo;
+        use flick_remote::protocol::TorrentFileInfo;
         let file = |index: usize, path: &str| TorrentFileInfo {
             index,
             path: path.into(),
@@ -3781,10 +3781,10 @@ mod tests {
             default_selection(&[file(4, "readme.txt"), file(5, "cover.jpg")]),
             HashSet::from([4, 5])
         );
-        let magnet = flick::torrent::TorrentInput::Magnet("magnet:?x".into());
+        let magnet = flick_torrent::TorrentInput::Magnet("magnet:?x".into());
         assert!(matches!(
             copy_input(&magnet),
-            flick::torrent::TorrentInput::Magnet(text) if text == "magnet:?x"
+            flick_torrent::TorrentInput::Magnet(text) if text == "magnet:?x"
         ));
     }
 
@@ -3835,7 +3835,7 @@ mod tests {
     #[test]
     fn remote_rows_use_the_local_row_figures() {
         use super::super::library_ui::{RowFigures, RowState};
-        use flick::remote::protocol::{TransferPhase, TransferRow};
+        use flick_remote::protocol::{TransferPhase, TransferRow};
         let row = TransferRow {
             id: "a".into(),
             name: "Show".into(),
@@ -3885,7 +3885,7 @@ mod tests {
                 online: true,
                 os: "macOS".into(),
             },
-            hello: flick::remote::protocol::Hello {
+            hello: flick_remote::protocol::Hello {
                 protocol: 1,
                 server_name: name.into(),
                 pairing_open: open,
@@ -3905,7 +3905,7 @@ mod tests {
 
     #[test]
     fn found_flicks_show_their_name_and_whether_they_are_paired() {
-        let port = flick::remote::protocol::DEFAULT_PORT;
+        let port = flick_remote::protocol::DEFAULT_PORT;
         let list = [
             found("mohtashams-mac-mini", "100.98.200.69", "Mac mini", true),
             found("studio", "100.64.0.2", "  ", false),

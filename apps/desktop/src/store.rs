@@ -189,7 +189,7 @@ pub struct LibraryVideo {
     pub torrent: Option<TorrentIdentity>,
     /// Learned only after positive filesystem presence; does not affect indexes.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub location: Option<flick::library::FileLocation>,
+    pub location: Option<flick_core::library::FileLocation>,
     pub path: PathBuf,
     pub title: String,
     /// A cached poster frame, made by the thumbnail worker.
@@ -247,7 +247,7 @@ impl Settings {
     pub fn remember_location(
         &mut self,
         path: &Path,
-        location: flick::library::FileLocation,
+        location: flick_core::library::FileLocation,
     ) -> bool {
         let Some(index) = self.index().library.get(path).copied() else {
             return false;
@@ -566,7 +566,7 @@ impl Settings {
     pub fn merge_remote_resume(
         &mut self,
         server: &str,
-        videos: &[flick::remote::protocol::Video],
+        videos: &[flick_remote::protocol::Video],
     ) -> bool {
         self.merge_remote_resume_at(server, videos, unix_now())
     }
@@ -574,7 +574,7 @@ impl Settings {
     fn merge_remote_resume_at(
         &mut self,
         server: &str,
-        videos: &[flick::remote::protocol::Video],
+        videos: &[flick_remote::protocol::Video],
         now: u64,
     ) -> bool {
         if server.is_empty() {
@@ -1281,7 +1281,7 @@ mod tests {
         store.data.restore_video(path);
         let title = store.data.normalized_title(path).unwrap().to_owned();
         let revision = store.data.revision();
-        let location = flick::library::FileLocation {
+        let location = flick_core::library::FileLocation {
             parent: "unix:1:42".into(),
             volume: "generated mounted volume".into(),
         };
@@ -1359,7 +1359,7 @@ mod tests {
             .map(PathBuf::from),
         );
         let expected =
-            flick::library::group_shows(settings.library.iter().map(|v| v.path.as_path()));
+            flick_core::library::group_shows(settings.library.iter().map(|v| v.path.as_path()));
         assert_eq!(settings.shows(), expected);
         let address = settings.shows().as_ptr();
         assert_eq!(settings.shows().as_ptr(), address);
@@ -1385,7 +1385,7 @@ mod tests {
             for step in [-1, 1] {
                 assert_eq!(
                     settings.adjacent_episode(Path::new(path), step),
-                    flick::library::adjacent_episode(
+                    flick_core::library::adjacent_episode(
                         settings.library.iter().map(|v| v.path.as_path()),
                         Path::new(path),
                         step
@@ -1979,7 +1979,7 @@ mod tests {
 
     #[test]
     fn listing_positions_merge_when_newer_and_take_the_listing_title() {
-        use flick::remote::protocol::{Progress, Video};
+        use flick_remote::protocol::{Progress, Video};
         let video = |id: &str, title: &str, resume: Option<Progress>| Video {
             id: id.into(),
             title: title.into(),
@@ -2041,7 +2041,7 @@ mod tests {
 
     #[test]
     fn a_server_clock_ahead_cannot_pin_its_position() {
-        use flick::remote::protocol::{Progress, Video};
+        use flick_remote::protocol::{Progress, Video};
         let listing = |position: f64, updated: u64, revision: u64| {
             [Video {
                 id: "abc".into(),

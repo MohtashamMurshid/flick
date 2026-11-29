@@ -13,6 +13,11 @@
 versioned_files = [
     "Cargo.toml",
     { path = "Cargo.lock", dependency = "flick" },
+    { path = "Cargo.lock", dependency = "flick-core" },
+    { path = "Cargo.lock", dependency = "flick-fetch" },
+    { path = "Cargo.lock", dependency = "flick-remote" },
+    { path = "Cargo.lock", dependency = "flick-serve" },
+    { path = "Cargo.lock", dependency = "flick-torrent" },
 ]
 changelog = "CHANGELOG.md"
 # Filled by the release workflow with the macOS DMG and its checksum.
