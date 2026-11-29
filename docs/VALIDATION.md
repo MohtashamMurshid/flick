@@ -107,6 +107,11 @@ Tested on branch `t3/fix-ci-failures` from `e3425d6`, on the Mac mini:
   - On Windows the test now opens the folder with `FILE_FLAG_BACKUP_SEMANTICS` and `FILE_WRITE_ATTRIBUTES`, the flags the `filetime` crate uses, and closes it before pruning. That code passed `cargo +1.99.0 clippy --target x86_64-pc-windows-msvc` in a scratch crate.
   - The app's own `touch` only changes the time of files, which Windows allows.
   - `cargo test` stopped at that failure, so the Windows `remote_transfers` and `transfers` tests had not run yet.
+- **CI on `182c747`, PR run 46241889019:** all eight jobs passed, the first fully green run since 2026-10-31.
+  - Every job ran its format, check, lint, test, and release build steps for its platform. The only steps skipped were other platforms' setup and the Developer ID signing, which needs secrets that pull-request runs do not get.
+  - Linux: 141 library and 339 desktop unit tests, 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests.
+  - Windows: 120 library and 333 desktop unit tests, 8 pairing, 21 server, 6 transfer-route, and 8 transfer tests. The HLS tests and some others are Unix-only.
+  - The macOS jobs also built and checked the ad hoc signed app and DMG. These are desktop builds and backend tests: nothing played interactively on Windows or Linux.
 
 ### Vercel and Cloudflare follow their published design rules on 2026-11-29
 
