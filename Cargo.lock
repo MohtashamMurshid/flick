@@ -2143,7 +2143,7 @@ dependencies = [
 
 [[package]]
 name = "flick"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "block2",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "flick-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "serde",
@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "flick-fetch"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2209,7 +2209,7 @@ dependencies = [
 
 [[package]]
 name = "flick-remote"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "flick-serve"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -2258,7 +2258,7 @@ dependencies = [
 
 [[package]]
 name = "flick-torrent"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
