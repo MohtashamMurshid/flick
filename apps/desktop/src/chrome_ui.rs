@@ -1,6 +1,6 @@
 //! Window chrome and controls drawn in the selected platform style.
 
-use super::*;
+use super::{overlays_ui::DialogMotion, *};
 use gpui::{
     AnyElement, App, BoxShadow, CursorStyle, Decorations, FontWeight, HitboxBehavior, Hsla,
     ResizeEdge, Rgba, Tiling, WindowControlArea, anchored, deferred, hsla, linear_color_stop,
@@ -414,6 +414,22 @@ pub(super) fn button_frame(t: &Theme, el: Stateful<Div>, look: &ButtonLook) -> S
                 None => s,
             }
         })
+}
+
+/// A text button's look with nothing behind it: no focus, click, hover, or
+/// cursor, and no hit area. It takes [`button_frame`]'s base style and
+/// leaves out its hover style, which would give it a hit area.
+pub(super) fn inert_button(
+    t: &Theme,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    primary: bool,
+) -> Stateful<Div> {
+    let look = button_look(t, primary);
+    let mut framed = button_frame(t, div().id("inert-button"), &look);
+    let mut face = div().id(id);
+    *face.style() = framed.style().clone();
+    face.child(t.case(label))
 }
 
 /// The corner radius of one segment, for its focus ring.
@@ -1151,13 +1167,33 @@ impl Flick {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.control_pressed = true),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.overlays.clicked(event);
                 cx.stop_propagation();
                 on_click(this, window, cx);
             }))
             .when_some(icon_name, |d, name| d.child(icon(name, 16., fg)))
             .child(t.case(label));
         self.focusable(el, &id, None, t.radius, (0., 0.), cx)
+    }
+
+    /// A dialog's action: a button while the dialog is open, and the same
+    /// look with nothing behind it while a closed copy fades out, so the
+    /// copy has no tab stop, click, hover, or cursor. GPUI clicks a focused
+    /// control on key-up, so a live button there could still act.
+    pub(super) fn dialog_button(
+        &self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        primary: bool,
+        motion: DialogMotion,
+        cx: &Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        match motion {
+            DialogMotion::Closing(_) => inert_button(cx.theme(), id, label, primary),
+            DialogMotion::Open(_) => self.button(id, None, label, primary, cx, on_click),
+        }
     }
 
     /// A borderless icon button with a tooltip.
@@ -1253,7 +1289,8 @@ impl Flick {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.control_pressed = true),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.overlays.clicked(event);
                 cx.stop_propagation();
                 on_click(this, window, cx);
             }))
@@ -1303,7 +1340,8 @@ impl Flick {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.control_pressed = true),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.overlays.clicked(event);
                 cx.stop_propagation();
                 on_click(this, window, cx);
             }))
@@ -1989,12 +2027,20 @@ impl Flick {
 
 /// A modal dialog: a dimmed backdrop that takes every click and scroll,
 /// and a panel with a title, body, and right-aligned actions.
+///
+/// The dimmer and panel fade together where they rest, at the opacity
+/// `motion` carries: dialogs stay centered. With [`DialogMotion::Closing`],
+/// it is a closed dialog fading out. It only draws: no cover, handlers, or
+/// focus, so clicks, scrolls, and keys reach the window beneath. Its caller
+/// draws the actions with [`Flick::dialog_button`] and the body without hit
+/// areas.
 pub(super) fn dialog(
     t: &Theme,
     id: &'static str,
     title: impl Into<SharedString>,
     body: Vec<AnyElement>,
     actions: Div,
+    motion: DialogMotion,
 ) -> AnyElement {
     let title = t.case(title);
     // Kumo dims with its recessed color and places dialogs near the top;
@@ -2109,8 +2155,6 @@ pub(super) fn dialog(
             .children(body)
             .child(actions),
     };
-    // Deferred above menus, tooltips, and the command center, which are
-    // deferred too, so nothing can be clicked over a dialog.
     let overlay = div()
         .id(id)
         .absolute()
@@ -2120,12 +2164,23 @@ pub(super) fn dialog(
         .items_center()
         .justify_center()
         .when(t.style == Style::Cloudflare, |d| d.items_start().pt_16())
-        .bg(backdrop)
-        .occlude()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(panel);
+        .bg(backdrop);
+    let (overlay, opacity) = match motion {
+        DialogMotion::Closing(opacity) => (overlay, opacity),
+        DialogMotion::Open(opacity) => (
+            overlay
+                .occlude()
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
+            opacity,
+        ),
+    };
+    let overlay = overlay
+        .child(panel)
+        .when(opacity < 1., |d| d.opacity(opacity));
+    // Deferred above menus, tooltips, and the command center, which are
+    // deferred too, so nothing can be clicked over a dialog.
     deferred(overlay).with_priority(5).into_any_element()
 }
 
@@ -2289,6 +2344,40 @@ pub(super) fn spinner(
 /// An inline message: an InfoBar on Windows, Kumo's Banner, Geist's Note,
 /// Lemon UI's LemonBanner, or a banner elsewhere.
 pub(super) fn notice(t: &Theme, error: bool, text: impl Into<SharedString>) -> Div {
+    notice_frame(t, error, notice_text(t).child(text.into()))
+}
+
+/// A notice whose words scroll past `max_height`, so a long message (many
+/// files that couldn't be added) never pushes what follows, or the
+/// notice's own buttons, out of reach.
+pub(super) fn capped_notice(
+    t: &Theme,
+    error: bool,
+    id: &'static str,
+    scroll: &gpui::ScrollHandle,
+    text: impl Into<SharedString>,
+    max_height: Pixels,
+) -> Div {
+    notice_frame(
+        t,
+        error,
+        notice_text(t)
+            .id(id)
+            .max_h(max_height)
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .child(text.into()),
+    )
+}
+
+fn notice_text(t: &Theme) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .text_size(t.font(t.text_size - 1.))
+}
+
+fn notice_frame(t: &Theme, error: bool, text: impl IntoElement) -> Div {
     let tone = if error { t.danger } else { t.accent };
     let tint = |alpha: f32| Rgba { a: alpha, ..tone };
     let (tint, border, radius, icon_color) = match t.style {
@@ -2328,13 +2417,7 @@ pub(super) fn notice(t: &Theme, error: bool, text: impl Into<SharedString>) -> D
             16.,
             icon_color,
         ))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .text_size(t.font(t.text_size - 1.))
-                .child(text.into()),
-        )
+        .child(text)
 }
 
 /// A keyboard shortcut hint, such as ⌘K.

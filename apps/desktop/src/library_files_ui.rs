@@ -773,29 +773,49 @@ impl Flick {
         true
     }
 
-    pub(super) fn library_delete_panel(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+    /// What the Delete File dialog shows. Kept after it closes, so it can
+    /// fade out with the words it had.
+    pub(super) fn library_delete_view(&self) -> Option<LibraryDeleteView> {
         let dialog = self.library_files_state.dialog.as_ref()?;
-        let t = cx.theme();
-        let checking = matches!(dialog.phase, DeletePhase::Checking);
-        let working = matches!(dialog.phase, DeletePhase::Working);
-        let confirm = matches!(dialog.phase, DeletePhase::Confirm(_));
         let message = match &dialog.phase {
             DeletePhase::Checking => "Checking this file…".to_owned(),
             DeletePhase::Confirm(_) => "Move this video file to your system Trash? You can restore it there. Its library entry and viewing history will be removed. A transfer using this file will stop; other files will be kept.".to_owned(),
             DeletePhase::Working => "Releasing playback and transfers, then moving this file to Trash…".to_owned(),
             DeletePhase::Failed(error) => error.clone(),
         };
+        Some(LibraryDeleteView {
+            path: dialog.path.display().to_string(),
+            message,
+            checking: matches!(dialog.phase, DeletePhase::Checking),
+            working: matches!(dialog.phase, DeletePhase::Working),
+            confirm: matches!(dialog.phase, DeletePhase::Confirm(_)),
+        })
+    }
+
+    /// The deletion dialog's buttons, where focus is while it is open.
+    pub(super) fn library_delete_buttons(&self, cx: &App) -> [FocusHandle; 2] {
+        ["library-delete-close", "library-delete-confirm"]
+            .map(|id| self.control_handle(&ElementId::from(id), cx))
+    }
+
+    pub(super) fn library_delete_dialog(
+        &self,
+        view: &LibraryDeleteView,
+        motion: super::overlays_ui::DialogMotion,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = cx.theme();
         let mut actions = h_flex().gap_2().justify_end();
-        if !working {
-            actions = actions.child(self.button(
+        if !view.working {
+            actions = actions.child(self.dialog_button(
                 "library-delete-close",
-                None,
-                if confirm || checking {
+                if view.confirm || view.checking {
                     "Cancel"
                 } else {
                     "Close"
                 },
                 false,
+                motion,
                 cx,
                 |this, window, cx| {
                     this.library_files_state.dialog = None;
@@ -804,20 +824,20 @@ impl Flick {
                 },
             ));
         }
-        if confirm {
-            actions = actions.child(self.button(
+        if view.confirm {
+            actions = actions.child(self.dialog_button(
                 "library-delete-confirm",
-                None,
                 "Move to Trash",
                 true,
+                motion,
                 cx,
                 |this, window, cx| this.confirm_library_delete(window, cx),
             ));
         }
-        Some(super::chrome_ui::dialog(
+        super::chrome_ui::dialog(
             t,
             "library-delete-overlay",
-            if working {
+            if view.working {
                 "Moving to Trash"
             } else {
                 "Delete File"
@@ -825,13 +845,24 @@ impl Flick {
             vec![
                 div()
                     .text_color(t.muted)
-                    .child(dialog.path.display().to_string())
+                    .child(view.path.clone())
                     .into_any_element(),
-                div().child(message).into_any_element(),
+                div().child(view.message.clone()).into_any_element(),
             ],
             actions,
-        ))
+            motion,
+        )
     }
+}
+
+/// The Delete File dialog's contents.
+#[derive(Clone, Debug)]
+pub(super) struct LibraryDeleteView {
+    path: String,
+    message: String,
+    checking: bool,
+    working: bool,
+    confirm: bool,
 }
 
 async fn await_release(receiver: Release, owner: &str) -> Result<(), String> {
