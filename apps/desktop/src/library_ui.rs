@@ -854,6 +854,14 @@ fn downloads_view(
     }
 }
 
+/// Whether the Downloads layout draws this computer's check: the empty
+/// state when the page has nothing else, or the line under this
+/// computer's name when other machines are paired and it has no rows.
+/// Only a check drawn there is held for its minimum.
+fn draws_local_check(draws_empty: bool, paired: bool, no_local_rows: bool) -> bool {
+    draws_empty || (paired && no_local_rows)
+}
+
 /// A loading state on [`crate::motion::Delayed`] that also knows when its
 /// answer next changes by time alone, so the view asks for one redraw then
 /// instead of drawing every frame or guessing with a fixed timer.
@@ -1046,6 +1054,11 @@ impl Flick {
 
     /// Adds imported videos and returns how many were new.
     fn add_imported(&mut self, videos: Vec<PathBuf>, cx: &mut Context<Self>) -> usize {
+        // Nothing to add leaves the library, and its revision, alone, so a
+        // torrent-only batch doesn't clear the last import's result.
+        if videos.is_empty() {
+            return 0;
+        }
         let before = self.store.data.library.len();
         self.library_files_restored(videos.iter());
         self.store.data.restore_videos(videos);
@@ -5199,13 +5212,20 @@ impl Flick {
         let remote_transfers = machines.iter().any(|m| !m.transfers.is_empty());
         let kept = self.kept_rows(cx);
         let queued = !self.store.data.remote.queued.is_empty();
-        let local = self.local_downloads(true, cx);
-        if self.downloads.is_empty()
+        let draws_empty = self.downloads.is_empty()
             && self.fetches.is_empty()
             && machines.is_empty()
             && kept.is_none()
-            && !queued
-        {
+            && !queued;
+        let local = self.local_downloads(
+            draws_local_check(
+                draws_empty,
+                !machines.is_empty(),
+                self.downloads.is_empty() && kept.is_none(),
+            ),
+            cx,
+        );
+        if draws_empty {
             page = page.child(self.downloads_empty(&local, cx));
         } else {
             // Rows from links or other machines show, but this computer's
@@ -6868,6 +6888,21 @@ mod tests {
             event_banner(&Event::ResolveCancelled, &unavailable, None),
             None
         );
+    }
+
+    /// Only a layout that draws this computer's check records it: link rows
+    /// with no paired machine draw no check, so none is held afterward.
+    #[test]
+    fn only_a_layout_that_draws_the_check_holds_it() {
+        use super::draws_local_check;
+        // Nothing else on the page: the empty state draws it.
+        assert!(draws_local_check(true, false, true));
+        // Paired machines and no local rows: the line under this computer.
+        assert!(draws_local_check(false, true, true));
+        // Link rows, nothing paired: no check is drawn.
+        assert!(!draws_local_check(false, false, true));
+        // Local rows: they show instead of a check.
+        assert!(!draws_local_check(false, true, false));
     }
 
     /// A settled check replaces the indicator at once, even inside its

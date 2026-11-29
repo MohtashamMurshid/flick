@@ -262,6 +262,12 @@ CodeRabbit left eight comments on `291f980`. Four are fixed here, on branch `t3/
 - **Picking only `.torrent` files doesn't start a video import.** That import used to replace "No supported videos" on Home and then end quietly. Dropping the same files never started one.
 - **Only a Downloads indicator a frame drew is held.** If the check passed its delay between frames (the events advance the clock) and then settled empty, the next frame showed "Checking saved downloads…" for 400 ms after the check had finished. `local_downloads` now records the check only when rendering, so that case shows "No transfers yet" straight away.
 
+CodeRabbit's replies on `b745cfa` found two gaps, fixed next:
+- **A torrent-only batch still cleared "No supported videos".** `add_imported` with no videos still bumped the store revision, which ends the result. It now returns early, in the picker and the drop flow alike.
+- **A check could be held that no layout drew.** With link rows and no paired machine, `downloads_page` drew no check but still recorded one. `draws_local_check` now decides the `rendering` flag: the empty state, or the line under this computer's name when machines are paired and it has no rows. A unit test covers the four layouts.
+
+On `b745cfa`, GitHub's Ubuntu job failed once in `remote_serve::tests::paired_flicks_download_through_the_window_worker_from_a_loopback_seed`: the `TransferCommand::Remove` at `remote_serve.rs:2184` didn't answer `Done`. This PR doesn't touch `remote_serve.rs` or the transfer crates, the test passed on macOS and Windows in the same run, and it passes locally. It looks like a timing race in that test, alongside the known `remote_serve` storage race.
+
 Not changed:
 - **The changeset's import confirmation, and "Already in your library".** Both go through `show_status`, which #35's toast host now draws over the library. The comments predate merging `main`.
 - **`single_folder`'s `is_dir()` on a drop.** It runs once per drop on a path the system just handed over, to name the folder in "Adding videos from …".
