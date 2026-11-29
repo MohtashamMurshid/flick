@@ -23,7 +23,7 @@
 Flick is built in Rust with [GPUI](https://crates.io/crates/gpui) for the interface and [libmpv](https://mpv.io) for playback. It looks at home on macOS, Windows 11, and GNOME, and plays nearly anything mpv can.
 
 > [!NOTE]
-> Flick is an early release. There are no prebuilt downloads yet; build it from source with the steps below. [Validation](docs/VALIDATION.md) records exactly what has been tested on each platform.
+> Flick is an early release. Macs with Apple silicon can [download it](#install-on-macos); on Intel Macs, Windows, and Linux, build it from source with the steps below. [Validation](docs/VALIDATION.md) records exactly what has been tested on each platform.
 
 ## Features
 
@@ -52,6 +52,23 @@ Flick is built in Rust with [GPUI](https://crates.io/crates/gpui) for the interf
 </table>
 
 <sub>Screenshots taken on macOS, which is why every style shows macOS window buttons. Films are Blender open movies © Blender Foundation, <a href="https://www.blender.org">blender.org</a>: Big Buck Bunny, Sintel, and Tears of Steel (<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>), Elephants Dream (<a href="https://creativecommons.org/licenses/by/2.5/">CC BY 2.5</a>), and Cosmos Laundromat and Spring (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).</sub>
+
+## Install on macOS
+
+Each [release](https://github.com/MohtashamMurshid/flick/releases) has `Flick-macOS-arm64.dmg` for Macs with Apple silicon. It carries its own libmpv, so nothing else needs installing. The [changelog](CHANGELOG.md) lists what changed in each version.
+
+Flick is not notarized by Apple, so macOS blocks it the first time it opens. Choose one way in:
+
+- **Download the [DMG](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-arm64.dmg)** and drag Flick to Applications. Open it, and click **Done** when macOS warns you. Then open **System Settings → Privacy & Security**, click **Open Anyway** next to the message about Flick, and confirm. You do this once per version.
+- **Or install from Terminal.** The script checks the download against its published SHA-256 checksum and installs Flick without the warning:
+
+  ```sh
+  curl -fsSL https://flick.mohtasham.dev/install.sh | bash
+  ```
+
+  That address forwards to [`scripts/install-macos.sh`](scripts/install-macos.sh); read it before you run it. Set `FLICK_VERSION=0.1.0` to install a particular release.
+
+[Distributing without a Developer ID](docs/PACKAGING.md#distributing-without-a-developer-id) explains why the warning appears and what each route does.
 
 ## Getting started
 
@@ -117,7 +134,7 @@ Player keys can be changed on the Keyboard Shortcuts page. The [user guide](docs
 
 ## Platform status
 
-CI builds, lints, and tests Flick on Linux, Windows, and macOS for every push. On macOS it also packages an ad-hoc signed app and DMG and plays a test video with the bundled libmpv. Release downloads and Windows and Linux installers are still to come. [Validation](docs/VALIDATION.md) separates passing tests, desktop builds, and real interactive playback for each platform.
+CI builds, lints, and tests Flick on Linux, Windows, and macOS for every push. On macOS it also packages an ad-hoc signed app and DMG and plays a test video with the bundled libmpv. Releases carry that DMG for Apple silicon; Intel Mac builds and Windows and Linux installers are still to come. [Releasing](docs/RELEASING.md) explains versions, changesets, and how a release is made. [Validation](docs/VALIDATION.md) separates passing tests, desktop builds, and real interactive playback for each platform.
 
 To build a standalone macOS app that carries its own libmpv:
 
@@ -135,7 +152,9 @@ See [Packaging for macOS](docs/PACKAGING.md) for signing, notarization, and lice
 | --- | --- |
 | [User guide](docs/USER_GUIDE.md) | Every screen, shortcut, and setting |
 | [Transfers](docs/TRANSFERS.md) | How torrent transfers work, and the command-line transfer diagnostic |
-| [Packaging for macOS](docs/PACKAGING.md) | Building, signing, and notarizing `Flick.app`, and what it bundles |
+| [Changelog](CHANGELOG.md) | What changed in each release |
+| [Releasing](docs/RELEASING.md) | Versions, changesets, and how the release workflows publish a release |
+| [Packaging for macOS](docs/PACKAGING.md) | Building, signing, and notarizing `Flick.app`, what it bundles, and distributing without a Developer ID |
 | [Plan](docs/PLAN.md) | What's built and what's next |
 | [IINA parity](docs/IINA_PARITY.md) | How Flick's player compares with IINA, and which gaps to close next |
 | [Playback and sharing design](docs/SHARING_PLAN.md) | Design and acceptance criteria for playback and sharing |

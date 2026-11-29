@@ -1,0 +1,85 @@
+name: Prepare release
+
+# Turns the changesets on main into a release pull request from the `release`
+# branch: next version in Cargo.toml and Cargo.lock, a new CHANGELOG.md
+# section, changesets deleted. Each push to main rebuilds that pull request.
+# Merging it runs release.yml. docs/RELEASING.md explains the flow.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release exactly this version instead of the one the changesets imply, such as 1.0.0. Leave empty normally.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Open or update the release pull request
+    # Merging the release pull request pushes its own commit to main; skip it.
+    if: "github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, 'chore: prepare release')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the release branch
+      pull-requests: write # open or edit the release pull request
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Look for changesets
+        id: changesets
+        run: |
+          if compgen -G '.changeset/*.md' > /dev/null; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No changesets on main, so there is nothing to release."
+          fi
+
+      - name: Choose the version
+        id: version
+        if: steps.changesets.outputs.found == 'true'
+        env:
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          if [ -n "$REQUESTED" ]; then
+            [[ $REQUESTED =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$REQUESTED is not a version like 1.2.3"; exit 1; }
+            echo "override=$REQUESTED" >> "$GITHUB_OUTPUT"
+          else
+            # A version with no CHANGELOG.md section was never prepared, which
+            # is true only before the first release: ship Cargo.toml's version
+            # (0.1.0) instead of skipping past it.
+            current=$(awk '/^\[/ { in_package = ($0 == "[package]") } in_package && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }' Cargo.toml)
+            if ! grep -q "^## $current " CHANGELOG.md; then
+              echo "First release: using Cargo.toml's $current"
+              echo "override=$current" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Configure Git
+        if: steps.changesets.outputs.found == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - uses: knope-dev/action@v2.1.2
+        if: steps.changesets.outputs.found == 'true'
+        with:
+          version: 0.24.0
+
+      - name: Prepare the release pull request
+        if: steps.changesets.outputs.found == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OVERRIDE: ${{ steps.version.outputs.override }}
+        run: knope prepare-release --verbose ${OVERRIDE:+--override-version "$OVERRIDE"}

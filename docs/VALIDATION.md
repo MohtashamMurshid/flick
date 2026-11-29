@@ -6,6 +6,50 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Versions, changesets, and macOS release downloads on 2026-11-29
+
+Requested by the user: a versioning system with changesets, and a way to ship the macOS app without notarizing it, since they have no Apple Developer account. Before this change, Flick had never been released or tagged. `Cargo.toml` said 0.1.0, nothing recorded changes, and the binaries had no `--version`.
+
+Tested on branch `t3/chain-sets-versioning-website` from `2d20328`, on the Mac mini (macOS 27.2). The change adds:
+
+- `knope.toml`, `.changeset/`, and `CHANGELOG.md`, for Knope 0.24.0.
+- `.github/workflows/prepare-release.yml` and `release.yml`.
+- `scripts/install-macos.sh`.
+- `--version` on all four binaries.
+- `docs/RELEASING.md`.
+
+Checks:
+
+- **Knope 0.24.0** (its `aarch64-apple-darwin` release binary), run on a scratch clone:
+  - `knope --validate` passed with this `knope.toml` once a changeset existed.
+  - A `minor` changeset on 0.1.0 previews 0.1.1. Knope applies the 0.x rule, which `docs/RELEASING.md` explains.
+  - Two release cycles, run under `/bin/bash` with the workflow's own version-choosing shell code:
+    - In cycle 1, `CHANGELOG.md` had no 0.1.0 section, so the code chose `--override-version 0.1.0`. `knope prepare-release` then committed `chore: prepare release 0.1.0` on `release`. That commit bumped `Cargo.toml` and `Cargo.lock`, added the changelog section, and deleted both changesets. The push step failed as expected, since the clone had no remote by then.
+    - After `release` was merged into `main` and a `patch` changeset added, cycle 2 used no override and previewed 0.1.1.
+  - `knope release --dry-run` on a detached HEAD with stand-in files in `artifacts/` would tag `v0.1.0` at that commit. It would name the release "0.1.0 (2026-11-29)", use the changelog section as the body, and upload both files.
+- **Scratch mishap.** An earlier test ran `knope prepare-release` without `--dry-run` while the scratch clone's `origin` was this worktree. It pushed a `release` branch into the local repository. That branch was deleted at once. Nothing reached GitHub: `gh` showed no `release` branch there and no new pull request.
+- **Workflow lint.** actionlint 1.7.12 with ShellCheck 0.11.0, both downloaded to a temp folder, passed on `prepare-release.yml` and `release.yml`. On `ci.yml` it reports SC2046 on the keychain line, which this change does not touch. Ruby's YAML parser loads all three workflows.
+- **Script lint.** ShellCheck 0.11.0 passed on `scripts/install-macos.sh`, `scripts/package-macos.sh`, and `packaging/macos/test-package-script.sh`. `/bin/bash -n` (3.2) passed on the installer. CI's `macos-package` job now runs ShellCheck and `bash -n` on the installer too.
+- **The installer, against a stand-in release.** The stand-in was a `file://` folder holding a dummy C program, signed ad hoc as `Flick.app`, in a UDZO DMG with its `.sha256`. Each run used `FLICK_RELEASE_URL` and a temporary `FLICK_INSTALL_DIR`:
+  - A fresh install passed the checksum and signature checks. The installed app had no extended attributes, so no quarantine, and it ran.
+  - A reinstall moved the previous copy to `~/.Trash`. That dummy was then deleted.
+  - A wrong checksum exited 1 and installed nothing.
+  - A missing release exited 1 with the build-from-source hint.
+  - Piping the script through `curl -fsSL file://… | /bin/bash` installed the app.
+- **Rust checks.**
+  - `cargo fmt --all -- --check` passed.
+  - `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+  - The `runtime-shaders` test run passed: 141 library unit tests (1 ignored), 336 desktop unit tests (17 ignored), 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests. The `--no-default-features` run passed the same library and integration tests.
+  - After the tests, the three helper binaries were given their own `name`. Format and both clippy runs passed again.
+  - In the `runtime-shaders` debug build, `--version` and `-V` print `Flick 0.1.0`, `flick-serve 0.1.0`, `flick-transfer 0.1.0`, and `flick-fetch 0.1.0`. `flick --help` lists `flick --version`. No shipping build was made.
+
+Not done:
+
+- Neither workflow has run on GitHub. `prepare-release.yml` first runs when this pull request merges, and `release.yml` when the release pull request merges. On 2026-11-29 the repository's Actions setting for creating pull requests was off (`can_approve_pull_request_reviews: false`). `prepare-release.yml` needs it on.
+- No real Flick DMG was built or installed. This Mac has no full Xcode and no libmpv, so the installer was tested with a dummy app only.
+- Nobody downloaded a DMG in a browser to see Gatekeeper's prompt or try **Open Anyway**. The statements about Gatekeeper in [Packaging](PACKAGING.md#distributing-without-a-developer-id) come from Apple's announced behavior and press reports, not from a test here. That includes permission prompts repeating after an update.
+- The website, and the `flick.mohtasham.dev/install.sh` redirect it serves, are built in a separate thread and pull request.
+
 ### Screenshot button in the player on 2026-11-29
 
 Requested by a user: a screenshot button in the player, with a setting to show or hide it. Before this change, a screenshot could only be saved with the S shortcut, the menu bar, or the command center. The player controls had no button for it.

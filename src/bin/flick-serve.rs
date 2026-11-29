@@ -36,6 +36,8 @@ const DOWNLOADS_LIST: &str = "remote-downloads.json";
 
 #[derive(Parser)]
 #[command(
+    name = "flick-serve",
+    version,
     about = "Serve a Flick library to other Flicks on this Tailscale network",
     long_about = "Serves the desktop app's library, or folders, over HTTP on this machine's Tailscale address only. Pair another Flick with the string printed at startup or by --print-pairing."
 )]
