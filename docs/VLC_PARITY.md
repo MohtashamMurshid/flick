@@ -147,10 +147,10 @@ Where VLC still wins: CPU and energy. Nearly all of the difference is libmpv's O
 
 ## What is left
 
-Gaps that would take Flick past VLC everywhere, roughly by size:
+Of 79 rows, Flick has or betters VLC in 66, has a smaller version of 9, and lacks 4. What would take it past VLC everywhere, by what each needs:
 
-1. CPU for plain H.264: a Metal path past libmpv's OpenGL renderer.
-2. Translations and screen-reader support (a string catalog; AccessKit in GPUI).
-3. Packaged Windows and Linux releases, and GPU presentation there.
-4. DVD menus (libdvdnav in the bundled libmpv), EDR output for HDR.
-5. Teletext, SRT streams, the puzzle and video-wall filters, mobile apps.
+1. **CPU and energy for plain video.** Flick now uses half VLC's GPU time, but more CPU: libmpv maps each VideoToolbox frame into OpenGL on Apple's OpenGL-on-Metal. It needs a Metal render path in libmpv, or frames handed straight to Core Animation.
+2. **A libmpv built with more of FFmpeg:** libdvdnav for DVD menus, libsrt for SRT streams, and libzvbi for teletext. The bundled libmpv is Homebrew's.
+3. **Translations** (a string catalog for every screen) and a full accessibility tree for screen readers (AccessKit in GPUI).
+4. **Packaged releases for Intel Macs, Windows, and Linux,** and GPU presentation on Windows and Linux. The release workflow, install script, and download links name one Apple-silicon DMG today.
+5. EDR output for HDR on XDR displays, the puzzle and video-wall filters, transcoding stream output, and mobile apps.
