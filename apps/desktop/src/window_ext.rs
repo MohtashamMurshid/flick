@@ -36,12 +36,75 @@ pub fn set_floating(window: &Window, on: bool) -> Result<()> {
     }
 }
 
+/// Shows `backdrop` behind the window's drawing. Only macOS changes:
+/// Windows and Linux keep the background the window opened with.
+pub fn set_backdrop(window: &Window, backdrop: crate::theme::Backdrop) {
+    #[cfg(target_os = "macos")]
+    {
+        window.set_background_appearance(backdrop.window_background());
+        if backdrop == crate::theme::Backdrop::SidebarGlass
+            && let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let raw_window_handle::RawWindowHandle::AppKit(handle) = handle.as_raw()
+            && !macos::use_sidebar_material(handle.ns_view.as_ptr())
+        {
+            tracing::warn!("Could not find the window's blur view; the sidebar keeps GPUI's blur");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, backdrop);
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use anyhow::{Result, ensure};
-    use objc2::msg_send;
     use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
     use std::ffi::c_void;
+
+    /// `NSVisualEffectMaterialSidebar`, `NSVisualEffectBlendingModeBehindWindow`,
+    /// and `NSVisualEffectStateActive`.
+    const SIDEBAR_MATERIAL: isize = 7;
+    const BEHIND_WINDOW: isize = 0;
+    const ACTIVE: isize = 1;
+
+    /// GPUI's blurred background is an `NSVisualEffectView` placed under its
+    /// own view. GPUI gives it the selection material, which on macOS 27
+    /// has no backdrop layer, so nothing would blur. This gives it the
+    /// sidebar material's backdrop instead: the desktop behind the window,
+    /// blurred at a 30 pt radius. GPUI strips every fill, the desktop tint,
+    /// and the saturation from the material's layers, so only that blur is
+    /// left, and Flick paints the sidebar's tint itself
+    /// (`Theme::sidebar_look`). The material stays active, because an
+    /// inactive one has no backdrop and, stripped, would show the desktop
+    /// unblurred; Flick paints the sidebar solid while the window is
+    /// inactive instead. True when the view was found.
+    pub fn use_sidebar_material(view: *mut c_void) -> bool {
+        let view = view.cast::<AnyObject>();
+        // SAFETY: GPUI's live NSView for this window, messaged on the main
+        // thread. `superview`, `subviews`, `isKindOfClass:`, and the
+        // NSVisualEffectView setters are public AppKit API, and the blur
+        // view is only touched after checking its class.
+        unsafe {
+            let parent: *mut AnyObject = msg_send![view, superview];
+            if parent.is_null() {
+                return false;
+            }
+            let subviews: *mut AnyObject = msg_send![parent, subviews];
+            let count: usize = msg_send![subviews, count];
+            let effect = class!(NSVisualEffectView);
+            for index in 0..count {
+                let sibling: *mut AnyObject = msg_send![subviews, objectAtIndex: index];
+                let is_effect: bool = msg_send![sibling, isKindOfClass: effect];
+                if sibling != view && is_effect {
+                    let _: () = msg_send![sibling, setMaterial: SIDEBAR_MATERIAL];
+                    let _: () = msg_send![sibling, setBlendingMode: BEHIND_WINDOW];
+                    let _: () = msg_send![sibling, setState: ACTIVE];
+                    return true;
+                }
+            }
+            false
+        }
+    }
 
     /// `NSFloatingWindowLevel` and `NSNormalWindowLevel`.
     const FLOATING: isize = 3;

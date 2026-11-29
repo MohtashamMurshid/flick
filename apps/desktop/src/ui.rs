@@ -72,7 +72,7 @@ use gpui::{
     AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity,
     ExternalPaths, FocusHandle, Focusable, KeyDownEvent, MouseButton, ObjectFit, PathPromptOptions,
     Pixels, RenderImage, SharedString, Stateful, Window, canvas, div, img, prelude::*, px,
-    relative, rgb, rgba,
+    relative, rgb, rgba, transparent_black,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -220,6 +220,9 @@ enum VideoFilter {
 struct CardMenu {
     path: PathBuf,
     restore_focus: FocusHandle,
+    /// The card or row it was opened from, whose More button stays shown
+    /// while it is open. The same video can be on two cards.
+    card: ElementId,
     position: gpui::Point<Pixels>,
     /// Shown in Continue Watching, so it can be removed from there.
     continuing: bool,
@@ -685,6 +688,12 @@ pub struct Flick {
     /// Whether the window was fullscreen when this frame began. macOS hides
     /// the traffic lights there, so titlebars stop leaving room for them.
     fullscreen: bool,
+    /// What the window shows behind Flick's drawing, as last set on the
+    /// window. Chosen each frame by `Theme::backdrop`.
+    pub(crate) backdrop: Option<crate::theme::Backdrop>,
+    /// Whether the window is the active one, as of this frame. The glass
+    /// sidebar turns solid while it isn't, as Finder's does.
+    window_active: bool,
     /// The show whose episodes the Shows page lists, by show key.
     selected_show: Option<String>,
     /// The next episode, counting down after the current one ends.
@@ -890,10 +899,34 @@ impl Flick {
                 .spawn(async { crate::theme::SystemPreferences::detect() })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                cx.set_global(preferences);
+                cx.set_global(crate::theme::SystemPreferences {
+                    reduce_transparency: crate::theme::system_reduce_transparency(),
+                    ..preferences
+                });
                 crate::theme::apply(cx, &this.store.data.appearance);
                 window.refresh();
             });
+        })
+        .detach();
+        // Reduce transparency can change while Flick is in the background,
+        // in System Settings, so it is read again whenever Flick comes back.
+        cx.observe_window_activation(window, |this, window, cx| {
+            // The glass sidebar is solid while the window is inactive.
+            cx.notify();
+            if !window.is_window_active() {
+                return;
+            }
+            let reduce = crate::theme::system_reduce_transparency();
+            let mut preferences = cx
+                .try_global::<crate::theme::SystemPreferences>()
+                .copied()
+                .unwrap_or_default();
+            if preferences.reduce_transparency != reduce {
+                preferences.reduce_transparency = reduce;
+                cx.set_global(preferences);
+                crate::theme::apply(cx, &this.store.data.appearance);
+                window.refresh();
+            }
         })
         .detach();
         let streams = services.streams.clone();
@@ -1074,6 +1107,8 @@ impl Flick {
             card_menu: None,
             transfer_menu: None,
             fullscreen: false,
+            backdrop: None,
+            window_active: true,
             focused_card: Rc::default(),
             selected_show: None,
             up_next: None,
@@ -5521,6 +5556,15 @@ impl Render for Flick {
         );
         self.follow_overlays(window, cx);
         let t = cx.theme().clone();
+        // Only the library's macOS sidebar shows the desktop through it. The
+        // player and onboarding are opaque, so nothing translucent ever sits
+        // behind a video.
+        let backdrop = t.backdrop(self.view == View::Library);
+        if self.backdrop != Some(backdrop) {
+            crate::window_ext::set_backdrop(window, backdrop);
+            self.backdrop = Some(backdrop);
+        }
+        self.window_active = window.is_window_active();
         self.focused = window.focused(cx);
         let content = match self.view {
             View::Library => {
@@ -5554,10 +5598,12 @@ impl Render for Flick {
             .when(
                 !(self.view == View::Player && self.native_picture_shown() && self.pip.is_none()),
                 |d| {
-                    d.bg(if self.view == View::Player {
-                        rgb(0x000000)
-                    } else {
-                        t.window
+                    d.bg(match (self.view, backdrop) {
+                        (View::Player, _) => rgb(0x000000),
+                        // The page and toolbar paint their own opaque fills; the
+                        // sidebar leaves the material showing.
+                        (_, crate::theme::Backdrop::SidebarGlass) => transparent_black().into(),
+                        _ => t.window,
                     })
                 },
             )

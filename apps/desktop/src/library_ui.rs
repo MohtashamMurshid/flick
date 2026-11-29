@@ -2,14 +2,16 @@
 
 use super::{
     chrome_ui::{
-        button_frame, button_look, capped_notice, dialog, flat_placeholder, glass_group, group,
-        menu_item, notice, popover, row, section_title, spinner, thumbnail,
+        BadgeYield, button_frame, button_look, capped_notice, dialog, flat_placeholder,
+        glass_group, group, menu_item, notice, popover, row, section_title, spinner, thumbnail,
+        video_glass,
     },
     palette_ui::{Online, online_state},
     *,
 };
 use crate::i18n::{tr, trf};
 use crate::store::Sort;
+use crate::theme::Backdrop;
 use flick_core::library::format_bytes;
 use gpui::{
     AnyElement, Asset, AssetLogger, FontWeight, ImageAssetLoader, ImageCache, Resource, Rgba,
@@ -395,6 +397,48 @@ pub(super) fn first_visible_row(
     ((top / f32::from(row_height).max(1.)).floor().max(0.) as usize).min(rows.saturating_sub(1))
 }
 
+/// Height of macOS 27's scroll edge, where scrolled content fades out
+/// under the toolbar or under the controls above a list.
+const SCROLL_EDGE: f32 = 20.;
+
+/// macOS 27's scroll edge: `color` at the top of a scrolled area fading to
+/// nothing, in place of a hairline. Shown only once the area has scrolled,
+/// and only in the macOS style.
+fn scroll_edge(t: &Theme, color: Rgba, scrolled: bool) -> Option<Div> {
+    (t.style == Style::Mac && scrolled).then(|| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(SCROLL_EDGE))
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(color, 0.),
+                gpui::linear_color_stop(Rgba { a: 0., ..color }, 1.),
+            ))
+    })
+}
+
+fn list_scrolled(scroll: &UniformListScrollHandle) -> bool {
+    scroll.0.borrow().base_handle.offset().y < px(0.)
+}
+
+/// A virtual list under its scroll edge, in the macOS style.
+fn with_list_edge(t: &Theme, list: AnyElement, scrolled: bool) -> AnyElement {
+    if t.style != Style::Mac {
+        return list;
+    }
+    v_flex()
+        .relative()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .child(list)
+        .children(scroll_edge(t, t.window, scrolled))
+        .into_any_element()
+}
+
 fn action_id(section: &'static str, path: &std::path::Path, slot: FocusSlot) -> ElementId {
     SharedString::from(format!("{section}:{slot:?}:{}", gpui::hash(&path))).into()
 }
@@ -406,10 +450,59 @@ enum FocusSlot {
     Delete,
 }
 
-/// Whether a style keeps a card's actions in a More menu, as Geist's
-/// project cards and Kumo's resource lists do, instead of buttons.
+/// Where a style puts a video's Remove and Delete… actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardActions {
+    /// Two buttons under the card.
+    Buttons,
+    /// One More button beside the title that opens the card's menu, as
+    /// Geist's project cards and Kumo's resource lists do.
+    MoreBesideTitle,
+    /// macOS: one glass More button over the poster's corner, or at the end
+    /// of a list row, that appears on hover or keyboard focus and opens the
+    /// card's menu. It is drawn over the card, so nothing moves when it
+    /// appears.
+    MoreOnHover,
+}
+
+fn card_actions(t: &Theme) -> CardActions {
+    match t.style {
+        Style::Vercel | Style::Cloudflare => CardActions::MoreBesideTitle,
+        Style::Mac => CardActions::MoreOnHover,
+        _ => CardActions::Buttons,
+    }
+}
+
+/// Whether a style keeps a card's actions in a More menu instead of
+/// buttons. Its one button holds the Remove focus slot.
 fn more_menu(t: &Theme) -> bool {
-    matches!(t.style, Style::Vercel | Style::Cloudflare)
+    card_actions(t) != CardActions::Buttons
+}
+
+/// Whether a hover-revealed More button shows without the pointer: while
+/// it or its card has keyboard focus, or while the card's menu is open.
+fn more_revealed(focused: bool, menu_open: bool) -> bool {
+    focused || menu_open
+}
+
+/// `el`, shown only while `group` is hovered unless `revealed`. Only its
+/// opacity changes, so it keeps its place and size either way.
+fn reveal_on_hover(el: Div, group: SharedString, revealed: bool) -> Div {
+    if revealed {
+        el
+    } else {
+        el.opacity(0.).group_hover(group, |s| s.opacity(1.))
+    }
+}
+
+/// The glass that holds a macOS card's More button over the poster's badge
+/// corner. It is positioned over the poster, outside the card's layout.
+fn poster_more_glass() -> Div {
+    video_glass(div())
+        .absolute()
+        .top(px(5.))
+        .right(px(5.))
+        .rounded_full()
 }
 
 fn tab_target(
@@ -1789,7 +1882,10 @@ impl Flick {
         match t.style {
             // macOS 27: an edge-to-edge sidebar beside a uniform toolbar,
             // whose items sit on glass capsules 6 pt apart and 8 pt from the
-            // window edge, above a hairline.
+            // window edge. No hairline: the page fades out under the toolbar
+            // once it scrolls (`scroll_edge`). High contrast keeps the line.
+            // The page and toolbar are opaque; only the sidebar may show the
+            // desktop through it.
             Style::Mac => {
                 let toolbar = div()
                     .id("toolbar")
@@ -1801,8 +1897,7 @@ impl Flick {
                     .pr(px(8.))
                     .gap(px(6.))
                     .bg(t.chrome)
-                    .border_b_1()
-                    .border_color(t.border)
+                    .when(t.high_contrast, |d| d.border_b_1().border_color(t.border))
                     .child(
                         div()
                             .flex_1()
@@ -1823,13 +1918,13 @@ impl Flick {
                 h_flex()
                     .size_full()
                     .items_start()
-                    .bg(t.window)
                     .child(self.sidebar(controls, cx))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
                             .h_full()
+                            .bg(t.window)
                             .child(
                                 A11y::new("library-toolbar", A11yRole::Group, title)
                                     .scope(self.titlebar_area(toolbar, cx)),
@@ -2133,6 +2228,10 @@ impl Flick {
 
     fn sidebar(&self, controls: Option<AnyElement>, cx: &Context<Self>) -> AnyElement {
         let t = cx.theme().clone();
+        let (fill, ink) = t.sidebar_look(
+            self.backdrop.unwrap_or(Backdrop::Opaque),
+            self.window_active,
+        );
         let active = self
             .downloads
             .iter()
@@ -2170,12 +2269,18 @@ impl Flick {
                 .pb_1()
                 .text_size(t.font(11.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.muted)
+                .text_color(if t.style == Style::Mac {
+                    ink.muted
+                } else {
+                    t.muted
+                })
                 .child(text)
         };
         let sidebar = match t.style {
             // macOS 27's sidebar runs edge to edge, with no float, border,
-            // or shadow. Rows sit 10 pt in, under the traffic lights.
+            // or shadow. Rows sit 10 pt in, under the traffic lights. Over
+            // the glass its fill is the sidebar material's translucent
+            // tint, so the blurred desktop shows through, as in Finder.
             Style::Mac => {
                 let header = div()
                     .id("sidebar-titlebar")
@@ -2191,7 +2296,8 @@ impl Flick {
                     .h_full()
                     .px(px(10.))
                     .pb(px(10.))
-                    .bg(t.sidebar)
+                    .bg(fill)
+                    .text_color(ink.text)
                     .child(self.titlebar_area(header, cx))
                     .child(heading(tr("Library")))
                     .children(library)
@@ -2474,10 +2580,14 @@ impl Flick {
         let t = cx.theme();
         let on = self.view == View::Library && self.page == page;
         let (height, radius, gap, icon_size) = t.spec.nav;
+        let (_, ink) = t.sidebar_look(
+            self.backdrop.unwrap_or(Backdrop::Opaque),
+            self.window_active,
+        );
         // Label and icon colors. The company dashboards draw links in a
         // secondary gray and the current page in the text color.
         let (label_color, icon_color, pad) = match t.style {
-            Style::Mac => (None, t.accent, 10.),
+            Style::Mac => (None, ink.icon, 10.),
             Style::Windows | Style::Gnome => (None, t.text, 10.),
             Style::Cloudflare => (None, if on { t.text } else { t.muted }, 12.),
             Style::Vercel | Style::PostHog => (
@@ -2556,7 +2666,8 @@ impl Flick {
                     .text_size(t.font(11.))
                     .child(badge);
                 d.child(match t.style {
-                    Style::Mac | Style::Linear => pill.text_color(t.muted),
+                    Style::Mac => pill.text_color(ink.muted),
+                    Style::Linear => pill.text_color(t.muted),
                     // Kumo's sidebar badge: a dashed outline.
                     Style::Cloudflare => pill
                         .py_0p5()
@@ -2891,13 +3002,26 @@ impl Flick {
             Page::Messages => self.messages_page(cx),
         };
         body = body.child(page.when(!virtual_page, |d| d.flex_none()));
-        pin(if virtual_page {
+        let body = if virtual_page {
             body.into_any_element()
         } else {
             A11y::new("page-scroll", A11yRole::ScrollArea, self.page.title())
                 .scrolling(&self.library_ui_state.page_scroll)
                 .scope(body)
-        })
+        };
+        // A scrolling page fades out under the macOS toolbar. Virtual pages
+        // keep their controls in place and fade their lists instead.
+        if t.style == Style::Mac && !virtual_page {
+            let scrolled = self.library_ui_state.page_scroll.offset().y < px(0.);
+            return pin(v_flex()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .child(body)
+                .children(scroll_edge(&t, t.chrome, scrolled))
+                .into_any_element());
+        }
+        pin(body)
     }
 
     /// The title above a page, with its actions: Windows' page header,
@@ -3612,6 +3736,7 @@ impl Flick {
     pub(super) fn open_card_menu(
         &mut self,
         path: PathBuf,
+        card: ElementId,
         position: gpui::Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3624,6 +3749,7 @@ impl Flick {
         self.close_menus();
         self.card_menu = Some(CardMenu {
             path,
+            card,
             position,
             continuing,
             restore_focus: window.focused(cx).unwrap_or_else(|| self.focus.clone()),
@@ -3640,16 +3766,19 @@ impl Flick {
     pub(super) fn with_card_menu(
         &self,
         el: Stateful<Div>,
+        section: &'static str,
         path: PathBuf,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let card = video_id(section, &path);
+        let key_card = card.clone();
         let key_path = path.clone();
         el.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 this.keyboard_nav = false;
-                this.open_card_menu(path.clone(), e.position, window, cx);
+                this.open_card_menu(path.clone(), card.clone(), e.position, window, cx);
             }),
         )
         .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
@@ -3658,7 +3787,7 @@ impl Flick {
                 cx.stop_propagation();
                 let bounds = this.focused_card.get();
                 let position = point(bounds.left() + px(12.), bounds.top() + px(24.));
-                this.open_card_menu(key_path.clone(), position, window, cx);
+                this.open_card_menu(key_path.clone(), key_card.clone(), position, window, cx);
             }
         }))
     }
@@ -3891,6 +4020,54 @@ impl Flick {
             || self.keyboard_focused(&action_id(section, path, FocusSlot::Delete), cx)
     }
 
+    /// The More button that opens a video's card menu. It holds the
+    /// Remove focus slot, so Tab reaches it after the card.
+    #[allow(clippy::too_many_arguments)]
+    fn more_button(
+        &self,
+        section: &'static str,
+        path: &std::path::Path,
+        size: f32,
+        fg: Rgba,
+        hover: Rgba,
+        fill: Option<Rgba>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let card = video_id(section, path);
+        // Its tooltip would cover the menu it opened.
+        let open = self
+            .card_menu
+            .as_ref()
+            .is_some_and(|menu| menu.card == card);
+        let path = path.to_owned();
+        self.icon_button_tipped(
+            action_id(section, &path, FocusSlot::Remove),
+            "more-horizontal",
+            tr("More Actions").into(),
+            !open,
+            (size, fg.into(), hover.into(), fill.map(Into::into)),
+            cx,
+            move |this, e, window, cx| {
+                this.open_card_menu(path.clone(), card.clone(), e.position(), window, cx);
+            },
+        )
+    }
+
+    /// Whether the video's More button shows without the pointer over it.
+    fn video_more_revealed(
+        &self,
+        section: &'static str,
+        path: &std::path::Path,
+        cx: &Context<Self>,
+    ) -> bool {
+        more_revealed(
+            self.video_has_focus(section, path, cx),
+            self.card_menu
+                .as_ref()
+                .is_some_and(|menu| menu.card == video_id(section, path)),
+        )
+    }
+
     fn video_actions(
         &self,
         section: &'static str,
@@ -3898,31 +4075,38 @@ impl Flick {
         cx: &Context<Self>,
     ) -> Div {
         let t = cx.theme();
-        // Geist's project cards and Kumo's resource lists keep a card's
-        // actions in a More menu: the card's own context menu.
-        if more_menu(t) {
-            let path = path.to_owned();
-            let size = if t.style == Style::Cloudflare {
-                26.
-            } else {
-                24.
-            };
-            return h_flex()
-                .flex_none()
-                .child(self.tinted_icon_button_with_state(
-                    action_id(section, &path, FocusSlot::Remove),
-                    "more-horizontal",
-                    tr("More Actions"),
+        match card_actions(t) {
+            // Geist's project cards and Kumo's resource lists keep a card's
+            // actions in a More menu: the card's own context menu.
+            CardActions::MoreBesideTitle => {
+                let size = if t.style == Style::Cloudflare {
+                    26.
+                } else {
+                    24.
+                };
+                return h_flex().flex_none().child(self.more_button(
+                    section,
+                    path,
                     size,
                     t.muted,
                     t.control_hover,
                     None,
+                    cx,
+                ));
+            }
+            // A list row's More button sits at its end. The row reveals it.
+            CardActions::MoreOnHover => {
+                return h_flex().flex_none().child(self.more_button(
+                    section,
+                    path,
+                    24.,
+                    t.muted,
+                    t.control_hover,
                     None,
                     cx,
-                    move |this, e, window, cx| {
-                        this.open_card_menu(path.clone(), e.position(), window, cx);
-                    },
                 ));
+            }
+            CardActions::Buttons => {}
         }
         // The company styles' small buttons: Linear's 24 px and Lemon UI's
         // xsmall.
@@ -3979,7 +4163,10 @@ impl Flick {
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = cx.theme();
-        let more = more_menu(t);
+        let actions = card_actions(t);
+        let more = actions == CardActions::MoreBesideTitle;
+        let on_poster = actions == CardActions::MoreOnHover;
+        let revealed = on_poster && self.video_more_revealed(section, path, cx);
         let (progress, detail) = self.video_detail(path);
         let path = path.to_owned();
         let height = (width * 9. / 16.).round();
@@ -4010,53 +4197,80 @@ impl Flick {
                 }),
             )
             .child(
-                self.poster(&menu_path, title, width, height, t.card_radius, cx)
-                    .relative()
-                    .border_1()
-                    .border_color(t.border)
-                    .when_some(kept.filter(|_| width >= 120.), |d, kept| {
-                        d.child(super::remote_library_ui::corner_badge(t, kept).left(px(6.)))
-                    })
-                    .child(
+                self.poster_under(
+                    &menu_path,
+                    title,
+                    (width, height, t.card_radius),
+                    on_poster.then(|| BadgeYield {
+                        group: group_name.clone(),
+                        hidden: revealed,
+                    }),
+                    cx,
+                )
+                .relative()
+                .border_1()
+                .border_color(t.border)
+                .when_some(kept.filter(|_| width >= 120.), |d, kept| {
+                    d.child(super::remote_library_ui::corner_badge(t, kept).left(px(6.)))
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba(0x00000059))
+                        .opacity(0.)
+                        .group_hover(group_name.clone(), |s| s.opacity(1.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(44.))
+                                .rounded_full()
+                                .bg(rgba(0xffffff33))
+                                .child(icon("play", 22., rgb(0xffffff))),
+                        ),
+                )
+                .when_some(progress, |d, progress| {
+                    d.child(
                         div()
                             .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgba(0x00000059))
-                            .opacity(0.)
-                            .group_hover(group_name, |s| s.opacity(1.))
+                            .left(px(8.))
+                            .right(px(8.))
+                            .bottom(px(8.))
+                            .h(px(4.))
+                            .rounded_full()
+                            .bg(rgba(0xffffff4d))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(44.))
+                                    .h_full()
+                                    .w(relative(progress))
                                     .rounded_full()
-                                    .bg(rgba(0xffffff33))
-                                    .child(icon("play", 22., rgb(0xffffff))),
+                                    .bg(t.accent),
                             ),
                     )
-                    .when_some(progress, |d, progress| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(px(8.))
-                                .right(px(8.))
-                                .bottom(px(8.))
-                                .h(px(4.))
-                                .rounded_full()
-                                .bg(rgba(0xffffff4d))
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(progress))
-                                        .rounded_full()
-                                        .bg(t.accent),
-                                ),
-                        )
-                    }),
+                })
+                // macOS: the card's actions behind one glass More button
+                // over the badge corner, shown on hover or keyboard focus.
+                // It is drawn over the poster, so nothing moves.
+                .when(on_poster, |d| {
+                    d.child(
+                        reveal_on_hover(poster_more_glass(), group_name.clone(), revealed).child(
+                            self.more_button(
+                                section,
+                                &menu_path,
+                                26.,
+                                rgb(0xffffff),
+                                rgba(0xffffff26),
+                                None,
+                                cx,
+                            ),
+                        ),
+                    )
+                }),
             )
             .child(
                 h_flex()
@@ -4086,7 +4300,7 @@ impl Flick {
                     .text_color(t.muted)
                     .child(detail),
             )
-            .when(!more, |d| {
+            .when(actions == CardActions::Buttons, |d| {
                 d.child(self.video_actions(section, &menu_path, cx))
             })
             .when_some(focused_card, |d, cell| {
@@ -4096,7 +4310,7 @@ impl Flick {
                         .size_full(),
                 )
             });
-        let el = self.with_card_menu(el, menu_path, cx);
+        let el = self.with_card_menu(el, section, menu_path, cx);
         let el = self.with_grid_keys(el, (section, index), (cols, count), cx);
         self.focusable(el, &id, None, t.card_radius, (0., 0.), cx)
             .into_any_element()
@@ -4221,8 +4435,14 @@ impl Flick {
         let (progress, detail) = self.video_detail(path);
         let id = video_id(section, path);
         let open_path = path.to_owned();
+        // macOS shows a row's More button on hover or keyboard focus, in a
+        // place kept for it, so nothing moves.
+        let hover_actions = card_actions(t) == CardActions::MoreOnHover;
+        let revealed = hover_actions && self.video_more_revealed(section, path, cx);
+        let group_name = SharedString::from(format!("{section}-row-{index}"));
         let el = h_flex()
             .id(id.clone())
+            .group(group_name.clone())
             .w_full()
             .relative()
             .gap_3()
@@ -4274,7 +4494,14 @@ impl Flick {
                         )
                     }),
             )
-            .child(self.video_actions(section, path, cx))
+            .child({
+                let actions = self.video_actions(section, path, cx);
+                if hover_actions {
+                    reveal_on_hover(actions, group_name, revealed)
+                } else {
+                    actions
+                }
+            })
             .child(icon("play", 18., t.muted))
             .when(self.video_has_focus(section, path, cx), |d| {
                 let cell = self.focused_card.clone();
@@ -4284,7 +4511,7 @@ impl Flick {
                         .size_full(),
                 )
             });
-        let el = self.with_card_menu(el, path.to_owned(), cx);
+        let el = self.with_card_menu(el, section, path.to_owned(), cx);
         let el = self.with_grid_keys(el, (section, index), (1, count), cx);
         self.focusable(el, &id, None, t.radius, (-RING_INSET, -RING_INSET), cx)
             .into_any_element()
@@ -4382,6 +4609,7 @@ impl Flick {
     ) -> AnyElement {
         let count = paths.len();
         let scroll = self.library_ui_state.scroll(section);
+        let scrolled = list_scrolled(&scroll);
         self.register_video_section(section, paths.clone(), columns, scroll.clone());
         let entity = cx.entity().downgrade();
         // Below each poster: the title, detail, and action buttons, or the
@@ -4395,7 +4623,7 @@ impl Flick {
         let measure = first_visible_row(&scroll, row_height, count.div_ceil(columns));
         let viewport = A11y::new(section, A11yRole::ScrollArea, self.page.title())
             .scrolling(&scroll.0.borrow().base_handle);
-        uniform_list(section, count.div_ceil(columns), move |range, _, cx| {
+        let list = uniform_list(section, count.div_ceil(columns), move |range, _, cx| {
             let Some(entity) = entity.upgrade() else {
                 return Vec::new();
             };
@@ -4437,7 +4665,8 @@ impl Flick {
         .flex_1()
         .min_h(px(0.))
         .w_full()
-        .a11y_scope(viewport)
+        .a11y_scope(viewport);
+        with_list_edge(cx.theme(), list, scrolled)
     }
 
     /// Home always shows everything; search results open in the search menu.
@@ -4701,34 +4930,87 @@ impl Flick {
             let measure = first_visible_row(&scroll, t.font(88.), count);
             let viewport = A11y::new("episode-list", A11yRole::ScrollArea, &show.title)
                 .scrolling(&scroll.0.borrow().base_handle);
-            page = page.child(
-                uniform_list("episode-list", count, move |range, _, cx| {
+            let scrolled = list_scrolled(&scroll);
+            let list = uniform_list("episode-list", count, move |range, _, cx| {
+                let Some(entity) = entity.upgrade() else {
+                    return Vec::new();
+                };
+                entity.update(cx, |this, cx| {
+                    this.library_ui_state.begin_visible_posters();
+                    range
+                        .map(|index| {
+                            let (episode, path) = &episodes[index];
+                            let title = trf(
+                                "Season {0} · {1} · {2}",
+                                &[
+                                    &episode.season,
+                                    &episode.label(),
+                                    &crate::model::file_title(path),
+                                ],
+                            );
+                            div()
+                                .h(cx.theme().font(88.))
+                                .w_full()
+                                .px(px(RING_INSET))
+                                .child(this.video_row(("episode", index), count, path, &title, cx))
+                        })
+                        .collect()
+                })
+            })
+            .with_width_from_item(Some(measure))
+            .track_scroll(scroll)
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .a11y_scope(viewport);
+            page = page.child(with_list_edge(&t, list, scrolled));
+            return page;
+        }
+        if shows.is_empty() {
+            return v_flex().child(self.no_shows(cx));
+        }
+        let gap = 16.;
+        let (cols, card) = columns(width - RING_INSET * 2., 180., gap);
+        let count = shows.len();
+        let scroll = self.library_ui_state.scroll("shows");
+        let scrolled = list_scrolled(&scroll);
+        self.library_ui_state
+            .register("show", show_ids, cols, scroll.clone());
+        let entity = cx.entity().downgrade();
+        let measure = first_visible_row(
+            &scroll,
+            px((card * 9. / 16.).round() + gap) + t.font(68.),
+            count.div_ceil(cols),
+        );
+        let viewport = A11y::new("shows-grid", A11yRole::ScrollArea, self.page.title())
+            .scrolling(&scroll.0.borrow().base_handle);
+        let edge = scroll_edge(&t, t.window, scrolled);
+        v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .relative()
+            .child(
+                uniform_list("shows-grid", count.div_ceil(cols), move |range, _, cx| {
                     let Some(entity) = entity.upgrade() else {
                         return Vec::new();
                     };
                     entity.update(cx, |this, cx| {
                         this.library_ui_state.begin_visible_posters();
                         range
-                            .map(|index| {
-                                let (episode, path) = &episodes[index];
-                                let title = trf(
-                                    "Season {0} · {1} · {2}",
-                                    &[
-                                        &episode.season,
-                                        &episode.label(),
-                                        &crate::model::file_title(path),
-                                    ],
-                                );
-                                div()
-                                    .h(cx.theme().font(88.))
+                            .map(|row| {
+                                h_flex()
+                                    .items_start()
+                                    .gap(px(gap))
                                     .w_full()
                                     .px(px(RING_INSET))
-                                    .child(this.video_row(
-                                        ("episode", index),
-                                        count,
-                                        path,
-                                        &title,
-                                        cx,
+                                    .h(px((card * 9. / 16.).round() + gap) + cx.theme().font(68.))
+                                    .children(grid_row_range(row, cols, count).filter_map(
+                                        |index| {
+                                            this.store.data.shows().get(shows[index]).map(|show| {
+                                                this.show_card(index, (cols, count), show, card, cx)
+                                            })
+                                        },
                                     ))
                             })
                             .collect()
@@ -4740,57 +5022,9 @@ impl Flick {
                 .min_h(px(0.))
                 .w_full()
                 .a11y_scope(viewport),
-            );
-            return page;
-        }
-        if shows.is_empty() {
-            return v_flex().child(self.no_shows(cx));
-        }
-        let gap = 16.;
-        let (cols, card) = columns(width - RING_INSET * 2., 180., gap);
-        let count = shows.len();
-        let scroll = self.library_ui_state.scroll("shows");
-        self.library_ui_state
-            .register("show", show_ids, cols, scroll.clone());
-        let entity = cx.entity().downgrade();
-        let measure = first_visible_row(
-            &scroll,
-            px((card * 9. / 16.).round() + gap) + t.font(68.),
-            count.div_ceil(cols),
-        );
-        let viewport = A11y::new("shows-grid", A11yRole::ScrollArea, self.page.title())
-            .scrolling(&scroll.0.borrow().base_handle);
-        v_flex().flex_1().min_h(px(0.)).w_full().child(
-            uniform_list("shows-grid", count.div_ceil(cols), move |range, _, cx| {
-                let Some(entity) = entity.upgrade() else {
-                    return Vec::new();
-                };
-                entity.update(cx, |this, cx| {
-                    this.library_ui_state.begin_visible_posters();
-                    range
-                        .map(|row| {
-                            h_flex()
-                                .items_start()
-                                .gap(px(gap))
-                                .w_full()
-                                .px(px(RING_INSET))
-                                .h(px((card * 9. / 16.).round() + gap) + cx.theme().font(68.))
-                                .children(grid_row_range(row, cols, count).filter_map(|index| {
-                                    this.store.data.shows().get(shows[index]).map(|show| {
-                                        this.show_card(index, (cols, count), show, card, cx)
-                                    })
-                                }))
-                        })
-                        .collect()
-                })
-            })
-            .with_width_from_item(Some(measure))
-            .track_scroll(scroll)
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
-            .a11y_scope(viewport),
-        )
+            )
+            // Over the list, so it fades under the controls above it.
+            .children(edge)
     }
 
     fn show_card(
@@ -4938,43 +5172,51 @@ impl Flick {
             cache.as_ref().unwrap().1.clone()
         };
         let scroll = self.library_ui_state.scroll("history");
+        let edge = scroll_edge(&t, t.window, list_scrolled(&scroll));
         self.register_video_section("history", paths.clone(), 1, scroll.clone());
         let entity = cx.entity().downgrade();
         let measure = first_visible_row(&scroll, t.font(88.), count);
         let viewport = A11y::new("history-list", A11yRole::ScrollArea, self.page.title())
             .scrolling(&scroll.0.borrow().base_handle);
-        v_flex().flex_1().min_h(px(0.)).w_full().child(
-            uniform_list("history-list", count, move |range, _, cx| {
-                let Some(entity) = entity.upgrade() else {
-                    return Vec::new();
-                };
-                entity.update(cx, |this, cx| {
-                    this.library_ui_state.begin_visible_posters();
-                    range
-                        .map(|index| {
-                            let path = &paths[index];
-                            let row = div().h(cx.theme().font(88.)).w_full().px(px(RING_INSET));
-                            let Some(video) = this.store.data.recent_file(path) else {
-                                return row;
-                            };
-                            row.child(this.video_row(
-                                ("history", index),
-                                count,
-                                path,
-                                &video.title,
-                                cx,
-                            ))
-                        })
-                        .collect()
-                })
-            })
-            .with_width_from_item(Some(measure))
-            .track_scroll(scroll)
+        v_flex()
             .flex_1()
             .min_h(px(0.))
             .w_full()
-            .a11y_scope(viewport),
-        )
+            .relative()
+            .child(
+                uniform_list("history-list", count, move |range, _, cx| {
+                    let Some(entity) = entity.upgrade() else {
+                        return Vec::new();
+                    };
+                    entity.update(cx, |this, cx| {
+                        this.library_ui_state.begin_visible_posters();
+                        range
+                            .map(|index| {
+                                let path = &paths[index];
+                                let row = div().h(cx.theme().font(88.)).w_full().px(px(RING_INSET));
+                                let Some(video) = this.store.data.recent_file(path) else {
+                                    return row;
+                                };
+                                row.child(this.video_row(
+                                    ("history", index),
+                                    count,
+                                    path,
+                                    &video.title,
+                                    cx,
+                                ))
+                            })
+                            .collect()
+                    })
+                })
+                .with_width_from_item(Some(measure))
+                .track_scroll(scroll)
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .a11y_scope(viewport),
+            )
+            // Over the list, so it fades under the controls above it.
+            .children(edge)
     }
 
     /// The library's own empty state: an import running into it, an import
@@ -7335,11 +7577,13 @@ mod tests {
     }
 
     use super::{
-        FocusSlot, GridStep, LibraryUiState, Online, POSTER_CACHE_CAPACITY, PosterLru, VideoFilter,
-        action_id, card_tab_target, first_visible_row, grid_row_range, online_state,
+        CardActions, FocusSlot, GridStep, LibraryUiState, Online, POSTER_CACHE_CAPACITY, PosterLru,
+        Style, Theme, VideoFilter, action_id, card_actions, card_tab_target, first_visible_row,
+        grid_row_range, more_menu, more_revealed, online_state, poster_more_glass, reveal_on_hover,
         scroll_key_offset, search_menu_online, search_menu_step, submitted, tab_target,
         validate_library_files, video_id,
     };
+    use gpui::{Styled, div};
 
     #[test]
     fn the_search_menu_shows_one_online_state_at_a_time() {
@@ -7614,6 +7858,45 @@ mod tests {
             card_tab_target(3, 10, Remove, false, true, false),
             Some((3, Delete))
         );
+    }
+
+    /// macOS keeps a card's actions behind one More button that appears on
+    /// hover or keyboard focus. Appearing changes only its opacity, and the
+    /// poster's button sits over the poster, outside the card's layout, so
+    /// nothing moves and the card keeps its height. The other styles keep
+    /// their buttons.
+    #[test]
+    fn mac_card_actions_appear_without_moving_anything() {
+        use CardActions::*;
+        let fonts = crate::theme::Fonts::for_tests();
+        for (style, expected) in [
+            (Style::Mac, MoreOnHover),
+            (Style::Vercel, MoreBesideTitle),
+            (Style::Cloudflare, MoreBesideTitle),
+            (Style::Windows, Buttons),
+            (Style::Gnome, Buttons),
+            (Style::Linear, Buttons),
+            (Style::PostHog, Buttons),
+        ] {
+            let t = Theme::new(style, true, None, &fonts);
+            assert_eq!(card_actions(&t), expected, "{style:?}");
+            // One More button is one Tab stop, in the Remove slot.
+            assert_eq!(more_menu(&t), expected != Buttons, "{style:?}");
+        }
+        let mut hidden = reveal_on_hover(div().w(px(26.)).h(px(26.)), "card".into(), false);
+        let mut shown = reveal_on_hover(div().w(px(26.)).h(px(26.)), "card".into(), true);
+        assert_eq!(hidden.style().opacity, Some(0.));
+        let mut at_rest = hidden.style().clone();
+        at_rest.opacity = None;
+        assert_eq!(&at_rest, shown.style(), "only the opacity differs");
+        assert_eq!(
+            poster_more_glass().style().position,
+            Some(gpui::Position::Absolute)
+        );
+        // Keyboard focus and an open menu show it without the pointer.
+        assert!(more_revealed(true, false));
+        assert!(more_revealed(false, true));
+        assert!(!more_revealed(false, false));
     }
 
     #[test]
