@@ -37,7 +37,7 @@ Flick runs on macOS, Windows, and Linux, and IINA only on macOS, so some IINA fe
 | Deinterlace | Have | |
 | Equalizer: brightness, contrast, saturation, gamma, hue | Have | FFmpeg `eq` and `hue` filters, because the software renderer has no equalizer. |
 | Custom video filters | Have | Settings › Advanced › Video filters, in mpv's syntax. |
-| Screenshots: to a file or the clipboard, with or without subtitles, PNG or JPEG | Have | S saves, Shift+S copies; format, subtitles, and folder in Settings › Screenshots. |
+| Screenshots: to a file or the clipboard, with or without subtitles, PNG or JPEG | Have | S or the camera button saves, Shift+S copies; the button, format, subtitles, and folder in Settings › Screenshots. |
 | Live Text | Have | Shift+T copies the text macOS's Vision framework finds in the frame, subtitles included. macOS only. |
 | Media information (the inspector) | Have | I opens codecs, size, frame rate, bitrates, decoder, dropped frames, cache, and A/V sync. |
 | HDR (EDR) | Not planned yet | Needs native GPU presentation, [plan](PLAN.md) item 13; the software renderer outputs 8-bit RGB. |

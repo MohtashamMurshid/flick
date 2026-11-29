@@ -6,6 +6,28 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Screenshot button in the player on 2026-11-29
+
+Requested by a user: a screenshot button in the player, with a setting to show or hide it. Before this change, a screenshot could only be saved with the S shortcut, the menu bar, or the command center. The player controls had no button for it.
+
+Tested on branch `feat/player-screenshot-button` from `e3425d6`. The player controls now have a camera button that saves the frame through the existing Screenshot shortcut, `Control::Shortcut(Shortcut::Screenshot)`. It uses the same folder, name, format, and subtitle settings. **Settings → Screenshots → Show screenshot button** turns it off. The setting is saved as `player.screenshot_button` and defaults to on; settings saved before it existed load as on. In the macOS HUD, the button sits after the volume slider. The right column has no room for it at the 760 px minimum window width. In the other styles it sits after Video adjustments.
+
+Checks:
+
+- `cargo fmt --all -- --check` passed.
+- `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+- The `runtime-shaders` test run passed: 141 library unit tests (1 ignored), 336 desktop unit tests (17 ignored), 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests. The desktop unit tests were run again on the final tree after the temporary driver was removed. The `--no-default-features` run passed the same library and integration tests. `defaults_match_flicks_earlier_behavior` now checks that the button defaults to on and that a saved `false` loads.
+- Rendered UI: the `runtime-shaders` debug build ran on the Mac mini with IINA's libmpv, playing the 90 s `Flick Test 1080p.mp4` clip and then paused. The screen was locked, so a temporary, uncommitted driver in `ui.rs` forced frames and set state. Captures showed:
+  - The camera button in all seven styles at the 760×500 minimum window, with nothing overflowing.
+  - The macOS HUD at 1100×740, with the button on and off.
+  - The new Settings row with its switch off and on.
+- The driver called the same control the button's click calls. That saved `Flick Test 1080p at 0.07.png`, a 1920×1080 PNG, in the configured folder. The settings file then held `"screenshot_button": false` and later `true`, written through `set_player`, which the switch also uses.
+- Not done:
+  - Nobody clicked the button or the switch, or pressed Tab to the button, in the real window.
+  - Tooltips were not captured.
+  - Nothing was checked on Windows or Linux.
+  - No shipping build was made.
+
 ### Vercel and Cloudflare follow their published design rules on 2026-11-29
 
 Reported after #16: the Vercel and Cloudflare styles did not look like either product, Vercel's sidebar showed a "Local" pill, and in fullscreen both sidebars kept a gap on the left where the traffic lights would be.

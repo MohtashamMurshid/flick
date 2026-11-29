@@ -100,6 +100,8 @@ pub struct PlayerPreferences {
     /// Where screenshots go; None is Pictures/Flick.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot_folder: Option<PathBuf>,
+    /// Show a screenshot button in the player controls.
+    pub screenshot_button: bool,
     pub controls: ControlsChoice,
     /// Keep the window above others while a video plays, as IINA can.
     pub float_while_playing: bool,
@@ -126,6 +128,7 @@ impl Default for PlayerPreferences {
             screenshot_format: ScreenshotFormat::Png,
             screenshot_subtitles: true,
             screenshot_folder: None,
+            screenshot_button: true,
             controls: ControlsChoice::Style,
             float_while_playing: false,
             queue_folder: true,
@@ -293,12 +296,16 @@ mod tests {
         assert_eq!(preferences.audio_filter_chain(), "");
         assert_eq!(preferences.video_filter_chain(""), "");
         assert_eq!(preferences.equalizer_preset(), Some("Flat"));
+        assert!(preferences.screenshot_button);
         let json = serde_json::to_string(&preferences).unwrap();
         let loaded: PlayerPreferences = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded, preferences);
         // Settings saved before these existed load as defaults.
         let old: PlayerPreferences = serde_json::from_str("{}").unwrap();
         assert_eq!(old, preferences);
+        let hidden: PlayerPreferences =
+            serde_json::from_str(r#"{"screenshot_button":false}"#).unwrap();
+        assert!(!hidden.screenshot_button);
     }
 
     #[test]
