@@ -142,6 +142,53 @@ impl Flick {
         true
     }
 
+    /// Applies the command line's options once the first video loads:
+    /// the rest of its media queued, and its start, volume, speed, files,
+    /// repeat, fullscreen, picture in picture, and play-and-exit.
+    pub(super) fn apply_launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let launch = crate::cli::launch();
+        for path in launch.media_paths().iter().skip(1) {
+            self.queue.add(path);
+        }
+        if let Some(start) = launch.start {
+            self.handle(Control::SeekTo(start), window, cx);
+        }
+        if let Some(volume) = launch.volume {
+            self.property("volume", &volume.to_string(), cx);
+        }
+        if let Some(speed) = launch.speed {
+            self.handle(Control::SetSpeed(speed), window, cx);
+        }
+        if launch.mute {
+            self.property("mute", "yes", cx);
+        }
+        if launch.repeat {
+            self.property("loop-file", "inf", cx);
+        }
+        for (file, command) in [
+            (&launch.sub_file, "sub-add"),
+            (&launch.audio_file, "audio-add"),
+        ] {
+            if let Some(path) = file
+                .as_ref()
+                .and_then(|file| std::env::current_dir().ok().map(|here| here.join(file)))
+                && let Some(path) = path.to_str()
+            {
+                self.command(&[command, path, "select"], cx);
+            }
+        }
+        if launch.play_and_exit {
+            self.sleep = Some(Sleep::EndOfQueue);
+            self.sleep_action = SleepAction::Quit;
+        }
+        if launch.fullscreen && !window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        if launch.pip && self.pip.is_none() {
+            self.handle(Control::Pip, window, cx);
+        }
+    }
+
     /// The key bookmarks are kept under: the local path, the remote video,
     /// or the stream's address.
     pub(super) fn bookmark_key(&self) -> Option<String> {

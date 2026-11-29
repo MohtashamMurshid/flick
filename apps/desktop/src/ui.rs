@@ -546,6 +546,8 @@ pub struct Flick {
     recording: Option<PathBuf>,
     /// The Messages page's lines and filters.
     messages: messages_ui::Messages,
+    /// The command line's options have been applied to the first video.
+    launch_applied: bool,
     /// Where a drag that looks around a 360° video last was.
     look_drag: Option<gpui::Point<Pixels>>,
     /// Whether this file was checked for being a 360° video.
@@ -929,6 +931,7 @@ impl Flick {
             recording: None,
             messages: Default::default(),
             look_drag: None,
+            launch_applied: false,
             view360_checked: false,
             scripts_loaded: Default::default(),
             convert: None,
@@ -1605,8 +1608,16 @@ impl Flick {
             self.resolve(flick_torrent::TorrentInput::Magnet(value.to_owned()), cx);
             return;
         }
-        // A stream address, from the command line or a playlist.
+        // A stream address or a web link, from the command line or a
+        // playlist.
         if let Some(url) = path.to_str().and_then(crate::streams::network_stream) {
+            self.open_stream(url.to_owned(), origin, window, cx);
+            return;
+        }
+        if let Some(url) = path
+            .to_str()
+            .filter(|text| matches!(flick_fetch::web_link(text), Some(Ok(_))))
+        {
             self.open_stream(url.to_owned(), origin, window, cx);
             return;
         }
@@ -3449,6 +3460,10 @@ impl Flick {
             self.file_rotation = rotation;
             self.apply_picture(cx);
         }
+        if self.file_loaded && !self.launch_applied {
+            self.launch_applied = true;
+            self.apply_launch(window, cx);
+        }
         if self.file_loaded {
             self.apply_visualization(cx);
             self.detect_view360(cx);
@@ -4757,6 +4772,15 @@ fn visible_poster_candidates(
 static OPEN_REQUESTS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 static STREAM_REQUESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Queues paths, links, and stream addresses from another launch of Flick
+/// (see `cli`), as files opened from Finder are.
+pub fn queue_open_paths(paths: Vec<PathBuf>) {
+    OPEN_REQUESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(paths);
+}
 
 /// Queues `file://` URLs (and magnet links) from the platform, and web
 /// links to play from `flick://open?url=` links.

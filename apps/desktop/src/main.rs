@@ -2,6 +2,7 @@ mod assets;
 mod awake;
 mod benchmark;
 mod cast;
+mod cli;
 #[cfg(target_os = "macos")]
 mod gpu_present;
 mod input;
@@ -82,7 +83,8 @@ fn main() -> anyhow::Result<()> {
     let first = args.next();
     if first.as_deref().is_some_and(|s| s == "--help" || s == "-h") {
         println!(
-            "Flick — desktop video player\n\nUsage: flick [MEDIA_OR_PLAYLIST]\n       flick --version\n       flick --smoke-test VIDEO\n       flick --benchmark VIDEO [--seconds N] [--size WxH] [--interval-ms N]\n\nBenchmark defaults: 300 seconds, 3840x2160, 16 ms ticks; local video, no window.\n\nShortcuts: Space play/pause · arrows seek/volume · F fullscreen · M mute\n           Ctrl/Cmd+O open · Ctrl/Cmd+L subtitles · Ctrl/Cmd+, settings · ? shortcuts\n\nRequires libmpv. See README.md for installation."
+            "Flick — desktop video player\n\n{}\n\nBenchmark defaults: 300 seconds, 3840x2160, 16 ms ticks; local video, no window.\n\nShortcuts: Space play/pause · arrows seek/volume · F fullscreen · M mute\n           Ctrl/Cmd+O open · Ctrl/Cmd+L subtitles · Ctrl/Cmd+, settings · ? shortcuts\n\nRequires libmpv. See README.md for installation.",
+            cli::USAGE
         );
         return Ok(());
     }
@@ -101,11 +103,19 @@ fn main() -> anyhow::Result<()> {
     if first.as_deref().is_some_and(|s| s == "--benchmark") {
         return benchmark::run(benchmark::Options::parse(args)?);
     }
-    let path = first.map(PathBuf::from);
+    let launch = cli::parse(first.into_iter().chain(args))?;
+    let media = launch.media_paths();
+    // A Flick already running opens them instead, as VLC's one instance.
+    if !launch.new_instance && !media.is_empty() && cli::hand_to_running(&media) {
+        return Ok(());
+    }
+    let path = media.first().cloned();
+    cli::set_launch(launch);
     let app = Application::new().with_assets(assets::Assets);
     // Finder's Open With and dropping files on the Dock icon arrive here.
     app.on_open_urls(ui::queue_open_urls);
     app.run(move |cx: &mut App| {
+        cli::listen_for_launches();
         input::init(cx);
         shutdown::init(cx);
         // ⌘Q on macOS, Ctrl+Q elsewhere. Clean up services off the UI thread
