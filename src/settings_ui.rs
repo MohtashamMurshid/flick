@@ -317,7 +317,7 @@ impl Flick {
                 div()
                     .mt_5()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Company Design Systems"),
+                    .child(t.case("Company Design Systems")),
             )
             .child(
                 div()
@@ -1796,7 +1796,7 @@ impl Flick {
                                     .child(div().size(px(6.)).rounded_full().bg(t.on_accent))
                             }),
                     )
-                    .child(div().font_weight(FontWeight::MEDIUM).child(label)),
+                    .child(div().font_weight(FontWeight::MEDIUM).child(t.case(label))),
             )
             .child(
                 div()

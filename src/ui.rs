@@ -506,6 +506,9 @@ pub struct Flick {
     dragging_slider: Option<&'static str>,
     card_menu: Option<CardMenu>,
     transfer_menu: Option<TransferMenu>,
+    /// Whether the window was fullscreen when this frame began. macOS hides
+    /// the traffic lights there, so titlebars stop leaving room for them.
+    fullscreen: bool,
     /// The show whose episodes the Shows page lists, by show key.
     selected_show: Option<String>,
     /// The next episode, counting down after the current one ends.
@@ -808,6 +811,7 @@ impl Flick {
             dragging_slider: None,
             card_menu: None,
             transfer_menu: None,
+            fullscreen: false,
             focused_card: Rc::default(),
             selected_show: None,
             up_next: None,
@@ -3594,7 +3598,7 @@ fn hint_box(t: &Theme, text: SharedString) -> Div {
         .font_family(t.font.clone())
         .text_size(t.font(12.))
         .whitespace_nowrap()
-        .child(text);
+        .child(t.case(text));
     match t.style {
         // Geist's Tooltip and PostHog's are inverted: gray-1000 or dark gray
         // with light text.
@@ -3634,6 +3638,7 @@ fn hint_box(t: &Theme, text: SharedString) -> Div {
 
 impl Render for Flick {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fullscreen = window.is_fullscreen();
         if self.quitting {
             let t = cx.theme();
             return self.window_frame(

@@ -1,7 +1,7 @@
 //! Playback view: the video surface with style-specific overlay controls.
 
 use super::{
-    chrome_ui::{notice, thumbnail, traffic_light_space},
+    chrome_ui::{flat_placeholder, notice, thumbnail},
     *,
 };
 use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_PRESETS};
@@ -481,14 +481,14 @@ impl Flick {
         let bar = match t.style {
             Style::Mac => bar
                 .px_3()
-                .child(div().w(px(traffic_light_space())))
+                .child(div().w(px(self.traffic_light_space())))
                 .when_some(controls, |d, c| d.child(div().mr_2().child(c)))
                 .child(centered_title(FontWeight::SEMIBOLD))
                 .child(back)
                 .child(div().flex_1())
                 .child(keys),
             Style::Windows => bar
-                .pl(px(8. + traffic_light_space()))
+                .pl(px(8. + self.traffic_light_space()))
                 .child(back)
                 .child(
                     div()
@@ -503,7 +503,7 @@ impl Flick {
                 .when_some(controls, |d, c| d.child(c)),
             Style::Gnome => bar
                 .px_1p5()
-                .pl(px(6. + traffic_light_space()))
+                .pl(px(6. + self.traffic_light_space()))
                 .child(back)
                 .child(centered_title(FontWeight::BOLD))
                 .child(div().flex_1())
@@ -516,7 +516,7 @@ impl Flick {
                     Style::Vercel | Style::PostHog => "/",
                     _ => "›",
                 };
-                bar.pl(px(8. + traffic_light_space()))
+                bar.pl(px(8. + self.traffic_light_space()))
                     .pr_2()
                     .child(back)
                     .child(
@@ -1124,7 +1124,9 @@ impl Flick {
                                     .gap_3()
                                     .child(match self.path.as_deref() {
                                         Some(path) => self.poster(path, &title, 44., 44., 4., cx),
-                                        None => thumbnail(&title, 44., 44., 4.),
+                                        None => {
+                                            thumbnail(&title, 44., 44., 4., flat_placeholder(t))
+                                        }
                                     })
                                     .child(
                                         v_flex()

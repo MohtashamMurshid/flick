@@ -6,6 +6,50 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Vercel and Cloudflare follow their published design rules on 2026-11-29
+
+Reported after #16: the Vercel and Cloudflare styles did not look like either product, Vercel's sidebar showed a "Local" pill, and in fullscreen both sidebars kept a gap on the left where the traffic lights would be.
+
+Tested on branch `t3/vercel-cloudflare-design-rules` from `9572f84`. Sources, read on 2026-11-29:
+
+- **Vercel:** `vercel.com/design.md`, Vercel's own design guide for agents, published 2026-08-31. Also the token values in the `vercel.com/geist/vercel-brand.css` stylesheet it links, and the Markdown versions of the Geist pages (`vercel.com/geist/<page>.md`): colors, typography, materials, button, entity, menu, switch, toggle, and empty state.
+- **Cloudflare:** the `cloudflare/kumo` repository, last commit 2026-11-24:
+  - `skills/kumo-design/SKILL.md`, Cloudflare's design rules
+  - `packages/kumo/ai/USAGE.md`
+  - `theme-kumo.css`
+  - the Sidebar, LayerCard, Button, and Text components
+  - the PageHeader and ResourceList blocks
+
+The colors from #16 already matched these files: every Kumo token converted from OKLCH gave the same sRGB value. One exception was Kumo's default text, which is `#18181b`, not `#171717`. The published rules had not been applied, and those are what changed:
+
+- **Sentence case:** this is Kumo's `heading-case` rule, and design.md asks for it for headings. Vercel and Cloudflare now use it for page titles, sidebar links, breadcrumbs, section titles, buttons, segmented controls, menu items, dialog titles, tooltips, and the style picker. Examples: "Recently added", "All videos", "Add folder…", "Delete file…". Flick, Mac, Trash, Tailscale, Picture in Picture, Now Playing, and acronyms keep their capitals. The platform styles, Linear, and PostHog are unchanged.
+- **No pill or chevron in Vercel's sidebar:** design.md rejects "a badge, pill, or rounded capsule for ordinary metadata". The chevron suggested a switcher with nothing to switch to.
+- **Flat placeholders:** a video without a poster now shows a flat `gray-100` or `kumo-recessed` tile with a gray icon, not a colored gradient. design.md rejects decorative gradients, and Kumo's first rule is semantic tokens only.
+- **A More button on cards and rows:** each card's Remove and Delete buttons became one "⋯" button beside the title. It opens the card's existing context menu, as actions sit behind menus on Geist entities and Kumo resource lists. Tab reaches it once per card. The All videos grid reserves less height per row to match, since cards lose their button row.
+- **Kumo type sizes:** page titles are 30 px semibold, the `heading` size of Kumo's PageHeader and ResourceList blocks, up from 24 px. Page descriptions are 16 px (`text-lg`), and card details are 14 px, Kumo's content size. Geist card details are 13 px (`label-13`).
+- **Fullscreen:** the room kept for the macOS traffic lights is now 0 in fullscreen, in every style's sidebar and player titlebar. `Flick::render` records `window.is_fullscreen()` for that frame.
+
+Checks:
+
+- `cargo fmt --all -- --check` passed.
+- `cargo clippy --locked --no-default-features --all-targets -- -D warnings` and `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` passed.
+- The `runtime-shaders` test run passed: 141 library unit tests (1 ignored), 336 desktop unit tests (17 ignored), 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests. The `--no-default-features` run passed the same library and integration tests.
+- New tests:
+  - `sentence_case_keeps_names_and_acronyms` checks the case rules and that only Vercel and Cloudflare change case.
+  - `tab_moves_through_a_more_button_as_one_action` checks Tab and Shift+Tab around the More button.
+  - The Cloudflare token test now expects 30 px titles.
+- Screenshots: the `runtime-shaders` debug build on the Mac mini, whose screen was locked, driven by a temporary, uncommitted driver in `ui.rs`.
+  - Vercel and Cloudflare, light and dark, on Home and Settings, with real posters drawn through IINA 1.5.1's libmpv and with placeholders.
+  - Vercel History, All videos in both styles, and the card menu opened through `open_card_menu` in each style.
+  - The macOS style on Home and All Videos, to confirm it keeps Title Case, gradients, and its Remove and Delete buttons.
+  - Two problems were found in these captures and fixed: the segmented filter and sort labels kept Title Case, and the All videos grid left the old button row's height empty under each card.
+- Fullscreen in the screenshots was simulated. The driver forced the new flag on instead of switching the window to fullscreen, which was not tried with the screen locked. The sidebar header moved to the window edge.
+- Not done:
+  - Nobody clicked the More button or pressed Tab through it in the real window.
+  - The window never entered real fullscreen.
+  - The Shows, Downloads, and Shortcuts pages were not captured in these two styles.
+  - Nothing was checked on Windows or Linux.
+
 ### Company design systems on 2026-11-29
 
 Tested branch `t3/add-tech-company-themes`, based on `ebd325f` and then rebased onto `5260f9b` (the picture-in-picture fix). After the rebase, `cargo fmt --all -- --check`, both clippy configurations with `-D warnings`, and both test runs passed again with the same counts as below; nothing was captured or played again after the rebase. It adds four interface styles beside macOS, Windows 11, and GNOME. Each follows a company's product, not just its colors.

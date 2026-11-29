@@ -6,7 +6,7 @@
 //! in-app server is `crate::remote_serve`.
 
 use super::{
-    chrome_ui::{notice, row, section_title, thumbnail},
+    chrome_ui::{flat_placeholder, notice, row, section_title, thumbnail},
     library_ui::{GridStep, card_grid, columns},
     *,
 };
@@ -1658,7 +1658,7 @@ impl Flick {
                             .text_size(t.font(12.))
                             .text_color(t.accent_text)
                             .cursor_pointer()
-                            .child(if expanded { "Show Less" } else { "Show All" })
+                            .child(t.case(if expanded { "Show Less" } else { "Show All" }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.remote_ui.expanded.remove(&id) {
                                     this.remote_ui.expanded.insert(id.clone());
@@ -1811,7 +1811,13 @@ impl Flick {
                 .overflow_hidden()
                 .bg(rgb(0x000000))
                 .child(img(image).size_full().object_fit(ObjectFit::Cover)),
-            None => thumbnail(card.title, width, height, t.card_radius),
+            None => thumbnail(
+                card.title,
+                width,
+                height,
+                t.card_radius,
+                flat_placeholder(t),
+            ),
         };
         let el = v_flex()
             .id(id.clone())
