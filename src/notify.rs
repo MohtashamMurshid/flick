@@ -3,9 +3,14 @@
 //! desktop-modules agent; callers pass plain text only (no paths, no
 //! tokens), and failures are logged, never shown.
 
+// Windows shows nothing yet, so only macOS and Linux shape the text. Tests
+// cover the helpers on every platform.
+
 /// Longest title shown, in characters.
+#[cfg(any(unix, test))]
 const TITLE_LIMIT: usize = 80;
 /// Longest body shown, in characters.
+#[cfg(any(unix, test))]
 const BODY_LIMIT: usize = 240;
 
 /// Shows a notification with a title and a body. Returns at once; the
@@ -64,6 +69,7 @@ fn command(_title: &str, _body: &str) -> Option<(&'static str, Vec<String>)> {
 }
 
 /// `display notification "<body>" with title "<title>"`, both escaped.
+#[cfg(any(target_os = "macos", test))]
 fn apple_script(title: &str, body: &str) -> String {
     format!(
         "display notification \"{}\" with title \"{}\"",
@@ -74,6 +80,7 @@ fn apple_script(title: &str, body: &str) -> String {
 
 /// The inside of an AppleScript string literal: backslashes and double
 /// quotes escaped. Run on text that has already been through [`plain`].
+#[cfg(any(target_os = "macos", test))]
 fn escape_apple_script(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
@@ -88,6 +95,7 @@ fn escape_apple_script(text: &str) -> String {
 
 /// One line of at most `limit` characters: control characters, including
 /// newlines, become spaces, runs of spaces collapse, and a cut ends in `…`.
+#[cfg(any(unix, test))]
 fn plain(text: &str, limit: usize) -> String {
     let mut line = String::with_capacity(text.len().min(limit * 4));
     for c in text.chars() {

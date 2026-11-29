@@ -313,6 +313,66 @@ async fn pairing_without_an_open_code_is_not_found() -> Result<()> {
     .await?
 }
 
+/// Sends a pair request whose body follows its headers after a pause, as a
+/// slow network or a client writing in pieces delivers it, and returns the
+/// whole reply.
+async fn pair_with_a_late_body(addr: std::net::SocketAddr, code: &str) -> Result<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let body = serde_json::to_string(&PairRequest { code: code.into() })?;
+    let mut stream = tokio::net::TcpStream::connect(addr).await?;
+    stream
+        .write_all(
+            format!(
+                "POST {} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                paths::pair(),
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // The server may already have answered; a write to a closed connection
+    // is not what this checks.
+    let _ = stream.write_all(body.as_bytes()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut reply = Vec::new();
+    stream
+        .read_to_end(&mut reply)
+        .await
+        .context("reading the reply")?;
+    Ok(String::from_utf8_lossy(&reply).into_owned())
+}
+
+/// Refusals still arrive when the body comes late. Answering before
+/// reading the body would close the connection with unread bytes, which
+/// resets it and can drop the reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_pair_request_is_answered_when_its_body_arrives_late() -> Result<()> {
+    timeout(DEADLINE, async {
+        let fixture = Fixture::new()?;
+        let running = fixture.start(Some(PairingCodes::new())).await?;
+        let addr = running.server.addr();
+        for _ in 0..3 {
+            let reply = pair_with_a_late_body(addr, "123456").await?;
+            ensure!(reply.starts_with("HTTP/1.1 404"), "{reply}");
+            ensure!(
+                reply.contains("Settings → Remote Libraries"),
+                "the message arrives: {reply}"
+            );
+        }
+        // The rest of this minute's attempts, then the limiter's refusal.
+        for _ in 3..server::UNAUTHENTICATED_PER_MINUTE {
+            ensure!(running.pair("123456").await?.status() == StatusCode::NOT_FOUND);
+        }
+        let reply = pair_with_a_late_body(addr, "123456").await?;
+        ensure!(reply.starts_with("HTTP/1.1 429"), "{reply}");
+        ensure!(reply.contains("Too many requests"), "{reply}");
+        running.server.shutdown().await;
+        Ok(())
+    })
+    .await?
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unauthenticated_routes_are_rate_limited() -> Result<()> {
     timeout(DEADLINE, async {

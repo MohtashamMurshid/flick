@@ -10,8 +10,8 @@ use flick::{
         auth,
         ids::Salt,
         protocol::{
-            self, BrowseListing, Capability, ErrorBody, FetchPhase, FetchRow, Library, ShareResult,
-            Started, TorrentInfo, TransferPhase, TransferRow, Video, paths,
+            self, BrowseListing, Capability, ErrorBody, Library, ShareResult, Started, TorrentInfo,
+            TransferPhase, TransferRow, Video, paths,
         },
         server::{Server, ServerConfig, Sources},
         transfers::{
@@ -20,6 +20,9 @@ use flick::{
     },
     torrent::{SharedTorrent, TorrentInput, TransferConfig, TransferSession},
 };
+// Only the Unix-only `flick-serve` test reads fetch rows.
+#[cfg(unix)]
+use flick::remote::protocol::{FetchPhase, FetchRow};
 use reqwest::{Method, StatusCode, header};
 use serde_json::json;
 use std::{
