@@ -42,6 +42,33 @@ Tested on branch `t3/update-banner` from `53ef82b`, on the Mac mini (macOS 27.2)
   - Light mode, other styles, Windows, and Linux were not captured. The notice is the shared `notice()` used by the other library notices.
   - No shipping build was made.
 
+### CI runs only when the build changes on 2026-11-29
+
+Requested by the user: stop spending CI time on builds that nothing changed, cache better, and build releases only when releasing.
+
+Measured on run `46255917788` (PR #18 at `861f487`, a typical push before this change):
+
+- **Per push:** the seven jobs took about 46 job-minutes. Every commit on a pull request ran twice, once for `push` and once for `pull_request`, so about 92 job-minutes.
+- **Release builds:** in the three Rust jobs, `cargo build --release` took 216 s on Linux, 288 s on macOS, and 342 s on Windows, about half of each job. The redundant `cargo check` took 10 s, 32 s, and 45 s.
+- **Packaging:** the macOS package job took 11 minutes, 525 s of it the release build.
+- **Caches:** the repository held 18 caches, 15.7 GB in total, which is over GitHub's 10 GB allowance. Most were copies of main's caches saved by branches and pull requests, about 1.3 GB per Rust job.
+
+What changed:
+
+- **`ci.yml` (Native builds)**
+  - Runs on pull requests, and on pushes to main only. Branch pushes no longer run it a second time.
+  - Starts only when `src/`, `tests/`, `assets/`, `docs/brand/` (the icon is compiled in), `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, or the workflow change.
+  - The `cargo check` step is gone, because clippy type-checks every target.
+  - The release build runs only when the workflow is started by hand.
+  - Only main saves caches.
+- **`package-macos.yml`:** the macOS package job moved here. It runs only when `scripts/package-macos.sh`, `scripts/make-test-video.sh`, `packaging/macos/`, `src/playback.rs`, `src/smoke.rs`, or the workflow change, or when started by hand. `release.yml` still packages and smoke-tests every release before publishing.
+- **Estimate (from the timings above, not measured):** about 19 job-minutes per pull request commit that changes code, and none for documentation, website, or changeset changes.
+
+Checks:
+
+- actionlint 1.7.12 with ShellCheck 0.11.0 passed on all four workflows. Ruby's YAML parser loads them with the expected triggers and jobs.
+- Not yet run on GitHub. This pull request changes both workflow files, so both run on it once. Path filtering is only proven when a later documentation-only pull request starts no Native builds run.
+
 ### Website at flick.mohtasham.dev on 2026-11-29
 
 Requested by the user: a website for Flick, hosted on Vercel at flick.mohtasham.dev, with a download section that matches the release setup above. The site lives in `website/`: an Astro 7.4.12 static site with one landing page and a 404 page. It is the Vercel project `flick` in the `mohtashams-projects` team, deployed with `vercel deploy --prod` from `website/`. [website/README.md](../website/README.md) describes it.

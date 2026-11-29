@@ -134,7 +134,7 @@ Player keys can be changed on the Keyboard Shortcuts page. The [user guide](docs
 
 ## Platform status
 
-CI builds, lints, and tests Flick on Linux, Windows, and macOS for every push. On macOS it also packages an ad-hoc signed app and DMG and plays a test video with the bundled libmpv. Releases carry that DMG for Apple silicon; Intel Mac builds and Windows and Linux installers are still to come. [Releasing](docs/RELEASING.md) explains versions, changesets, and how a release is made. [Validation](docs/VALIDATION.md) separates passing tests, desktop builds, and real interactive playback for each platform.
+CI lints and tests Flick on Linux, Windows, and macOS for each pull request and merge that changes the code; documentation and website changes skip it. Every release, and every change to the packaging, also builds the ad-hoc signed app and DMG and plays a test video with the bundled libmpv. Releases carry that DMG for Apple silicon; Intel Mac builds and Windows and Linux installers are still to come. [Releasing](docs/RELEASING.md) explains versions, changesets, and how a release is made. [Validation](docs/VALIDATION.md) separates passing tests, desktop builds, and real interactive playback for each platform.
 
 To build a standalone macOS app that carries its own libmpv:
 
