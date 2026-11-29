@@ -3410,8 +3410,13 @@ impl Flick {
             {
                 next.position = target;
             }
-            changed |= (self.view == View::Player
-                && (self.snapshot.position - next.position).abs() > 0.01)
+            // The position is drawn only on the controls and in panels, so
+            // with both hidden a playing video's interface stays as it is:
+            // the video itself is on its own layer (see `gpu_present`), and
+            // GPUI need not lay out and paint the window five times a second.
+            let position_shown = self.view == View::Player
+                && (self.controls_fade.visible() || self.menu.is_some() || self.scrubbing);
+            changed |= (position_shown && (self.snapshot.position - next.position).abs() > 0.01)
                 || self.snapshot.paused != next.paused
                 || self.snapshot.duration != next.duration;
             if (next.position - self.position_moved.0).abs() > 0.01 || next.paused {
