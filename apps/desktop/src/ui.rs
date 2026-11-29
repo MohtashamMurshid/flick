@@ -6,6 +6,8 @@ mod fetch_ui;
 mod library_files_ui;
 #[path = "library_ui.rs"]
 mod library_ui;
+#[path = "network_ui.rs"]
+mod network_ui;
 #[path = "onboarding_ui.rs"]
 mod onboarding_ui;
 #[path = "overlays_ui.rs"]
@@ -114,6 +116,7 @@ enum Page {
     Videos,
     History,
     Shows,
+    Network,
     Downloads,
     Settings,
     Shortcuts,
@@ -126,6 +129,7 @@ impl Page {
             Self::Videos => "All Videos",
             Self::History => "History",
             Self::Shows => "Shows",
+            Self::Network => "Network",
             Self::Downloads => "Downloads",
             Self::Settings => "Settings",
             Self::Shortcuts => "Keyboard Shortcuts",
@@ -139,6 +143,9 @@ impl Page {
             Self::Videos => "Every video in your library.",
             Self::History => "What you have watched, newest first.",
             Self::Shows => "Episodes grouped into series and seasons.",
+            Self::Network => {
+                "Browse local media servers, shared folders, internet radio, and podcasts."
+            }
             Self::Downloads => "Torrents and links you are downloading or sharing.",
             Self::Settings => "Appearance, playback, transfers, and remote libraries.",
             Self::Shortcuts => "Keys for the player and the library.",
@@ -384,6 +391,7 @@ pub struct Flick {
     native_picture: bool,
     library_ui_state: library_ui::LibraryUiState,
     library_files_state: library_files_ui::LibraryFilesUiState,
+    network_ui: network_ui::NetworkUi,
     /// Remote libraries; everything for that feature lives inside it.
     remote: crate::remote_client::RemoteState,
     /// First-launch setup state; everything for that flow lives inside it.
@@ -642,6 +650,7 @@ impl Flick {
         let store = Store::load();
         crate::theme::apply(cx, &store.data.appearance);
         let search_input = cx.new(TextInput::new);
+        let network_ui = network_ui::NetworkUi::new(cx);
         let palette_input = cx.new(|cx| {
             TextInput::with_placeholder(cx, "Search videos and commands, or paste a link")
                 .with_size(17.)
@@ -803,6 +812,7 @@ impl Flick {
                 View::Library
             },
             page: Page::Home,
+            network_ui,
             video_filter: VideoFilter::All,
             search_open: false,
             search_menu: false,
@@ -1604,18 +1614,29 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.quitting {
-            return;
-        }
-        // Opens still on their way, local or remote, must not replace this.
-        self.open_generation = self.open_generation.wrapping_add(1);
         let title = match flick_fetch::web_link(&url) {
             Some(Ok(link)) => format!("{} video", link.site()),
             _ => url.clone(),
         };
+        self.open_titled_stream(url, title, origin, window, cx);
+    }
+
+    fn open_titled_stream(
+        &mut self,
+        url: String,
+        title: String,
+        origin: player_ui::Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.quitting {
+            return false;
+        }
+        // Opens still on their way, local or remote, must not replace this.
+        self.open_generation = self.open_generation.wrapping_add(1);
         self.persist();
         let Some(player) = &self.player else {
-            return;
+            return false;
         };
         set_network_profile(player, None);
         if let Ok(tools) = flick_fetch::ytdlp::Tools::discover()
@@ -1624,17 +1645,21 @@ impl Flick {
             let _ =
                 player.set_optional_property("script-opts", &format!("ytdl_hook-ytdl_path={path}"));
         }
-        match player.load(&url) {
+        let result = player.load(&url);
+        let source = Source::Stream { url, title };
+        let opened = match result {
             Ok(()) => {
-                self.begin_playback(Source::Stream { url, title }, 0., true, origin, window, cx);
+                self.begin_playback(source, 0., true, origin, window, cx);
                 self.show_status("Streaming; nothing is saved");
+                true
             }
-            Err(error) => self.open_refused(
-                &Source::Stream { url, title },
-                format!("Could not play this link. {error:#}"),
-            ),
-        }
+            Err(error) => {
+                self.open_refused(&source, format!("Could not play this link. {error:#}"));
+                false
+            }
+        };
         cx.notify();
+        opened
     }
 
     /// Plays a video from a paired remote library. Resumes where it was
@@ -2646,6 +2671,7 @@ impl Flick {
         ]
         .into_iter()
         .chain(self.preference_fields.all())
+        .chain(self.network_ui.inputs())
         .any(|input| input.read(cx).focused(window))
     }
 
@@ -2843,6 +2869,8 @@ impl Flick {
             return Duration::from_millis(500);
         }
         self.poll_library_files(window, cx);
+        self.poll_network(window, cx);
+        let on_network = self.view == View::Library && self.page == Page::Network;
         self.remote.set_local_folder(&self.download_folder);
         self.remote.poll_transfers(
             &self.store.data,
@@ -2957,7 +2985,7 @@ impl Flick {
             self.subtitle_position = subtitle_position;
         }
         let Some(player) = &self.player else {
-            return Duration::from_millis(500);
+            return Duration::from_millis(if on_network { 75 } else { 500 });
         };
         let mut changed = false;
         let mut errors = Vec::new();
@@ -3112,6 +3140,8 @@ impl Flick {
         // state, controls, and the timeline.
         if self.playing() || self.open_delay.pending() || self.buffering_delay.pending() {
             Duration::from_millis(50)
+        } else if on_network {
+            Duration::from_millis(75)
         } else if self.view == View::Player {
             Duration::from_millis(150)
         } else {
@@ -3237,6 +3267,9 @@ impl Flick {
         self.close_menus();
         if page == Page::Downloads {
             self.send(ServiceCommand::Load, cx);
+        }
+        if page == Page::Network {
+            self.open_network_page(window, cx);
         }
         cx.notify();
     }
@@ -3768,7 +3801,9 @@ impl Flick {
         match source {
             Source::Local(path) => self.open(path, origin, window, cx),
             Source::Remote(remote) => self.open_remote(remote, origin, window, cx),
-            Source::Stream { url, .. } => self.open_stream(url, origin, window, cx),
+            Source::Stream { url, title } => {
+                self.open_titled_stream(url, title, origin, window, cx);
+            }
         }
     }
 

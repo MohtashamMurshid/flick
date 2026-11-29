@@ -6,6 +6,27 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Desktop Network page on 2026-11-30
+
+- **Formatting and lint:** `cargo fmt --all -- --check` and
+  `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings`
+  passed on Apple silicon macOS with Rust 1.99.0.
+- **Workspace tests:** `cargo test --locked --features runtime-shaders --all-targets`
+  passed 700 tests, with 24 ignored.
+- **Backend tests:** The 15 `flick-network` tests covered SSDP reply parsing,
+  DNS-SD share records, paged UPnP browsing, Radio Browser requests and click
+  reports, and podcast search and feeds. They used generated data and loopback.
+- **Desktop tests:** 430 passed, with 20 ignored. The new tests covered fast and
+  delayed results, cancellation, retry, UPnP resource selection, share
+  deduplication, ordering 10,000 radio results, local artwork bytes, and
+  favorites and subscriptions surviving a settings save and reload.
+- **Desktop build:** `cargo build --locked --features runtime-shaders --package flick`
+  passed with the development shader feature.
+
+The Network page was not exercised in a window. Live local discovery, system
+share mounting, the public directories, interactive playback, keyboard focus,
+and layout at different window sizes and text scales remain unverified.
+
 ### Playback remote crate on 2026-11-30
 
 Backend checks passed on Apple silicon with Rust 1.99.0.

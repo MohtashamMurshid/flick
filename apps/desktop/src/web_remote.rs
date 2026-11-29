@@ -115,6 +115,10 @@ impl WebRemote {
         }
     }
 
+    #[expect(
+        dead_code,
+        reason = "The desktop does not publish web remote posters yet"
+    )]
     pub fn set_poster(&self, id: &str, png: Vec<u8>) {
         self.handle.set_poster(id, png);
     }

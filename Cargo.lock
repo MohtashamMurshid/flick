@@ -2221,10 +2221,12 @@ version = "0.1.2"
 dependencies = [
  "anyhow",
  "block2",
+ "chrono",
  "directories",
  "flick-control",
  "flick-core",
  "flick-fetch",
+ "flick-network",
  "flick-remote",
  "flick-torrent",
  "fs2",

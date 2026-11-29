@@ -27,6 +27,15 @@ Type in the search field to filter local videos. Press Enter for download result
 
 The Linux file picker uses the desktop portal. Drag and drop and command-line paths still work when no portal service is running.
 
+## Network
+
+Open **Network** under **Library** in the sidebar.
+
+- **Media Servers** finds UPnP and DLNA servers on your local network. Choose a server, browse its folders, then choose a video or song to stream. **Search Again** looks for servers that have joined the network.
+- **Shared Folders** finds hosts that advertise SMB, AFP, NFS, WebDAV, or SFTP. **Connect** hands the address to your system. After the share mounts, add it to your library like any other folder.
+- **Internet Radio** shows popular stations from Radio Browser. Search by station name or choose a station to listen. Use **Favorite** to save a station and keep it at the top of the list.
+- **Podcasts** searches the iTunes directory. Choose **Subscribe** to save a feed. Clear the search to see your subscriptions, choose a podcast to open its episodes, then choose an episode to stream.
+
 ## Playback
 
 Flick plays video inside its window with libmpv: play and pause, seeking, volume and mute, playback speed, frame stepping, chapters, an A–B loop, repeat, a queue, screenshots, fullscreen, picture in picture, audio and subtitle tracks with their delays, external subtitle and audio files, and resume positions. Playback controls appear after media loads. While a video plays, its controls hide after 2.5 seconds without pointer movement, and subtitles move above the controls whenever they show. Turn hiding off in **Settings → Playback**. [IINA parity](IINA_PARITY.md) compares the player with IINA's.
