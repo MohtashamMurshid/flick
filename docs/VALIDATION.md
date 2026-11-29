@@ -233,6 +233,21 @@ Tested on `fix-34b` on the Mac mini:
   - The spinner still draws the "skip 10 s" glyph, which #33 replaces.
   - No shipping build (full Xcode) and no interactive playback.
 
+#### Council round 3 fixes
+
+GPT Sol blocked round 3 on `2a5669d` at 8/10. Two of its findings are fixed here, on branch `t3/polish-library-states`, with `runtime-shaders`:
+- **A retry that worked with nothing to list.** It kept "Downloads are unavailable" and "Retrying…" with the old reason for the rest of the indicator's minimum, including above link or remote rows. `downloads_view` now holds the indicator only for a first check ("Checking saved downloads…"). A retry's indicator is the notice that was already up, so it goes the moment the retry works.
+- **A rejection queued before Retry.** A magnet or share sent while Downloads was unavailable is rejected with the startup reason. If Retry was pressed before that event arrived, the state already said Checking, so the rejection came through as a second banner. `event_banner` also drops a repeat of the reason the running retry was chosen for.
+
+Not changed:
+- **"Adding videos…" carried to another page.** If an import settles during its hold and the user changes page, the import notice can show on the new page for the rest of the hold, under 400 ms. The import isn't tied to a page.
+- **Pressing the busy Retry button moves focus to the window.** Every focusable button does that on a pointer press, so the busy one behaves like the rest.
+
+Checks:
+- **Static checks:** `cargo fmt --all` passed. `cargo clippy --locked --all-targets -- -D warnings` passed with `--features runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --locked --features runtime-shaders --package flick` passed: 141 library tests, 369 desktop tests (17 ignored), and the integration suites. `a_settled_check_replaces_the_indicator_at_once` now expects a retry that worked with no rows to drop the notice. The `event_banner` test covers a rejection arriving while a retry checks.
+- **Not done:** no captures for this pass. Both cases last under 400 ms or depend on event order, and are covered by the tests.
+
 ### Shorter README with a dark macOS screenshot on 2026-11-29
 
 Requested by the user: show the new macOS look in dark mode and cut the README's text.

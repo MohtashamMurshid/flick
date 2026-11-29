@@ -817,9 +817,12 @@ pub(super) enum DownloadsView {
 /// and `rows` whether this computer has transfers to list.
 ///
 /// A settled answer replaces the indicator at once: a failure, with its
-/// current reason and Retry, or transfers to list. Only an empty answer
-/// waits out the indicator's minimum, so a spinner never flashes before
-/// "No transfers yet".
+/// current reason and Retry, transfers to list, or a retry that worked.
+/// Only an empty answer to a first check waits out the indicator's
+/// minimum, so "Checking saved downloads…" never flashes before "No
+/// transfers yet". A retry's indicator is the notice that was already up,
+/// so nothing flashes when it goes, and keeping it would say downloads
+/// are unavailable after they came back.
 fn downloads_view(
     local: &DownloadsEmpty,
     rows: bool,
@@ -828,7 +831,9 @@ fn downloads_view(
 ) -> DownloadsView {
     let check = match local {
         _ if local.checking() => Some(local),
-        DownloadsEmpty::Empty if shown && !rows => last_check,
+        DownloadsEmpty::Empty if shown && !rows => {
+            last_check.filter(|check| matches!(check, DownloadsEmpty::Restoring))
+        }
         _ => None,
     };
     match (check, local) {
@@ -1261,7 +1266,11 @@ impl Flick {
         let events = self.services.drain().collect::<Vec<_>>();
         let changed = !events.is_empty();
         for event in events {
-            let banner = event_banner(&event, &self.transfer_availability);
+            let banner = event_banner(
+                &event,
+                &self.transfer_availability,
+                self.library_ui_state.transfers_retry.as_deref(),
+            );
             match event {
                 ServiceEvent::Search {
                     generation,
@@ -6072,9 +6081,14 @@ fn unavailable_hint(message: &str) -> Option<&'static str> {
 /// turns away every command after it (a magnet, a share, the rest) with
 /// its own message, and the unavailable state already says that, with
 /// Retry, so those don't repeat it.
+///
+/// `retry` is the reason a running retry was chosen for: a command sent
+/// before Retry is rejected with that reason, and its event can arrive
+/// after the state already says Checking.
 fn event_banner(
     event: &ServiceEvent,
     availability: &crate::services::TransferAvailability,
+    retry: Option<&str>,
 ) -> Option<String> {
     let error = match event {
         ServiceEvent::Resolved(Err(error))
@@ -6082,7 +6096,9 @@ fn event_banner(
         | ServiceEvent::Error(error) => error,
         _ => return None,
     };
-    (!repeats_unavailable(availability, error)).then(|| error.clone())
+    let repeat = repeats_unavailable(availability, error)
+        || retry.is_some_and(|reason| reason.trim() == error.trim());
+    (!repeat).then(|| error.clone())
 }
 
 /// Whether `error` only repeats why downloads are unavailable.
@@ -6621,29 +6637,43 @@ mod tests {
             // The same text with a trailing newline is still a repeat.
             Event::Shared(Err(format!("{message}\n"))),
         ] {
-            assert_eq!(event_banner(&event, &unavailable), None);
+            assert_eq!(event_banner(&event, &unavailable, None), None);
+            // A rejection queued before Retry, arriving while it checks.
+            assert_eq!(
+                event_banner(&event, &TransferAvailability::Checking, Some(message)),
+                None
+            );
         }
         // Their own failures still get the banner.
         assert_eq!(
             event_banner(
                 &Event::Resolved(Err("Not a magnet link".into())),
-                &unavailable
+                &unavailable,
+                None
             ),
             Some("Not a magnet link".into())
         );
         assert_eq!(
-            event_banner(&Event::Shared(Err("Nothing to share".into())), &unavailable),
+            event_banner(
+                &Event::Shared(Err("Nothing to share".into())),
+                &unavailable,
+                None
+            ),
             Some("Nothing to share".into())
         );
         // With downloads available, nothing is a repeat.
         assert_eq!(
             event_banner(
                 &Event::Resolved(Err(message.into())),
-                &TransferAvailability::Ready
+                &TransferAvailability::Ready,
+                None
             ),
             Some(message.into())
         );
-        assert_eq!(event_banner(&Event::ResolveCancelled, &unavailable), None);
+        assert_eq!(
+            event_banner(&Event::ResolveCancelled, &unavailable, None),
+            None
+        );
     }
 
     /// A settled check replaces the indicator at once, even inside its
@@ -6686,15 +6716,12 @@ mod tests {
             downloads_view(&DownloadsEmpty::Empty, true, true, Some(&restoring)),
             DownloadsView::Empty
         );
-        // An empty answer keeps the indicator its minimum.
+        // So does one that worked with nothing to list: downloads are back.
         assert_eq!(
             downloads_view(&DownloadsEmpty::Empty, false, true, Some(&retrying)),
-            DownloadsView::Unavailable {
-                message: "Old reason".into(),
-                retrying: true,
-                spinner: true,
-            }
+            DownloadsView::Empty
         );
+        // An empty answer to a first check keeps the indicator its minimum.
         assert_eq!(
             downloads_view(&DownloadsEmpty::Empty, false, true, Some(&restoring)),
             DownloadsView::Restoring
