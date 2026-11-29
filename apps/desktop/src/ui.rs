@@ -1,3 +1,5 @@
+#[path = "cast_ui.rs"]
+mod cast_ui;
 #[path = "chrome_ui.rs"]
 mod chrome_ui;
 #[path = "convert_ui.rs"]
@@ -212,6 +214,7 @@ enum Menu {
     Bookmarks,
     /// Convert / Save.
     Convert,
+    Cast,
 }
 
 /// The state of an OpenSubtitles search in the player.
@@ -373,6 +376,7 @@ enum Control {
     Convert,
     Keys,
     DismissError,
+    Cast,
     Library,
     AddVideos,
     AddFolder,
@@ -402,6 +406,7 @@ pub struct Flick {
     /// What is playing. Read through [`Self::source`], set through
     /// [`Self::set_source`].
     source: Option<Source>,
+    cast: cast_ui::CastUi,
     frame: Option<Arc<RenderImage>>,
     video_frame: Entity<VideoFrameView>,
     /// The GPU presentation surface, where the platform has one. Frames
@@ -659,6 +664,7 @@ impl Flick {
             return;
         }
         self.quitting = true;
+        self.cast.shutdown();
         self.services.begin_shutdown();
         self.remote.shutdown();
         self.discovery.shutdown();
@@ -819,6 +825,7 @@ impl Flick {
             discovery: Default::default(),
             keep: Default::default(),
             remote_ui: Default::default(),
+            cast: Default::default(),
             serve: Default::default(),
             updates: Default::default(),
             update: None,
@@ -1397,10 +1404,14 @@ impl Flick {
 
     fn persist(&mut self) {
         if let Some(player) = &self.player {
-            let s = player.snapshot();
+            let mut s = player.snapshot();
             self.store.data.volume = s.volume;
             self.store.data.muted = s.muted;
             self.store.data.speed = s.speed;
+            if let Some(playing) = self.cast.session.state.playback() {
+                s.position = playing.position;
+                s.duration = playing.duration;
+            }
             if self.file_loaded && self.pending_resume == 0. {
                 if let Some(remote) = self.remote_source() {
                     // The listing's duration covers streams libmpv cannot size.
@@ -1504,7 +1515,7 @@ impl Flick {
     /// Whether the GPU layer shows the picture, so the player paints
     /// nothing opaque over the video area.
     pub(super) fn native_picture_shown(&self) -> bool {
-        self.native_picture && self.native_video.is_some()
+        self.native_picture && self.native_video.is_some() && !self.cast_holds_player()
     }
 
     /// Shows or hides the GPU layer to match the player: shown wherever this
@@ -1513,6 +1524,7 @@ impl Flick {
         if let Some(native) = &self.native_video {
             native.set_visible(
                 !self.quitting
+                    && !self.cast_holds_player()
                     && self.native_picture
                     && (self.pip.is_some() || self.view == View::Player),
             );
@@ -2005,6 +2017,7 @@ impl Flick {
         cx: &mut Context<Self>,
     ) {
         self.refresh_recent_menu(cx);
+        self.leave_cast(false);
         self.thumbnails.idle_close();
         self.poster_requests.clear();
         self.poster_queue.clear();
@@ -2742,7 +2755,7 @@ impl Flick {
                 format_time(self.snapshot.duration)
             ));
         } else {
-            let max = f64::from(self.store.data.player.max_volume);
+            let max = self.playback_volume_limit();
             let volume = (self.snapshot.volume + f64::from(units)).clamp(0., max);
             self.property("volume", &volume.to_string(), cx);
             self.show_status(format!("Volume {volume:.0}%"));
@@ -2970,6 +2983,9 @@ impl Flick {
     /// Asks for the frame at `time` for the timeline preview, unless the
     /// last request was for the same spot (about a pixel's worth of time).
     pub(super) fn request_preview(&mut self, time: f64) {
+        if self.cast_holds_player() {
+            return;
+        }
         let Some(path) = self.path.clone() else {
             return;
         };
@@ -3005,6 +3021,7 @@ impl Flick {
         self.poll_library_files(window, cx);
         self.poll_network(window, cx);
         let on_network = self.view == View::Library && self.page == Page::Network;
+        let cast_changed = self.follow_cast(cx);
         self.remote.set_local_folder(&self.download_folder);
         self.remote.poll_transfers(
             &self.store.data,
@@ -3121,7 +3138,7 @@ impl Flick {
         let Some(player) = &self.player else {
             return Duration::from_millis(if on_network { 75 } else { 500 });
         };
-        let mut changed = false;
+        let mut changed = cast_changed;
         let mut errors = Vec::new();
         let mut ended = None;
         // Once a remote file has loaded or failed, libmpv no longer needs
@@ -3150,6 +3167,7 @@ impl Flick {
         }
         if self.last_snapshot.elapsed() >= Duration::from_millis(200) || changed {
             let mut next = player.snapshot();
+            self.cast.apply_snapshot(&mut next);
             // The decoder may land on an earlier keyframe during a drag. Keep
             // the thumb at the pointer until release sends the exact seek.
             if self.scrubbing
@@ -3181,7 +3199,10 @@ impl Flick {
             changed = true;
         }
         // Frames arrive from the render thread; see `present`.
-        let target = if self.file_loaded && (self.view == View::Player || pip_target.is_some()) {
+        let target = if self.file_loaded
+            && !self.cast_holds_player()
+            && (self.view == View::Player || pip_target.is_some())
+        {
             let bounds = self.video_bounds.get();
             let width = f32::from(bounds.size.width).max(1.);
             let height = f32::from(bounds.size.height).max(1.);
@@ -3332,27 +3353,31 @@ impl Flick {
     }
 
     fn command(&mut self, args: &[&str], cx: &mut Context<Self>) {
-        if self.quitting {
+        if self.quitting || self.cast_command(args, cx) {
             return;
         }
         if let Some(player) = &self.player {
             if let Err(error) = player.command(args) {
                 self.error = Some(error.to_string());
             }
-            self.snapshot = player.snapshot();
+            if !self.cast_holds_player() {
+                self.snapshot = player.snapshot();
+            }
         }
         cx.notify();
     }
 
     fn property(&mut self, name: &str, value: &str, cx: &mut Context<Self>) {
-        if self.quitting {
+        if self.quitting || self.cast_property(name, value, cx) {
             return;
         }
         if let Some(player) = &self.player {
             if let Err(error) = player.set_property(name, value) {
                 self.error = Some(error.to_string());
             }
-            self.snapshot = player.snapshot();
+            if !self.cast_holds_player() {
+                self.snapshot = player.snapshot();
+            }
         }
         cx.notify();
     }
@@ -3459,6 +3484,7 @@ impl Flick {
                     let _ = window.drop_image(image);
                 }
                 self.persist();
+                self.leave_cast(true);
                 // Picture in picture keeps playing while the library is used.
                 if self.pip.is_none() {
                     self.property("pause", "yes", cx);
@@ -3508,7 +3534,7 @@ impl Flick {
                 } else {
                     5.
                 };
-                let max = f64::from(self.store.data.player.max_volume);
+                let max = self.playback_volume_limit();
                 let volume = (self.snapshot.volume + delta).clamp(0., max);
                 self.property("volume", &volume.to_string(), cx);
                 if volume > 100. {
@@ -3541,7 +3567,8 @@ impl Flick {
                 cx.notify();
             }
             Control::WindowSize(factor) => self.size_window(factor, window, cx),
-            Control::Pip => self.toggle_pip(window, cx),
+            Control::Pip if !self.cast_holds_player() => self.toggle_pip(window, cx),
+            Control::Cast => self.toggle_cast_panel(window, cx),
             Control::DismissError => {
                 self.error = None;
                 cx.notify();
@@ -4339,6 +4366,11 @@ impl Flick {
             return;
         }
         if key == "escape" {
+            if self.menu == Some(Menu::Cast) {
+                self.close_cast_panel(window, cx);
+                cx.stop_propagation();
+                return;
+            }
             if window.is_fullscreen() {
                 window.toggle_fullscreen();
             } else if self.menu.is_none() && self.view == View::Library && self.search_open {
@@ -4380,7 +4412,9 @@ impl Flick {
             let ratio = f32::from(x - bounds.origin.x) / f32::from(bounds.size.width);
             let target = ratio.clamp(0., 1.) as f64 * self.snapshot.duration;
             self.scrub_target = Some(target);
-            if let Some(player) = &self.player {
+            if self.cast_holds_player() {
+                self.snapshot.position = target;
+            } else if let Some(player) = &self.player {
                 if let Err(error) = player.seek(target, false) {
                     self.error = Some(error.to_string());
                 }
@@ -4393,6 +4427,7 @@ impl Flick {
     fn finish_scrub(&mut self, cx: &mut Context<Self>) {
         self.scrubbing = false;
         if let Some(target) = self.scrub_target.take()
+            && !self.control_cast(crate::cast::Control::Seek(target), cx)
             && let Some(player) = &self.player
             && let Err(error) = player.seek(target, true)
         {
@@ -4407,7 +4442,7 @@ impl Flick {
         if bounds.size.width > px(0.) {
             let value =
                 (f32::from(x - bounds.origin.x) / f32::from(bounds.size.width)).clamp(0., 1.);
-            let max = self.store.data.player.max_volume as f32;
+            let max = self.playback_volume_limit() as f32;
             self.property("volume", &(value * max).round().to_string(), cx);
         }
     }

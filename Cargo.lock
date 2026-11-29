@@ -2223,6 +2223,7 @@ dependencies = [
  "block2",
  "chrono",
  "directories",
+ "flick-cast",
  "flick-control",
  "flick-core",
  "flick-fetch",

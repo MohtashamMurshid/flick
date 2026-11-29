@@ -668,7 +668,11 @@ impl Flick {
         let hud = self.controls_fade.frame(window);
         let show = self.controls_fade.visible();
         let leaving = show && self.controls_fade.target() == 0.;
-        self.follow_timeline_preview(show && self.file_loaded, window, t.reduce_motion);
+        self.follow_timeline_preview(
+            show && self.file_loaded && !self.cast_holds_player(),
+            window,
+            t.reduce_motion,
+        );
         // Picture in picture draws the pill, and asks for its own frames.
         let buffering = if self.pip.is_none() {
             self.buffering_fade.frame(window)
@@ -917,6 +921,8 @@ impl Flick {
                     if this.accepts_video_double_click() {
                         window.toggle_fullscreen();
                     }
+                } else if this.menu == Some(Menu::Cast) {
+                    this.close_cast_panel(window, cx);
                 } else if this.menu.take().is_some() {
                     cx.notify();
                 }
@@ -944,13 +950,15 @@ impl Flick {
                         )),
                 )
             })
-            .when(self.pip.is_none(), |d| {
+            .when(self.pip.is_none() && !self.cast_holds_player(), |d| {
                 // Keep the retained surface out of the placeholder's flex row.
                 d.child(div().absolute().inset_0().child(self.video_frame.clone()))
             })
-            .when(!self.picture_shown() && self.pip.is_none(), |d| {
-                d.children(self.open_status(cx))
-            })
+            .children(self.cast_overlay(cx))
+            .when(
+                !self.picture_shown() && self.pip.is_none() && !self.cast_holds_player(),
+                |d| d.children(self.open_status(cx)),
+            )
     }
 
     /// What the player shows before its first picture: nothing for a fast
@@ -1184,6 +1192,7 @@ impl Flick {
     fn player_titlebar(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.theme();
         let title = self.source().map(Source::title).unwrap_or_default();
+        let cast_available = self.file_loaded && self.source().is_some();
         let labels = self.store.data.appearance.show_labels;
         let back = if labels {
             self.overlay_label_button("player-back", "arrow-left", "Library", Control::Library, cx)
@@ -1234,6 +1243,9 @@ impl Flick {
                 .absolute()
                 .size_full(),
             )
+            .when(cast_available, |d| {
+                d.child(self.overlay_button("player-cast", "monitor", "Play on", Control::Cast, cx))
+            })
             .child(queue)
             .child(info)
             .child(keys);
@@ -1276,10 +1288,11 @@ impl Flick {
                 linear_color_stop(rgba(0x00000000), 1.),
             ));
         let centered_title = |weight| {
+            let inset = if cast_available { 164. } else { 120. };
             div()
                 .absolute()
-                .left(px(120.))
-                .right(px(120.))
+                .left(px(inset))
+                .right(px(inset))
                 .text_center()
                 .font_weight(weight)
                 .overflow_hidden()
@@ -1703,7 +1716,7 @@ impl Flick {
     fn volume_slider(&self, width: f32, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.theme();
         let volume_bounds = self.volume_bounds.clone();
-        let max = f64::from(self.store.data.player.max_volume);
+        let max = self.playback_volume_limit();
         let volume = (self.snapshot.volume / max).clamp(0., 1.) as f32;
         let style = self.controls_style(cx);
         let company = style.is_company();
@@ -2543,6 +2556,7 @@ impl Flick {
             Menu::SleepTimer => "Sleep timer",
             Menu::Bookmarks => "Bookmarks",
             Menu::Convert => "Convert / Save",
+            Menu::Cast => return Some(self.cast_panel(cx)),
         };
         let option = |id: SharedString, label: String, selected: bool| {
             let id = ElementId::from(id);
@@ -2578,6 +2592,7 @@ impl Flick {
                     .child(title),
             );
         match menu {
+            Menu::Cast => unreachable!(),
             Menu::Tracks => {
                 // Remote videos only, first so it is never below the fold:
                 // switching reloads at the current position.

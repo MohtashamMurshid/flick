@@ -56,6 +56,16 @@ The buttons above and beside the timeline open panels:
 
 Repeat, the subtitle delays, the second subtitle track, and the Video panel last until another video opens; reopening the same video, or a quality switch on a remote video, keeps them. Videos with rotation metadata, such as phone recordings, play upright.
 
+### Play on a TV
+
+Open a video, then choose **Play on** (monitor icon in the title bar). Flick looks for Google Cast and DLNA TVs on the local network. Choose a TV to start from the current position, or choose **Search Again** to scan again.
+
+The timeline and the play, pause, seek, and volume controls follow the TV. Choose **This Mac** or **This PC** to stop casting and continue on the computer. Going back to the library stops casting and saves the last reported position.
+
+For Google Cast, an MP4 with H.264 video and AAC audio works on most receivers. Flick can send an external SRT or WebVTT subtitle file when you load it before casting or put it beside the video. DLNA format support varies by TV.
+
+The TV can also open direct HTTP or HTTPS media links it can reach. For a video on a paired Flick library or a web page such as YouTube, keep a local copy and play that file on the TV.
+
 ### Screenshots, repeat, and going to a time
 
 **S** saves a screenshot of the frame on screen, at the video's own size and with its subtitles, in **Pictures/Flick**, named after the video and the time, such as `Sintel at 12.34.png`. The camera button in the player controls does the same. **Settings → Screenshots** shows or hides that button and chooses PNG or JPEG, whether subtitles are included, and the folder. **Shift+S** copies the frame instead, and **Shift+T** copies the text in it, subtitles included, using macOS's text recognition.
