@@ -48,7 +48,7 @@ Acceptance: one native app can share a generated video, another instance can dow
 
 ### 3. Finish playback quality and native distribution
 
-- [ ] Implement and measure efficient native GPU presentation, starting with macOS, then Windows and Linux.
+- [ ] Implement and measure efficient native GPU presentation, starting with macOS, then Windows and Linux. Done and measured on macOS against VLC 3.0.24 ([VLC parity](VLC_PARITY.md)); Windows and Linux remain.
 - [ ] Verify native-resolution video, sound/synchronization, resize, subtitles, paused seeking, fullscreen, and sustained resource use on each OS.
 - [ ] Package native dependencies and ship the applicable notices/licenses. macOS packaging is drafted but unverified (item 25); Windows and Linux are not started.
 - [ ] Run the configured transfer regression jobs on native Windows, macOS, and Linux CI and record their results.
@@ -94,7 +94,7 @@ Performance:
 
 - [x] 11. Hardware decoding: use `hwdec=auto-copy`, which selects VideoToolbox, D3D11, or VAAPI, instead of `hwdec=no`. Only the software fallback was observed so far: the Linux validation VM has no GPU.
 - [x] 12. Stop copying each frame twice. mpv renders into a 64-byte-aligned buffer, then every row is repacked into a new `Vec`. libmpv now renders directly into the frame GPUI receives.
-- [ ] 13. Native GPU presentation (stage 3): render through mpv's GPU API into a texture that GPUI draws directly. This is the real fix for 4K. GPUI 0.2.2 draws only CPU images, except macOS `CVPixelBuffer` surfaces. The likely macOS route is mpv's OpenGL render API drawing into an IOSurface-backed texture, shown with GPUI's `surface` element; it needs a Mac to build and test. Linux and Windows need GPUI support for external textures. Until then, the render thread and direct rendering (items 12 and 14) keep scaling off the interface thread.
+- [x] 13. Native GPU presentation (stage 3), on macOS: libmpv's OpenGL renderer draws into IOSurfaces shown on a Core Animation layer beneath GPUI's view (`gpu_present.rs`), with zero-copy VideoToolbox; 4K60 H.264 went from 140% to 12% of a core. Windows and Linux still need GPUI support for external textures. Original note: render through mpv's GPU API into a texture that GPUI draws directly. This is the real fix for 4K. GPUI 0.2.2 draws only CPU images, except macOS `CVPixelBuffer` surfaces. The likely macOS route is mpv's OpenGL render API drawing into an IOSurface-backed texture, shown with GPUI's `surface` element; it needs a Mac to build and test. Linux and Windows need GPUI support for external textures. Until then, the render thread and direct rendering (items 12 and 14) keep scaling off the interface thread.
 - [x] 14. Use a separate render thread with callback-driven redraws instead of a fixed 16 ms UI poll, which fits neither 24 fps content nor 120 Hz displays and stalls the UI on a slow decode. A render thread owns the libmpv render context and is woken by its update callback; the UI presents frames as they arrive and polls playback state every 50 ms. The responsiveness gain has not been measured on an idle machine.
 - [x] 15. Benchmark harness: CPU, dropped frames, and memory over a 5-minute 4K loop. Speed claims and regression checks depend on it.
 

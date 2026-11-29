@@ -6,6 +6,44 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### VLC parity: GPU presentation, player features, and integration on 2026-11-30
+
+On the Mac mini (Apple M6, macOS 27.2, screen locked) with Rust 1.99.0, on branch `t3/vlc-feature-parity`. libmpv for the real tests and the app was the shipping 0.1.2 DMG's own `Contents/Frameworks` (libmpv 0.42.0, FFmpeg 9.0.2), loaded with `DYLD_LIBRARY_PATH` and `FLICK_MPV_LIBRARY`. Fixtures were generated with FFmpeg 7 (`h264_videotoolbox`, `hevc_videotoolbox`).
+
+**Backend and unit tests**
+
+- `cargo fmt --all -- --check`, `cargo clippy --locked --features runtime-shaders -p flick --all-targets -- -D warnings`: pass.
+- `cargo test --features runtime-shaders -p flick`: 460 passed, 20 ignored. `cargo test --locked --workspace --exclude flick`: 271 passed.
+- Real libmpv tests (`-- --ignored`): `real_gpu_presentation_shows_upright_frames_on_the_layer` (OpenGL into IOSurfaces, upright red-over-blue, one report per picture, `hwdec-current` = `videotoolbox`), `real_picture_adjustments_repeat_and_screenshot` (every software filter and effect, zoom, Bwdif), `real_audio_effects_and_visualizations` (every audio effect and stereo mode, channels, passthrough, pitch; each visualization draws a picture), `real_rotated_files_render_upright`, and 14 others pass. `real_first_picture_is_detected_without_the_update_flag` and `real_live_text_reads_the_frame` fail with these generated fixtures on unchanged `main` (774560c) too.
+- Not cross-compiled: `ring` and `aws-lc-sys` need C cross compilers. Windows and Linux are left to CI.
+
+**Desktop build and interactive checks** (`runtime-shaders` debug and release builds, run unbundled with a temporary screenshot driver that is not committed; captures with `screencapture -l`)
+
+- GPU presentation: 1080p and 4K video on the native layer under the controls; the layer hides in the library, moves into picture in picture and back.
+- Video panel: sepia, wave, and mirror shaders; a quarter turn with a 4:3 crop and contrast through `video-rotate`, `video-crop`, and `contrast`; 2× zoom. A 2:1 equirectangular clip named as 360° opens in the 360° view, upright and undistorted, and looks around.
+- Network streams: a local `udp://127.0.0.1` MPEG-TS stream plays; Record saved 4.7 s of it to an H.264 MKV; a bookmark was saved and listed; the sleep timer panel draws.
+- Convert / Save: the playing 60 s 1080p file to H.264 MP4 with progress; output valid. Stream on this network: VLC 3.0.24 played the link, seeking to 40 s.
+- Discs: a generated `VIDEO_TS` folder plays its main title through `lavf://concat`. Blu-ray and audio CDs were not tried (no disc). Capture: `Capture screen 0` opens with NV12, then libmpv stops on repeated EAGAIN; no frames come from a locked screen, so capture is unverified.
+- Archives: a ZIP plays its first video, titled by its entry.
+- Web remote: 401 without the password; JSON status, pause, VLC-API `seek&val=50%`, and `volume&val=128` reach the player; library and playlist listings.
+- mpv scripts: a Lua script loaded, showed an on-screen message, wrote a file on `file-loaded`, and its `y` binding ran from a forwarded key; `q` no longer reaches mpv's built-in quit. The JSON IPC socket answered `get_property`.
+- Command line: `--start 20 --volume 50 --speed 1.5 --repeat` with two files applied (checked over IPC); a second launch handed its file to the running Flick and exited in 0.02 s.
+- Network page: Internet Radio lists live radio-browser.info stations with favicons and details; Media Servers says none answered (no DLNA server here). Messages page lists both logs.
+
+**Performance against VLC 3.0.24** (release builds; both windows about 1920×965; 20 s after warm-up; CPU from `ps` user+system time; GPU from `IOAccelerator` "Device Utilization %"; energy from `top`'s POWER; drops from mpv's `frame-drop-count` and VLC's HTTP `stats`)
+
+| Clip | Flick CPU / GPU / RSS / energy | VLC CPU / GPU / RSS / energy |
+| --- | --- | --- |
+| 1080p30 H.264 | 5.4% / 8% / 191 MB / 8.7 | 4.1% / 10% / 181 MB / 5.4 |
+| 4K60 H.264 | 12.2% / 28% / 237 MB / 16.3 | 5.6% / 8% / 209 MB / 7.0 |
+| 4K30 HEVC 10-bit PQ | 11.6% / 20% / 239 MB / 15.6 | 3.2% / 3%, but 0 frames displayed of 372 decoded |
+
+- Flick's software path, for comparison, took 140.5% of a core at 4K60 H.264 (385 MB). Hidden GPU timer queries saved about 1 point; mpv's own Vulkan output in its own window measured 13.2%.
+- Steady-state drops: 0 over 10 s at 4K60 for Flick; the drops above happen while the window resizes at open. VLC lost none.
+- Launch to first picture, 1080p H.264, three runs: Flick 866, 867, 878 ms (process start to the log line); VLC 1053, 1077, 1304 ms (polled through its HTTP interface).
+- Converting the 60 s 1080p clip to H.264 MP4: Flick 5.0 s (`h264_videotoolbox` through libmpv's encoder); VLC 52.7 s (`#transcode{vcodec=h264}`, x264).
+- The screen was locked throughout, so neither app's window was composited; both still rendered every frame. Interactive playback on an unlocked display, audible sound, and battery use were not measured. HDR EDR output was not built.
+
 ### Desktop Network page on 2026-11-30
 
 - **Formatting and lint:** `cargo fmt --all -- --check` and

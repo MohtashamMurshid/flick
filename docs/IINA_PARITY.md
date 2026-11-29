@@ -35,12 +35,12 @@ Flick runs on macOS, Windows, and Linux, and IINA only on macOS, so some IINA fe
 | Crop | Partial | Presets to 16:9, 4:3, 2.35:1, 1:1, and 9:16; no crop box to draw. |
 | Rotate, flip, and mirror | Have | Rotation metadata, such as a phone video's, is turned upright too; see the findings below. |
 | Deinterlace | Have | |
-| Equalizer: brightness, contrast, saturation, gamma, hue | Have | FFmpeg `eq` and `hue` filters, because the software renderer has no equalizer. |
+| Equalizer: brightness, contrast, saturation, gamma, hue | Have | libmpv's own controls on the GPU on macOS; FFmpeg `eq` and `hue` filters with the software renderer elsewhere. |
 | Custom video filters | Have | Settings › Advanced › Video filters, in mpv's syntax. |
 | Screenshots: to a file or the clipboard, with or without subtitles, PNG or JPEG | Have | S or the camera button saves, Shift+S copies; the button, format, subtitles, and folder in Settings › Screenshots. |
 | Live Text | Have | Shift+T copies the text macOS's Vision framework finds in the frame, subtitles included. macOS only. |
 | Media information (the inspector) | Have | I opens codecs, size, frame rate, bitrates, decoder, dropped frames, cache, and A/V sync. |
-| HDR (EDR) | Not planned yet | Needs native GPU presentation, [plan](PLAN.md) item 13; the software renderer outputs 8-bit RGB. |
+| HDR (EDR) | Partial | HDR is tone-mapped to SDR by libmpv's GPU renderer on macOS; EDR output to XDR displays is not built yet. |
 
 ## Audio
 
@@ -55,7 +55,7 @@ Flick runs on macOS, Windows, and Linux, and IINA only on macOS, so some IINA fe
 | ReplayGain | Have | Settings › Audio. |
 | Spatial Audio | Have | Settings › Audio on macOS plays through mpv's AVFoundation output where this libmpv has it. |
 | Gapless audio | Not planned | It joins tracks of an album; Flick plays videos one file at a time. |
-| Music mode: audio files, cover art, mini player | Partial | Audio files open in the player, and picture in picture is the small player; the library lists videos only, with no album view. |
+| Music mode: audio files, cover art, mini player | Have | Music in the library by album, artist, and song; visualizations; picture in picture is the small player. |
 
 ## Subtitles
 
@@ -82,10 +82,10 @@ Flick runs on macOS, Windows, and Linux, and IINA only on macOS, so some IINA fe
 | Half, actual, and double size; fit to screen | Have | The Video menu. |
 | Rebindable keys, with mpv's and VLC's keymaps | Have | Keyboard Shortcuts › Keys like: Flick, mpv and IINA, or VLC. No `input.conf` import. |
 | Adjustable controls | Have | Settings › Playback › Player controls: floating, bar, or compact, in any interface style. |
-| Log viewer | Partial | Settings › Advanced › Show Log opens `flick.log` and libmpv's `mpv.log`; there is no in-app viewer. |
+| Log viewer | Have | Help › Messages shows both logs, filtered by level and source; Show Log opens the files. |
 | Custom mpv options | Have | Settings › Advanced. |
 | Trackpad gestures beyond scrolling: pinch to resize | Not planned | GPUI 0.2.2 reports no pinch or magnify events. |
-| Plugins | Not planned | A plugin system is a scripting runtime and a stable API to keep; custom mpv options and filters cover the common uses. |
+| Plugins | Have | mpv's Lua and JavaScript scripts, in Settings › Advanced, rather than IINA's own plugin API. |
 | Translations | Not planned yet | Every string in Flick is English, written in code; translating needs a string catalog first. |
 | Touch Bar | Not planned | Apple no longer makes Macs with one. |
 
@@ -101,4 +101,4 @@ Repeat, the subtitle delay, the second subtitle track, and the Video panel last 
 
 **The display could sleep during playback.** mpv's own windows hold off display sleep (`stop-screensaver`), but `vo_libmpv` has no screensaver handling, so Flick has to do it itself, and nothing did.
 
-**The equalizer properties do nothing in Flick.** `brightness`, `contrast`, and the others are applied by mpv's GPU output, not by the software renderer, so the Video panel uses FFmpeg filters. Native GPU presentation ([plan](PLAN.md) item 13) would make both the properties and mpv's own rotation work, and would remove the filters' CPU cost.
+**The equalizer properties did nothing in Flick.** `brightness`, `contrast`, and the others are applied by mpv's GPU output, not by the software renderer, so the Video panel used FFmpeg filters. Since GPU presentation on macOS ([plan](PLAN.md) item 13, `gpu_present.rs`), the properties, rotation, and crop are libmpv's own there, at no CPU cost; Windows and Linux keep the filters.

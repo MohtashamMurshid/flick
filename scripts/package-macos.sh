@@ -456,6 +456,19 @@ write_info_plist() {
 	<string>Flick plays and shares the videos you choose.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Flick plays videos on TVs, connects to peers, and forwards its sharing port on your local network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_googlecast._tcp</string>
+		<string>_smb._tcp</string>
+		<string>_afpovertcp._tcp</string>
+		<string>_nfs._tcp</string>
+		<string>_webdav._tcp</string>
+		<string>_sftp-ssh._tcp</string>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Flick shows a camera you open as a capture device.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Flick plays the sound of a capture device you open.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -507,6 +520,36 @@ write_info_plist() {
 				<string>m2ts</string>
 				<string>mts</string>
 				<string>ts</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Audio</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.audio</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Playlist</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>m3u</string>
+				<string>m3u8</string>
+				<string>pls</string>
+				<string>xspf</string>
+				<string>asx</string>
+				<string>wpl</string>
+				<string>cue</string>
 			</array>
 		</dict>
 		<dict>

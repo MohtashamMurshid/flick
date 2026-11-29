@@ -56,9 +56,9 @@ In the player, open **Queue → Save Playlist…** to export the current order a
 
 ## Playback
 
-Flick plays video inside its window with libmpv: play and pause, seeking, volume and mute, playback speed, frame stepping, chapters, an A–B loop, repeat, a queue, screenshots, fullscreen, picture in picture, audio and subtitle tracks with their delays, external subtitle and audio files, and resume positions. Playback controls appear after media loads. While a video plays, its controls hide after 2.5 seconds without pointer movement, and subtitles move above the controls whenever they show. Turn hiding off in **Settings → Playback**. [IINA parity](IINA_PARITY.md) compares the player with IINA's.
+Flick plays video inside its window with libmpv: play and pause, seeking, volume and mute, playback speed, frame stepping, chapters, an A–B loop, repeat, a queue, screenshots, fullscreen, picture in picture, audio and subtitle tracks with their delays, external subtitle and audio files, and resume positions. Playback controls appear after media loads. While a video plays, its controls hide after 2.5 seconds without pointer movement, and subtitles move above the controls whenever they show. Turn hiding off in **Settings → Playback**. [IINA parity](IINA_PARITY.md) and [VLC parity](VLC_PARITY.md) compare the player with IINA's and VLC's.
 
-libmpv uses the platform's hardware decoder when available (`hwdec=auto-copy`). Set `FLICK_HWDEC=no` to compare against software decoding. libmpv renders into the frame GPUI uploads. This frame transfer follows the display's physical video bounds with no fixed resolution or pixel-budget cap, and native dimension or allocation failures are reported instead of silently lowering resolution. Efficient native GPU video presentation is a separate milestone; this version makes no claim of being faster than VLC.
+On macOS, video stays on the GPU from the hardware decoder to the screen: libmpv's OpenGL renderer draws into IOSurfaces that a Core Animation layer shows beneath the controls, and VideoToolbox frames are never copied to memory. **Settings → Playback → High-quality scaling** uses libmpv's sharper scalers, at about twice the GPU time; off, the picture is scaled in one bilinear pass, as other players do. Set `FLICK_PRESENTATION=software` to draw in software instead. On Windows and Linux, libmpv decodes with the platform's hardware decoder when available (`hwdec=auto-copy`), renders into the frame GPUI uploads, and scales on the CPU. Set `FLICK_HWDEC=no` to compare against software decoding.
 
 The display stays awake while a video plays, and may sleep once it pauses or ends. Media keys, headphone buttons, and the system's Now Playing controls play, pause, seek, and move through the queue: Control Center on macOS, the media overlay on Windows, and MPRIS on Linux desktops. On macOS the menu bar has Playback, Video, Audio, and Subtitles menus with the player's commands.
 
@@ -66,13 +66,33 @@ The display stays awake while a video plays, and may sleep once it pauses or end
 
 The buttons above and beside the timeline open panels:
 
-- **Audio & subtitles** (captions icon) selects audio and subtitle tracks, a second subtitle track shown with the first, and the audio output; adjusts the audio and subtitle delays; loads subtitle and audio files; finds subtitles on OpenSubtitles.com; and opens the **Equalizer**, ten bands with presets, which stays set from one video to the next. Subtitle files named like the video, such as `Film.en.srt` beside `Film.mkv`, load on their own, as do those in a `Subs` or `Subtitles` folder beside it.
-- **Video** (sliders icon) sets the aspect ratio, a crop, a quarter turn, flip upside down, mirror, deinterlace, and brightness, contrast, saturation, gamma, and hue, with **Reset All**. Crop, flip, mirror, rotation, and the color settings are FFmpeg filters, which use more CPU on large videos while they are on.
-- **Speed** (the speed button) chooses from 0.25× to 16×.
+- **Audio & subtitles** (captions icon) selects audio and subtitle tracks, a second subtitle track shown with the first, and the audio output; adjusts the audio and subtitle delays and the subtitle file's frame rate; loads subtitle and audio files; finds subtitles on OpenSubtitles.com; and opens the **Equalizer**, ten bands with presets, a preamp, and presets you save, which stays set from one video to the next, and **Effects** (see below). Subtitle files named like the video, such as `Film.en.srt` beside `Film.mkv`, load on their own, as do those in a `Subs` or `Subtitles` folder beside it.
+- **Video** (sliders icon) sets the aspect ratio, a crop, zoom (fit, fill, 1:2, 1:1, 2:1, and steps), the 360° view, a quarter turn, flip upside down, mirror, deinterlacing (Auto, VideoToolbox's on the GPU, Yadif, Yadif 2×, Bwdif, W3FDIF, Edge, Kernel, Film inverse telecine, or Discard), effects (sharpen, denoise, deband, film grain, blur, grayscale, sepia, invert, posterize, edges, vignette, psychedelic, wave, ripple), and brightness, contrast, saturation, gamma, and hue, with **Reset All**. On macOS these run on the GPU; deinterlacing other than VideoToolbox's, and on Windows and Linux most of the others, are FFmpeg filters, which use more CPU on large videos while they are on.
+- **Speed** (the speed button) chooses from 0.25× to 16×, changes the pitch in semitones, and keeps the pitch at other speeds or not.
 - **Queue** (list icon, in the title bar) lists the video's chapters and the queue. Opening a video queues its show's episodes, or else the rest of its folder; turn that off in **Settings → Playback**. Choose a video to play it, move it up or down, or remove it, and turn on **Shuffle** or **Repeat all**. While a video plays, a library video's menu has **Play Next** and **Add to Queue**.
 - **Media information** (info icon, in the title bar, or I) shows the container, codecs, size, frame rate, bitrates, decoder, dropped frames, buffered time, and A/V sync.
 
 Repeat, the subtitle delays, the second subtitle track, and the Video panel last until another video opens; reopening the same video, or a quality switch on a remote video, keeps them. Videos with rotation metadata, such as phone recordings, play upright.
+
+### Audio effects
+
+**Audio & subtitles → Effects** has a compressor, a volume normalizer, a stereo widener, headphone crossfeed, and a spatializer; the stereo mode (stereo, mono, left, right, reverse, or karaoke, which removes the center where vocals usually are); and what a file with sound but no picture shows: its cover art, or a spectrum, waveform, frequencies, vectorscope, or level meter. They stay set from one file to the next. **Settings → Audio** sets the output channels (Auto, Stereo, 5.1, 7.1, Mono) and passes Dolby and DTS through to a receiver over HDMI or optical.
+
+### 360° video
+
+A video that is a 2:1 panorama with 360, VR, or spherical in its name opens in the 360° view; **Video → 360° view** turns it on or off for any video. Drag on the video, or press the pan keys (Ctrl+Alt with the arrows), to look around, and the zoom keys (Alt with = and -) to change the field of view.
+
+### Bookmarks, recording, and the sleep timer
+
+**Shift+B** adds a bookmark at the current time, named after the chapter; **Playback → Bookmarks…** lists a video's bookmarks to jump to or remove. **Shift+R** records the playing stream into **Movies/Flick Recordings**, as it plays and without re-encoding, until pressed again; REC shows in the title bar. **Playback → Sleep Timer…** pauses playback, or quits Flick, after 15 to 120 minutes, at the end of this video, or at the end of the queue.
+
+### Convert / Save and streaming to the network
+
+**File → Convert / Save…** converts the playing video or stream to H.264, HEVC, VP9, or ProRes video, or to AAC, MP3, or FLAC sound, and saves it where you choose. On macOS the video formats use the hardware encoder, many times faster than playback. It runs while you watch and can be cancelled. **Stream on this network**, in the same panel, serves the playing file at a link that VLC, a browser, a TV, or another Flick on the network can open, with seeking, until **Stop** or another video.
+
+### Discs, archives, and capture devices
+
+**File → Open Disc…** plays a Blu-ray folder or disc image through libbluray (the main title, without menus), a DVD's `VIDEO_TS` folder (its main title; there are no DVD menus), or an audio CD's mounted folder. Opening a ZIP, RAR, 7z, or tar archive plays the first video or song in it and queues the rest. **File → Open Capture Device…** lists cameras and screens in the command center; macOS asks for permission the first time.
 
 ### Play on a TV
 
@@ -93,6 +113,24 @@ The TV can also open direct HTTP or HTTPS media links it can reach. For a video 
 ### Streaming links
 
 Paste a YouTube, X, or other video link into the command center and choose **Play without downloading** to stream it; pages need [yt-dlp](https://github.com/yt-dlp/yt-dlp), found as link downloads find it. A `flick://open?url=` link does the same from a browser bookmarklet or another app, for `http` and `https` links only.
+
+Stream addresses play the same way, as VLC's Open Network Stream: `rtsp://` cameras, `rtmp://`, `rtp://`, and `udp://` feeds, `mms://`, `ftp://`, WebDAV, and IPFS. **File → Open URL…** opens the command center for one.
+
+### Control from a phone
+
+**Settings → Remote Control → Control from a phone** serves a remote on port 8080 with a generated password. Open the address it shows in a browser on the same network, or add it to a VLC remote app, which works through VLC's own HTTP interface (any user name, the password). The remote plays, pauses, seeks, changes the volume, speed, tracks, and chapters, and plays from the queue and the library.
+
+### Scripts and other programs
+
+**Settings → Advanced → mpv scripts** runs the Lua and JavaScript mpv scripts in its folder (**Show Folder**), as VLC's extensions; their on-screen messages show, and keys Flick doesn't use go to them. **Control by other programs** opens mpv's JSON IPC socket, which programs such as `socat` and remote tools use to send mpv commands.
+
+### Messages
+
+**Help → Messages** shows what Flick and libmpv report, filtered by errors, warnings, info, or debug, and by which of the two; **Copy** copies what is shown.
+
+### Command line
+
+`flick [OPTIONS] [MEDIA...]` plays the first file, folder, playlist, link, or stream and queues the rest. The options are VLC's: `--fullscreen`, `--start 1:30`, `--volume 150`, `--speed 1.5`, `--mute`, `--sub-file FILE`, `--audio-file FILE`, `--repeat`, `--pip`, and `--play-and-exit`. A second `flick` hands its media to the one already running, unless given `--new-instance`. `flick --help` lists them.
 
 ### Window
 

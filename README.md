@@ -23,7 +23,8 @@
 - **Library.** Continue Watching, shows grouped by episode, history, and your place in every video.
 - **Torrents.** Watch while it downloads, pick files, limit bandwidth, share a folder as a magnet link.
 - **Links.** Save videos from YouTube, X, and other sites with [yt-dlp](https://github.com/yt-dlp/yt-dlp), or any direct link.
-- **Player.** Everything [mpv](https://mpv.io) plays, with subtitles, chapters, speed, A–B loops, picture in picture, and media keys. [How it compares with IINA](docs/IINA_PARITY.md).
+- **Player.** Everything [mpv](https://mpv.io) plays, drawn on the GPU: subtitles, chapters, speed, A–B loops, video and audio effects, 360° video, network streams, recording, bookmarks, Convert / Save, discs, and picture in picture. [How it compares with VLC](docs/VLC_PARITY.md) and [with IINA](docs/IINA_PARITY.md).
+- **Network.** Media servers, shared folders, internet radio, podcasts, Chromecast and DLNA TVs, and a phone remote that VLC remote apps can use too.
 - **Other machines.** Share a library over Tailscale, then watch it or start downloads on it from another Mac.
 - **Looks native.** macOS, Windows 11, and GNOME styles, plus Cloudflare, Vercel, Linear, and PostHog themes, in light and dark.
 
