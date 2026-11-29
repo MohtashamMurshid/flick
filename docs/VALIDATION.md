@@ -6,6 +6,74 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### macOS style follows macOS 27 Liquid Glass on 2026-11-29
+
+Requested by a user: make the macOS style look like macOS 27's Liquid Glass. The style had followed macOS 26, with a sidebar floating inside the window.
+
+Tested on branch `t3/macos-27-liquid-glass` from `2d20328`, then rebased onto `35b2a6f` (release 0.1.0). Format, both clippy runs, and both test runs were repeated after the rebase. The rendered captures were made before it, apart from one launch after it, noted below.
+
+Sources:
+
+- Apple's macOS page and its "What's new" support article for macOS 27 list uniform toolbars, edge-to-edge sidebars, updated window shapes, more uniform glass, and improved contrast. Coverage by 9to5Mac and MacRumors adds colored sidebar icons, one window radius for all apps, and a darkened edge on glass. None of these give sizes.
+- Sizes and colors were measured on this Mac mini, which runs macOS 27.2 (26B123). A temporary AppKit program, not committed, drew:
+  - a source-list sidebar and a unified toolbar
+  - push, large, and extra-large buttons
+  - a switch, a checkbox, a pop-up, a slider, and a segmented control
+  - search and text fields
+  - a grouped SwiftUI form and an `NSMenu`
+
+  `screencapture -l` captured it in light and dark mode, and raw sRGB pixels were read. The window was inactive because the screen was locked. Accent colors for active controls come from the existing theme, not from the capture. Desktop tinting had warmed the measured grays, so neutral grays of the same lightness are used.
+
+What changed in the macOS style:
+
+- **Sidebar:** it now runs edge to edge, with no float, border, or shadow. Rows are 24 pt and inset 10 pt, with 8 pt corners. The current page is semibold. Icons keep the accent color.
+- **Toolbar:** a 52 pt uniform toolbar over the page, with a hairline below it. Page actions sit on one 38 pt glass capsule, and the search field is another capsule. They are 6 pt apart and 8 pt from the window edge. Glass is an opaque fill inside a darker 1 pt edge, because GPUI 0.2.2 cannot blur what lies behind an element. With "Show button labels" on, the capsule holds labeled items.
+- **Controls:**
+  - Buttons and segmented controls are 24 pt with 6 pt corners. Buttons have no shadow.
+  - Segments fill the control's height. The chosen segment is darker, and a short line divides two unselected segments.
+  - The switch is 54×24 with a 32×20 capsule knob. The slider has a 6 pt track and a 20×16 capsule knob.
+  - Checkboxes are 16 pt with 5 pt corners. Text fields are 24 pt on white, or `#181818` in dark mode.
+  - Grouped lists are a borderless fill with 12 pt corners, and their dividers are inset 10 pt.
+  - Menus have 14 pt corners, a glass edge, a 5 pt inset, and 24 pt rows. Dialogs use the 20 pt window radius.
+  - Icon buttons round fully on hover.
+- **Player:** the floating HUD has 24 pt corners. Its glass has a bright inner rim and a dark 1 pt outer ring, at the previous HUD's 78% opacity. The Back button and the right-hand titlebar buttons sit on glass over the video.
+- **Colors:**
+
+  | | Window | Toolbar | Sidebar | Buttons |
+  |---|---|---|---|---|
+  | Light | `#ffffff` | `#ffffff` | `#f3f3f3` | black at 7.5% |
+  | Dark | `#232323` | `#2b2b2b` | `#282828` | white at 8% |
+
+- **Shared code:**
+  - Posters now pass their corner radius to the image. GPUI does not clip an image to its container's rounded corners, so posters were square in every style. They now round at each style's card radius.
+  - Context menus, the search menu, and the player menu no longer replace the popover's radius with `card_radius`. Those two values were equal for Windows and GNOME.
+
+Checks:
+
+- `cargo fmt --all -- --check` passed.
+- `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+- The `runtime-shaders` test run passed: 141 library unit tests (1 ignored), 336 desktop unit tests (17 ignored), 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests. The `--no-default-features` run passed the same library and integration tests. `platform_specs_are_unchanged` now checks the macOS 27 sizes and radii. `palettes_meet_wcag_aa` passed with the new colors.
+- Rendered UI: the `runtime-shaders` debug build ran on the Mac mini with IINA's libmpv. The library held six APFS clones of `Flick Test 1080p.mp4`, and settings were in a temporary folder. The screen was locked, so a temporary, uncommitted driver in `ui.rs` set state and forced frames. It was removed before the final checks above. Captures showed:
+  - Home, All Videos, Settings, and the card menu in light and dark mode at 1100×740
+  - toolbar items with labels
+  - Settings with high contrast
+  - Home and the player at the 760×500 minimum, with nothing overflowing
+  - the player paused on a frame, with the HUD and titlebar glass
+
+  Windows and Vercel were captured on Home, and Vercel with its card menu. Their only visible change is rounded posters.
+- After the rebase, the rebased `runtime-shaders` build was launched once without the driver. Its first frame showed the new Home page in dark mode. The posters were still loading, and the locked screen stops later frames.
+- Two problems were found in these captures and fixed:
+  - Section titles indented to line up with form rows no longer lined up with descriptions and card grids, so they keep their previous 4 pt indent.
+  - At 72% opacity, video colors showed too strongly through the unblurred HUD, so the HUD is back to 78%.
+- Not done:
+  - Nobody clicked, hovered, or pressed Tab in the real window.
+  - Tooltips, the delete dialog, the onboarding flow, and the Shows, History, Downloads, and Shortcuts pages were not captured.
+  - The window was never active, so the accent colors of active controls were checked only in Flick's captures, not against macOS.
+  - Nothing ran on a Retina display, where a 1 pt edge is 2 pixels.
+  - Nothing was checked on Windows or Linux.
+  - No shipping build was made.
+  - The README screenshot `docs/screenshots/release/mac-home.png` still shows the macOS 26 style.
+
 ### Versions, changesets, and macOS release downloads on 2026-11-29
 
 Requested by the user: a versioning system with changesets, and a way to ship the macOS app without notarizing it, since they have no Apple Developer account. Before this change, Flick had never been released or tagged. `Cargo.toml` said 0.1.0, nothing recorded changes, and the binaries had no `--version`.

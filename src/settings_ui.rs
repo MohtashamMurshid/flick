@@ -23,7 +23,7 @@ impl Flick {
         let native = format!("{} detected", Style::native().label());
         let tiles = [
             (StyleChoice::System, "Match System", native.as_str()),
-            (StyleChoice::Mac, "macOS", "Toolbar and floating HUD"),
+            (StyleChoice::Mac, "macOS", "Liquid Glass"),
             (StyleChoice::Windows, "Windows 11", "Fluent with Mica"),
             (StyleChoice::Gnome, "GNOME", "libadwaita"),
         ];
