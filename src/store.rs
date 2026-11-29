@@ -48,6 +48,8 @@ pub struct Settings {
     /// Comma-separated ISO 639-1 codes for subtitle searches.
     pub subtitle_languages: String,
     pub transfers: TransferPreferences,
+    /// Whether to look for a newer Flick, and the version the user dismissed.
+    pub updates: UpdatePreferences,
     /// Paired remote libraries and progress on their videos.
     #[serde(skip_serializing_if = "remote::RemoteSettings::is_empty")]
     pub remote: remote::RemoteSettings,
@@ -74,6 +76,25 @@ pub struct RemovedVideo {
 
 fn default_true() -> bool {
     true
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct UpdatePreferences {
+    /// Ask GitHub for the latest release at launch and every 12 hours.
+    pub check: bool,
+    /// A version whose notice the user closed; empty when none was.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub dismissed: String,
+}
+
+impl Default for UpdatePreferences {
+    fn default() -> Self {
+        Self {
+            check: true,
+            dismissed: String::new(),
+        }
+    }
 }
 
 /// None keeps the first-run choice visible; it behaves as off until chosen.
@@ -136,6 +157,7 @@ impl Default for Settings {
             opensubtitles_key: String::new(),
             subtitle_languages: "en".into(),
             transfers: TransferPreferences::default(),
+            updates: UpdatePreferences::default(),
             remote: remote::RemoteSettings::default(),
             torrent_history: Vec::new(),
             removed_videos: Vec::new(),
@@ -1210,6 +1232,23 @@ impl Drop for TemporaryFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_checks_default_on_and_keep_a_dismissed_version() {
+        let earlier: Settings = serde_json::from_str(r#"{"volume":50}"#).unwrap();
+        assert!(earlier.updates.check);
+        assert!(earlier.updates.dismissed.is_empty());
+        let off: Settings = serde_json::from_str(r#"{"updates":{"check":false}}"#).unwrap();
+        assert!(!off.updates.check);
+        let mut data = Settings::default();
+        data.updates.dismissed = "0.2.0".into();
+        let saved = serde_json::to_string(&data).unwrap();
+        let loaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert!(loaded.updates.check);
+        assert_eq!(loaded.updates.dismissed, "0.2.0");
+        let fresh = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(!fresh.contains("dismissed"), "{fresh}");
+    }
 
     #[test]
     fn batched_removal_invalidates_once_and_keeps_unrelated_entries() {

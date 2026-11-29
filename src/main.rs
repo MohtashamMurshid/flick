@@ -28,6 +28,7 @@ mod store;
 mod theme;
 mod thumbnails;
 mod ui;
+mod updates;
 mod video_adjust;
 mod video_frame_ui;
 mod window_ext;
