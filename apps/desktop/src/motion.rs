@@ -194,6 +194,14 @@ impl Fade {
         self.duration = duration;
     }
 
+    /// Lands where it is heading at once, for reduce motion turned on while
+    /// it was moving.
+    pub fn settle(&mut self) {
+        if self.running() {
+            *self = Self::at(self.to);
+        }
+    }
+
     /// The level for this frame. Asks for another frame while still moving,
     /// so the view keeps re-rendering until the fade settles.
     pub fn frame(&self, window: &mut Window) -> f32 {

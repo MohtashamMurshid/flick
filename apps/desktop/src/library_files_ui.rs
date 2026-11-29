@@ -529,6 +529,7 @@ impl Flick {
         if self.path.as_deref() != Some(path) {
             return None;
         }
+        let leaving_player = self.view == View::Player;
         self.open_generation = self.open_generation.wrapping_add(1);
         let stopped = self.player.as_ref().map(|player| player.stop_for_delete());
         self.path = None;
@@ -545,8 +546,7 @@ impl Flick {
         self.open_delay.reset();
         self.buffering_delay.reset();
         self.buffering_fade = crate::motion::Fade::at(0.);
-        self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.preview_shown = self.preview_generation;
+        self.preview_requests.reset();
         if let Some(previews) = &self.previews {
             previews.idle_close();
         }
@@ -559,6 +559,11 @@ impl Flick {
         self.view = View::Library;
         self.menu = None;
         window.set_window_title("Flick");
+        // As Back does: focus leaves the player with it, so shortcuts reach
+        // the library.
+        if leaving_player {
+            self.focus.focus(window);
+        }
         stopped
     }
 

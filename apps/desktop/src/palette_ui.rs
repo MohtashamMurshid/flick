@@ -93,15 +93,11 @@ impl Flick {
         cx.notify();
     }
 
-    /// Runs the selected row, as Enter does.
+    /// Runs the selected row, as Enter does: whatever it opens, it opens
+    /// from the keyboard.
     pub(super) fn palette_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.palette.as_ref().map(|palette| palette.selected) {
-            let generation = self.open_generation;
-            self.run_palette(index, window, cx);
-            // A video it opened came from the keyboard.
-            if self.open_generation != generation {
-                self.mark_keyboard_open();
-            }
+            self.run_palette(index, palette_choice(None), window, cx);
         }
     }
 
@@ -487,7 +483,14 @@ impl Flick {
         items
     }
 
-    fn run_palette(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Runs row `index`, chosen as `origin` says.
+    fn run_palette(
+        &mut self,
+        index: usize,
+        origin: player_ui::Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(item) = self.palette_items(cx).into_iter().nth(index) else {
             return;
         };
@@ -509,8 +512,8 @@ impl Flick {
         self.search_menu = false;
         self.close_palette(window, cx);
         match item.action {
-            Action::Play(path) => self.open(path, window, cx),
-            Action::Stream => self.open_stream(query.clone(), window, cx),
+            Action::Play(path) => self.open(path, origin, window, cx),
+            Action::Stream => self.open_stream(query.clone(), origin, window, cx),
             Action::Player => {
                 if self.source().is_some() {
                     self.entered_player = Instant::now();
@@ -653,8 +656,8 @@ impl Flick {
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.run_palette(index, window, cx)
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.run_palette(index, palette_choice(Some(event)), window, cx)
                 }))
                 .child(leading)
                 .child(
@@ -783,5 +786,31 @@ impl Flick {
             .with_priority(4)
             .into_any_element(),
         )
+    }
+}
+
+/// How a palette row was chosen: Enter in the search field (`None`) is the
+/// keyboard, whichever row it runs, a stream included; a click on a row is
+/// whatever made it.
+fn palette_choice(click: Option<&ClickEvent>) -> player_ui::Origin {
+    click.map_or(player_ui::Origin::Keyboard, player_ui::Origin::of)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{KeyboardClickEvent, MouseClickEvent};
+
+    #[test]
+    fn enter_in_the_palette_opens_from_the_keyboard() {
+        // Enter runs the selected row, a Stream row included: the open it
+        // starts shows "Opening …" without an entrance.
+        assert_eq!(palette_choice(None), player_ui::Origin::Keyboard);
+        assert!(player_ui::Opening::new(1, palette_choice(None)).instant);
+        // A row clicked with the pointer is the pointer's.
+        let click = ClickEvent::Mouse(MouseClickEvent::default());
+        assert_eq!(palette_choice(Some(&click)), player_ui::Origin::Pointer);
+        let key = ClickEvent::Keyboard(KeyboardClickEvent::default());
+        assert_eq!(palette_choice(Some(&key)), player_ui::Origin::Keyboard);
     }
 }

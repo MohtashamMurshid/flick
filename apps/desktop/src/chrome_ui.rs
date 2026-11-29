@@ -774,6 +774,10 @@ impl Flick {
         offset: (f32, f32),
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        // A control on its way out takes no focus; see `hud_inert`.
+        if self.hud_inert.get() {
+            return el;
+        }
         let t = cx.theme();
         let focused = self.keyboard_focused(id, cx);
         let (x, y) = (offset.0 + RING_GAP, offset.1 + RING_GAP);
@@ -828,15 +832,20 @@ impl Flick {
         let fg = look.fg;
         let id = id.into();
         let el = button_frame(t, div().id(id.clone()), &look)
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.control_pressed = true),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                on_click(this, window, cx);
-            }))
+            .when(!self.hud_inert.get(), |d| {
+                d.cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.control_pressed = true),
+                    )
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        // What it opens knows whether the keyboard chose it.
+                        this.chosen_by = player_ui::Origin::of(event);
+                        on_click(this, window, cx);
+                        this.chosen_by = player_ui::Origin::Pointer;
+                    }))
+            })
             .when_some(icon_name, |d, name| d.child(icon(name, 16., fg)))
             .child(t.case(label));
         self.focusable(el, &id, None, t.radius, (0., 0.), cx)
@@ -920,25 +929,28 @@ impl Flick {
         let pad_y = hit_padding(size);
         let group = SharedString::from(format!("icon-button-{id}"));
         let hint = tooltip.clone();
+        let live = !self.hud_inert.get();
         let el = div()
             .id(id.clone())
-            .group(group.clone())
             .relative()
             .flex_none()
             .w(px(size))
             .h(px(size + pad_y * 2.))
             .my(px(-pad_y))
             .py(px(pad_y))
-            .cursor_pointer()
-            .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.control_pressed = true),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                on_click(this, window, cx);
-            }))
+            .when(live, |d| {
+                d.group(group.clone())
+                    .cursor_pointer()
+                    .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.control_pressed = true),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        on_click(this, window, cx);
+                    }))
+            })
             .child(
                 div()
                     .size_full()
@@ -947,7 +959,7 @@ impl Flick {
                     .justify_center()
                     .rounded(px(radius))
                     .when_some(fill, |d, fill| d.bg(fill))
-                    .group_hover(group, move |s| s.bg(hover))
+                    .when(live, |d| d.group_hover(group, move |s| s.bg(hover)))
                     .child(icon(name, (size * 0.53).round(), fg)),
             );
         self.focusable(el, &id, Some(tooltip), radius, (0., -pad_y), cx)
@@ -1011,6 +1023,10 @@ impl Flick {
     /// Makes an element behave like a native title bar: drag to move and
     /// double-click to maximize.
     pub(super) fn titlebar_area(&self, el: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        // A title bar on its way out neither moves nor zooms the window.
+        if self.hud_inert.get() {
+            return el;
+        }
         el.when(cfg!(target_os = "windows"), |d| {
             d.window_control_area(WindowControlArea::Drag)
         })
@@ -1054,21 +1070,26 @@ impl Flick {
         }
         let t = cx.theme();
         let fg = if overlay { rgb(0xffffff) } else { t.text };
+        // On their way out (see `hud_inert`) they are only drawn: no
+        // window-control areas, which Windows hit-tests on its own.
+        let live = !self.hud_inert.get();
         let control = |area: WindowControlArea, id: &'static str| {
             div()
                 .id(id)
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
-                .when(cfg!(target_os = "windows"), |d| d.window_control_area(area))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _| this.control_pressed = true),
-                )
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    window_action(area, window);
+                .when(live, |d| {
+                    d.cursor_pointer()
+                        .when(cfg!(target_os = "windows"), |d| d.window_control_area(area))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| this.control_pressed = true),
+                        )
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            window_action(area, window);
+                        })
                 })
         };
         Some(match t.style {
@@ -1085,21 +1106,23 @@ impl Flick {
                         control(WindowControlArea::Min, "window-minimize")
                             .w(px(46.))
                             .h_full()
-                            .hover(move |s| s.bg(hover))
+                            .when(live, |d| d.hover(move |s| s.bg(hover)))
                             .child(icon("minus", 14., fg)),
                     )
                     .child(
                         control(WindowControlArea::Max, "window-maximize")
                             .w(px(46.))
                             .h_full()
-                            .hover(move |s| s.bg(hover))
+                            .when(live, |d| d.hover(move |s| s.bg(hover)))
                             .child(icon("square", 12., fg)),
                     )
                     .child(
                         control(WindowControlArea::Close, "window-close")
                             .w(px(46.))
                             .h_full()
-                            .hover(|s| s.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff)))
+                            .when(live, |d| {
+                                d.hover(|s| s.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff)))
+                            })
                             .child(icon("x", 14., fg)),
                     )
                     .into_any_element()
@@ -1132,7 +1155,7 @@ impl Flick {
                     .mx_1()
                     .rounded_full()
                     .bg(bg)
-                    .hover(move |s| s.bg(hover))
+                    .when(live, |d| d.hover(move |s| s.bg(hover)))
                     .child(icon("x", 14., fg))
                     .into_any_element()
             }
@@ -1151,7 +1174,7 @@ impl Flick {
                     control(area, id)
                         .size(px(size))
                         .rounded(px(radius))
-                        .hover(move |s| s.bg(hover))
+                        .when(live, |d| d.hover(move |s| s.bg(hover)))
                         .child(icon(name, icon_size, fg))
                 };
                 h_flex()
@@ -1170,8 +1193,9 @@ impl Flick {
                         13.,
                     ))
                     .child(
-                        ghost(WindowControlArea::Close, "window-close", "x", 15.)
-                            .hover(move |s| s.bg(danger).text_color(rgb(0xffffff))),
+                        ghost(WindowControlArea::Close, "window-close", "x", 15.).when(live, |d| {
+                            d.hover(move |s| s.bg(danger).text_color(rgb(0xffffff)))
+                        }),
                     )
                     .into_any_element()
             }

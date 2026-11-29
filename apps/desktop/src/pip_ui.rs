@@ -155,7 +155,7 @@ impl PipView {
 
 impl Render for PipView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (frame, playing, title, buffering) = self
+        let (frame, playing, title, mut buffering) = self
             .flick
             .upgrade()
             .map(|flick| {
@@ -169,6 +169,12 @@ impl Render for PipView {
             })
             .unwrap_or_else(|| (None, false, String::new(), Fade::at(0.)));
         let t = cx.theme().clone();
+        // Reduce motion turned on mid-fade lands both fades where they are
+        // heading, on this render.
+        if t.reduce_motion {
+            self.chrome.settle();
+            buffering.settle();
+        }
         // Both fades run on their own clocks; this view asks for its own
         // frames while they move.
         let chrome = self.chrome.frame(window);

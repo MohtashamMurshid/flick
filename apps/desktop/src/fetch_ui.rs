@@ -393,7 +393,7 @@ impl Flick {
                     "Play",
                     false,
                     cx,
-                    move |this, w, cx| this.open(path.clone(), w, cx),
+                    move |this, w, cx| this.open(path.clone(), this.chosen_by, w, cx),
                 ))
             })
             .when(failed, |d| {
@@ -539,7 +539,10 @@ impl Flick {
                     "Play",
                     false,
                     cx,
-                    move |this, w, cx| this.watch_remote(&server, &video, &title, false, w, cx),
+                    move |this, w, cx| {
+                        let origin = this.chosen_by;
+                        this.watch_remote(&server, &video, &title, false, origin, w, cx)
+                    },
                 ))
             })
             .when(running, |d| {

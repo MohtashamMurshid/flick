@@ -310,6 +310,8 @@ pub struct PreviewRequest {
 
 pub struct Preview {
     pub generation: u64,
+    /// The time the frame was decoded for, as requested.
+    pub time: f64,
     pub frame: crate::playback::VideoFrame,
 }
 
@@ -456,6 +458,7 @@ fn preview_worker(shared: Arc<PreviewShared>) {
                 Ok(frame) => {
                     state.result = Some(Preview {
                         generation: request.generation,
+                        time: request.time,
                         frame,
                     })
                 }
@@ -651,10 +654,10 @@ fn capture(
             match event {
                 PlayerEvent::FileLoaded => loaded_at = Some(Instant::now()),
                 PlayerEvent::Error(error) | PlayerEvent::Failed(error) => bail!(error),
-                PlayerEvent::EndFile if loaded_at.is_none() => {
+                PlayerEvent::EndFile(_) if loaded_at.is_none() => {
                     bail!("The video ended before it loaded")
                 }
-                PlayerEvent::EndFile | PlayerEvent::OperationCompleted { .. } => {}
+                PlayerEvent::EndFile(_) | PlayerEvent::OperationCompleted { .. } => {}
             }
         }
         if loaded_at.is_some() && !turned {

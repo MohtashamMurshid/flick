@@ -689,12 +689,12 @@ fn run(
                         }
                     }
                 }
-                PlayerEvent::EndFile => {
+                PlayerEvent::EndFile(reason) => {
                     seek_fence = None;
-                    // The native event omits its reason. Actor-owned stops and
-                    // replacements already clear file_loaded; a non-error end
-                    // of the loaded file is EOF. Preserve the last observations
-                    // even if native unload notifications cleared its cache.
+                    // Actor-owned stops and replacements already clear
+                    // file_loaded; a non-error end of the loaded file is EOF.
+                    // Preserve the last observations even if native unload
+                    // notifications cleared its cache.
                     let natural_end = has_source && file_loaded && !file_failed;
                     has_source = false;
                     file_loaded = false;
@@ -720,7 +720,7 @@ fn run(
                         final_snapshot = None;
                         state.reset_media();
                     }
-                    state.event(Some(active_request), PlayerEvent::EndFile);
+                    state.event(Some(active_request), PlayerEvent::EndFile(reason));
                 }
                 PlayerEvent::FileLoaded => {
                     if has_source {
@@ -1155,7 +1155,10 @@ mod tests {
         assert!(state.snapshot.tracks.is_empty());
         assert!(state.facts.hardware_decoder.is_none());
         state.event(Some(old_request), PlayerEvent::Error("stale".into()));
-        state.event(Some(old_request), PlayerEvent::EndFile);
+        state.event(
+            Some(old_request),
+            PlayerEvent::EndFile(crate::playback::EndReason::Eof),
+        );
         state.publish(
             old_request,
             old_revision,

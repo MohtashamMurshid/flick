@@ -237,6 +237,8 @@ pub(super) struct PendingPlayback {
     pub generation: u64,
     pub remote: RemoteSource,
     pub resume: f64,
+    /// What started the open.
+    pub origin: player_ui::Origin,
 }
 
 impl RemoteUiState {
@@ -986,9 +988,9 @@ impl Flick {
                 let (server, video) = (menu.server.clone(), menu.video.clone());
                 let (icon, label) = (item.icon(), SharedString::from(item.label()));
                 let action: Rc<super::library_ui::MenuAction> = match item {
-                    RemoteMenuItem::Play => {
-                        Rc::new(move |this, w, cx| this.open_remote_video(&server, &video, w, cx))
-                    }
+                    RemoteMenuItem::Play => Rc::new(move |this, w, cx| {
+                        this.open_remote_video(&server, &video, this.chosen_by, w, cx)
+                    }),
                     RemoteMenuItem::Keep => {
                         Rc::new(move |this, _, cx| this.keep_remote_video(&server, &video, cx))
                     }
@@ -1438,6 +1440,7 @@ impl Flick {
         &mut self,
         server_id: &str,
         video_id: &str,
+        origin: player_ui::Origin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1473,7 +1476,7 @@ impl Flick {
         // Both sides build the URL and header from the shared protocol.
         debug_assert_eq!(source.url(), url);
         debug_assert_eq!(source.header(), format!("Authorization: {authorization}"));
-        self.open_remote(source, window, cx);
+        self.open_remote(source, origin, window, cx);
     }
 
     /// Home's note about a remote video that did not open.
@@ -1810,8 +1813,8 @@ impl Flick {
             .w(px(width))
             .gap_1()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open_remote_video(&server, &video, window, cx)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.open_remote_video(&server, &video, player_ui::Origin::of(event), window, cx)
             }))
             .child(
                 poster
@@ -2141,7 +2144,13 @@ impl Flick {
                         continue;
                     }
                     match result {
-                        Ok(()) => self.load_remote(pending.remote, pending.resume, window, cx),
+                        Ok(()) => self.load_remote(
+                            pending.remote,
+                            pending.resume,
+                            pending.origin,
+                            window,
+                            cx,
+                        ),
                         Err(message) => {
                             // An automatic drop that was refused: the
                             // watcher stays on the tier still playing.
@@ -2549,12 +2558,14 @@ impl Flick {
 
     /// Plays a file of a download on another machine; at Original while it
     /// is unfinished.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn watch_remote(
         &mut self,
         server_id: &str,
         video_id: &str,
         title: &str,
         unfinished: bool,
+        origin: player_ui::Origin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2580,7 +2591,7 @@ impl Flick {
             base_url: playback.base_url,
             token: playback.token,
         };
-        self.open_remote(source, window, cx);
+        self.open_remote(source, origin, window, cx);
     }
 
     /// Pause All or Resume All on every machine with transfers.
@@ -3446,7 +3457,8 @@ impl Flick {
                 false,
                 cx,
                 move |this, window, cx| {
-                    this.watch_remote(&server, &video, &title, unfinished, window, cx)
+                    let origin = this.chosen_by;
+                    this.watch_remote(&server, &video, &title, unfinished, origin, window, cx)
                 },
             ));
         }

@@ -2490,7 +2490,7 @@ impl Flick {
                         "Play",
                         Rc::new(move |this, window, cx| {
                             this.search_menu = false;
-                            this.open(path.clone(), window, cx);
+                            this.open(path.clone(), this.chosen_by, window, cx);
                         }),
                     );
                 }
@@ -2504,7 +2504,7 @@ impl Flick {
                         "Play",
                         Rc::new(move |this, window, cx| {
                             this.search_menu = false;
-                            this.open_remote_video(&server, &video, window, cx);
+                            this.open_remote_video(&server, &video, this.chosen_by, window, cx);
                             // Only Home shows remote notices; a failure sets
                             // one, so say it here too.
                             if this.page != Page::Home && this.remote_ui.notice.is_some() {
@@ -2655,8 +2655,10 @@ impl Flick {
             .h_auto()
             .min_h(px(44.))
             .py_1()
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.chosen_by = player_ui::Origin::of(event);
                 action(this, window, cx);
+                this.chosen_by = player_ui::Origin::Pointer;
                 cx.notify();
             }))
             .child(leading)
@@ -2845,7 +2847,7 @@ impl Flick {
         items.push((
             "play",
             "Play",
-            Rc::new(move |this, w, cx| this.open(p.clone(), w, cx)),
+            Rc::new(move |this, w, cx| this.open(p.clone(), this.chosen_by, w, cx)),
         ));
         // While a local video plays, this one can follow it.
         if self.path.as_ref().is_some_and(|playing| *playing != path) {
@@ -2941,10 +2943,12 @@ impl Flick {
         for (index, (name, label, action)) in items.into_iter().enumerate() {
             let id = ElementId::from(("card-menu", index));
             let item = menu_item(&t, h_flex().id(id.clone()).relative())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     this.close_menus();
                     this.focus.focus(window);
+                    this.chosen_by = player_ui::Origin::of(event);
                     action(this, window, cx);
+                    this.chosen_by = player_ui::Origin::Pointer;
                     this.persist();
                     cx.notify();
                 }))
@@ -3104,10 +3108,7 @@ impl Flick {
             .gap_1()
             .cursor_pointer()
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.open(path.clone(), window, cx);
-                if event.is_keyboard() {
-                    this.mark_keyboard_open();
-                }
+                this.open(path.clone(), player_ui::Origin::of(event), window, cx)
             }))
             .child(
                 self.poster(&menu_path, title, width, height, t.card_radius, cx)
@@ -3331,10 +3332,7 @@ impl Flick {
             .cursor_pointer()
             .hover(|s| s.bg(t.selection))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.open(open_path.clone(), window, cx);
-                if event.is_keyboard() {
-                    this.mark_keyboard_open();
-                }
+                this.open(open_path.clone(), player_ui::Origin::of(event), window, cx)
             }))
             .child(self.poster(path, title, 80., 45., t.radius, cx))
             .child(
@@ -4234,7 +4232,7 @@ impl Flick {
                     this.store
                         .data
                         .restore_torrent_video(&path, &infohash, index);
-                    this.open(path.clone(), w, cx);
+                    this.open(path.clone(), this.chosen_by, w, cx);
                 },
             ));
         }
@@ -4261,7 +4259,7 @@ impl Flick {
                     this.store
                         .data
                         .restore_torrent_video(&path, &infohash, index);
-                    this.open(path.clone(), w, cx);
+                    this.open(path.clone(), this.chosen_by, w, cx);
                 },
             ));
         }

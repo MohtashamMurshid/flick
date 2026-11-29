@@ -9,7 +9,7 @@ pub mod services {
 
 pub mod playback {
     pub use super::native_types::{
-        OperationId, OperationResult, PlaybackSnapshot, PlayerEvent, StreamOpener,
+        EndReason, OperationId, OperationResult, PlaybackSnapshot, PlayerEvent, StreamOpener,
     };
     use anyhow::{Result, bail};
     use std::{
@@ -166,7 +166,7 @@ pub mod playback {
                 *self.snapshot.borrow_mut() = PlaybackSnapshot::default();
                 self.events.borrow_mut().extend([
                     PlayerEvent::Failed("injected load error".into()),
-                    PlayerEvent::EndFile,
+                    PlayerEvent::EndFile(EndReason::Error),
                 ]);
                 return Ok(());
             }
@@ -237,7 +237,9 @@ pub mod playback {
                     gates.releases -= 1;
                     self.stopping.set(false);
                     self.idle.set(true);
-                    self.events.borrow_mut().push(PlayerEvent::EndFile);
+                    self.events
+                        .borrow_mut()
+                        .push(PlayerEvent::EndFile(EndReason::Stop));
                 }
             }
             // Advance independently of event delivery, including while the
@@ -265,7 +267,9 @@ pub mod playback {
                 (gates.completions, end)
             };
             if natural_end {
-                self.events.borrow_mut().push(PlayerEvent::EndFile);
+                self.events
+                    .borrow_mut()
+                    .push(PlayerEvent::EndFile(EndReason::Eof));
                 self.snapshot.borrow_mut().duration = 0.;
                 self.snapshot.borrow_mut().position = 0.;
                 self.idle.set(true);
@@ -356,7 +360,7 @@ pub mod playback {
             }
             let events: Vec<_> = self.events.borrow_mut().drain(..).collect();
             for event in &events {
-                if matches!(event, PlayerEvent::EndFile) {
+                if matches!(event, PlayerEvent::EndFile(_)) {
                     self.ended_files.set(self.ended_files.get() + 1);
                 }
             }
