@@ -2687,6 +2687,17 @@ impl Flick {
                     cx,
                     |this, w, cx| this.handle(Control::AddFolder, w, cx),
                 ))
+                // It also goes when the page changes; Dismiss lets it go here.
+                .child(self.icon_button(
+                    "dismiss-nothing-found",
+                    "x",
+                    "Dismiss",
+                    cx,
+                    |this, _, cx| {
+                        this.import.left_page();
+                        cx.notify();
+                    },
+                ))
             })
         });
         // An error stays in view above the page, wherever it is scrolled,

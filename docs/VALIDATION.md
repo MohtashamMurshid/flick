@@ -239,7 +239,13 @@ GPT Sol blocked round 3 on `2a5669d` at 8/10. Two of its findings are fixed here
 - **A retry that worked with nothing to list.** It kept "Downloads are unavailable" and "Retrying…" with the old reason for the rest of the indicator's minimum, including above link or remote rows. `downloads_view` now holds the indicator only for a first check ("Checking saved downloads…"). A retry's indicator is the notice that was already up, so it goes the moment the retry works.
 - **A rejection queued before Retry.** A magnet or share sent while Downloads was unavailable is rejected with the startup reason. If Retry was pressed before that event arrived, the state already said Checking, so the rejection came through as a second banner. `event_banner` also drops a repeat of the reason the running retry was chosen for.
 
+After round 3 (Claude Opus approved at 9/10, Gemini at 8.5/10), one more change came from Gemini:
+- **Dismiss on "No supported videos in …".** The notice on a page with videos had only Choose Another Folder…, so it stayed until the page changed. It now has a Dismiss button, like the error, which clears the result the same way leaving the page does.
+
+Gemini's other round-3 finding, a retry that worked holding the notice over link or remote rows, is the first fix above.
+
 Not changed:
+- **The indicator stays marked as shown after a settled answer skips its hold.** Opus and Gemini both noted this. Clicking Retry again within about 400 ms shows "Retrying…" at once, which is direct feedback to the click.
 - **"Adding videos…" carried to another page.** If an import settles during its hold and the user changes page, the import notice can show on the new page for the rest of the hold, under 400 ms. The import isn't tied to a page.
 - **Pressing the busy Retry button moves focus to the window.** Every focusable button does that on a pointer press, so the busy one behaves like the rest.
 
