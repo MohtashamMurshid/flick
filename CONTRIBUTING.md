@@ -108,6 +108,7 @@ apps/serve/         flick-serve, the headless library server, and its end-to-end
 apps/website/       the site at flick.mohtasham.dev
 crates/flick-core/  what a video is: video files, show and episode names, display sizes
 crates/flick-fetch/ link downloads (yt-dlp, HTTPS, Internet Archive) and OpenSubtitles
+crates/flick-tags/  embedded media tags, audio properties, and album grouping
 crates/flick-torrent/ torrent transfers and search, and the flick-transfer diagnostic
 crates/flick-remote/ the remote-library protocol, server, HLS, transcoding, and pairing
 packages/brand/     logos, the app icon, and fonts shared by the app and the website
@@ -143,7 +144,8 @@ The shared crates:
 - `crates/flick-torrent/src/lib.rs`: native transfer adapter, metadata, sharing, selected-file downloads, verification, and session persistence. `catalog.rs`: independent native discovery providers with progressive results. `bin/flick-transfer.rs`: the transfer diagnostic.
 - `crates/flick-fetch/src/lib.rs`: link downloads, separate from the torrent session: yt-dlp processes, HTTPS files, and Internet Archive file lists. `subtitles.rs`: OpenSubtitles search and download. `bin/flick-fetch.rs`: the link-download diagnostic.
 - `crates/flick-remote/src/`: the remote-library protocol and server. `transfers.rs` holds the command routes for downloads and shares on the server and the headless backend behind them.
-- `crates/flick-core/src/`: `library.rs` (video files, folders, show and episode names) and `presentation.rs` (physical display sizing without fixed resolution limits).
+- `crates/flick-core/src/`: `library.rs` (video files, folders, show and episode names), `playlist.rs` (playlist and CUE files), and `presentation.rs` (physical display sizing without fixed resolution limits).
+- `crates/flick-tags/src/`: `lib.rs` reads audio properties and embedded tags with Lofty and replaces files after a successful tag edit. `library.rs` groups tagged files into albums.
 - `apps/serve/src/main.rs`: the headless server, `flick-serve`.
 
 The [implementation plan](docs/PLAN.md) tracks what is built and what is planned.

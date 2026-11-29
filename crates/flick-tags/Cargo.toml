@@ -1,0 +1,14 @@
+[package]
+name = "flick-tags"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Media file tags and album grouping"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+lofty.workspace = true
+tempfile.workspace = true
