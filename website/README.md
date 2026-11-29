@@ -37,7 +37,7 @@ Copy in the features, player, and download sections comes from the [README](../R
 
 The build asks GitHub's API for the repository (stars, forks, last push), the commit count, and the latest release, and renders them: the star count on the GitHub button, the "Built in the open" panel, the hero badge, and the download section. In the browser, `src/scripts/github.ts` asks again and updates them, caching the answer in `sessionStorage` for ten minutes, so the page stays current between deploys.
 
-- When the latest release has `Flick-macOS-arm64.dmg`, the download section shows a button for `releases/latest/download/Flick-macOS-arm64.dmg`, with the version, date, size, and the SHA-256 digest GitHub reports.
+- When the latest release has `Flick-macOS-arm64.dmg`, the download section shows that release's version, date, size, and SHA-256 digest. The button and the checksum link point at that release's own files (`releases/download/vX.Y.Z/…`), not `releases/latest`, so a newer release can't swap the file under the version shown.
 - When there is no release (404) or it has no DMG, the section links to building from source instead, so it never shows a dead button.
 - When GitHub doesn't answer (rate limit, network, timeout), the page keeps what the build rendered. A number the build couldn't get shows a dash.
 

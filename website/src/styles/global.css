@@ -735,6 +735,12 @@ header[id] {
   display: none;
 }
 
+.window-show:focus-visible {
+  outline: 2px solid #ffb627;
+  outline-offset: 4px;
+  border-radius: 22px;
+}
+
 .shots-note {
   margin-top: 16px;
   max-width: 62em;

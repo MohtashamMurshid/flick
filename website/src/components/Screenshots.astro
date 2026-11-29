@@ -35,7 +35,7 @@ const shots = [
     <div class="glow glow-b" aria-hidden="true"></div>
     {
       shots.map((shot, i) => (
-        <figure class="window window-show" role="tabpanel" id={`shot-${shot.id}`} aria-labelledby={`tab-${shot.id}`} hidden={i !== 0}>
+        <figure class="window window-show" role="tabpanel" tabindex="0" id={`shot-${shot.id}`} aria-labelledby={`tab-${shot.id}`} hidden={i !== 0}>
           <img
             src={`/images/${shot.image}-1650.webp`}
             srcset={`/images/${shot.image}-960.webp 960w, /images/${shot.image}-1650.webp 1650w`}

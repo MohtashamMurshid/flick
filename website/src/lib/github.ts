@@ -15,6 +15,9 @@ export interface Repo {
 export interface Release {
   tag: string;
   url: string;
+  /** This release's own files, so a newer release can't swap them under the version shown. */
+  dmgUrl: string;
+  checksumUrl: string;
   published: string | null;
   size: number | null;
   digest: string | null;
@@ -45,9 +48,21 @@ export function summarizeRelease(json: unknown): Release | null {
   const assets = Array.isArray(json.assets) ? json.assets.filter(isObject) : [];
   const dmg = assets.find((asset) => asset.name === DMG);
   if (!dmg) return null;
+  const tag = json.tag_name;
+  const url = typeof json.html_url === "string" ? json.html_url : `https://github.com/${REPO}/releases/tag/${encodeURIComponent(tag)}`;
+  // Only GitHub's own download address for this repository, else build it from the tag.
+  const downloads = `https://github.com/${REPO}/releases/download/`;
+  const assetUrl = (asset: Json, name: string) =>
+    typeof asset.browser_download_url === "string" && asset.browser_download_url.startsWith(downloads)
+      ? asset.browser_download_url
+      : `${downloads}${encodeURIComponent(tag)}/${name}`;
+  const checksum = assets.find((asset) => asset.name === `${DMG}.sha256`);
   return {
-    tag: json.tag_name,
-    url: typeof json.html_url === "string" ? json.html_url : `https://github.com/${REPO}/releases/latest`,
+    tag,
+    url,
+    dmgUrl: assetUrl(dmg, DMG),
+    // A release without the checksum file links to its page instead.
+    checksumUrl: checksum ? assetUrl(checksum, `${DMG}.sha256`) : url,
     published: typeof json.published_at === "string" ? json.published_at : null,
     size: count(dmg.size),
     // GitHub reports each asset's digest as "sha256:<hex>".

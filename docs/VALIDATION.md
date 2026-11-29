@@ -70,6 +70,15 @@ Checks:
   - Vercel's build reached GitHub without a token. The served HTML has 76 stars, 5 forks, 112 commits, release 0.1.0, and the download section in its available state.
   - This Mac had used up its 60 unauthenticated API requests for the hour, so the browser's refresh got 403s. The page kept the built numbers, which shows the fallback working on the real site. The console showed no CSP violations.
 
+CodeRabbit raised two points on the pull request, and both held. Each was fixed and checked in Chromium:
+
+- **Download links.** The links pointed at `releases/latest` while the version and digest shown could come from the build or the ten-minute cache, so a release published in between would pair one release's file with another's checksum. The DMG and checksum links now point at the shown release's own files.
+  - The built page links to `releases/download/v0.1.0/`, and both files there answered.
+  - A mocked v0.2.0 moved both links to v0.2.0.
+  - A `browser_download_url` outside the repository was ignored for the address built from the tag.
+  - A release without the checksum file linked its release page instead.
+- **Screenshot panels.** The panels can now be focused, as the WAI-ARIA tabs pattern asks when a panel holds nothing focusable. After ArrowRight on the tabs, Tab moved to the Windows panel.
+
 Not done:
 
 - Nothing more was checked in Safari, Firefox, on a phone, or with a screen reader.

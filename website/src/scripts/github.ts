@@ -6,10 +6,10 @@
 // keeps the built value. A release the build saw but GitHub no longer has
 // (404, or no DMG) switches the download section back to build from source.
 
-import { DMG } from "../consts";
+import { DMG, LATEST_CHECKSUM } from "../consts";
 import { fetchGitHub, formatCount, formatDate, formatSize, versionOf, type Fetched, type Release } from "../lib/github";
 
-const CACHE_KEY = "flick-github-v1";
+const CACHE_KEY = "flick-github-v2";
 const CACHE_MS = 10 * 60 * 1000;
 const TIMEOUT_MS = 8000;
 
@@ -43,6 +43,10 @@ function setStat(name: string, text: string): void {
   for (const el of document.querySelectorAll<HTMLElement>(`[data-stat-wrap="${name}"]`)) el.hidden = false;
 }
 
+function setHref(selector: string, href: string): void {
+  for (const link of document.querySelectorAll<HTMLAnchorElement>(selector)) link.href = href;
+}
+
 function setText(id: string, text: string): void {
   const el = document.getElementById(id);
   if (el) el.textContent = text;
@@ -51,6 +55,7 @@ function setText(id: string, text: string): void {
 function showRelease(section: HTMLElement | null, release: Release | null): void {
   if (!release) {
     if (section) section.dataset.release = "none";
+    setHref("[data-release-checksum]", LATEST_CHECKSUM);
     setStat("version", "Soon");
     setStat("released", "The first release is on its way");
     setText("hero-badge-text", "An early release, free and open source");
@@ -67,7 +72,9 @@ function showRelease(section: HTMLElement | null, release: Release | null): void
   const meta = [DMG, "Apple silicon"];
   if (release.size) meta.push(formatSize(release.size));
   setText("release-meta", meta.join(" · "));
-  for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-release-link]")) link.href = release.url;
+  setHref("[data-release-link]", release.url);
+  setHref("[data-release-dmg]", release.dmgUrl);
+  setHref("[data-release-checksum]", release.checksumUrl);
   const wrap = document.getElementById("release-digest-wrap");
   if (release.digest && wrap) {
     setText("release-digest", release.digest);
