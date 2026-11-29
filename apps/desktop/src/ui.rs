@@ -1611,6 +1611,10 @@ impl Flick {
             self.resolve(flick_torrent::TorrentInput::Magnet(value.to_owned()), cx);
             return;
         }
+        if media_open::is_archive(&path) {
+            self.open_archive(path, window, cx);
+            return;
+        }
         // A stream address or a web link, from the command line or a
         // playlist.
         if let Some(url) = path.to_str().and_then(crate::streams::network_stream) {
