@@ -17,15 +17,33 @@ A Flick that already had a library or a paired server before setup existed opens
 
 ## The library
 
-Flick opens to your library, with Continue Watching, All Videos, Shows, History, and Downloads. An empty library shows a welcome page with **Open Video…**, **Add Folder…**, and **Paste Link**. Afterward, Flick opens to **Home**, with Continue Watching and Recently Added.
+Flick opens to your library, with Continue Watching, All Videos, Shows, Music, History, and Downloads. An empty library shows a welcome page with **Open File…**, **Add Folder…**, and **Paste Link**. Afterward, Flick opens to **Home**, with Continue Watching and Recently Added.
 
-Use **Add Videos…** or **Add Folder…** to build the library, or drop files and folders into it. Media files are read in place. Click a video to play or continue it. The back arrow returns to the library and pauses playback. Passing a local path on the command line opens that video directly.
+Use **Add Files…** or **Add Folder…** to build the library, or drop files and folders into it. Media files are read in place. Click a video to play or continue it. The back arrow returns to the library and pauses playback. Passing a local path on the command line opens that file directly.
 
 **Shows** groups episodes named like `Show S01E02`, `Show 1x02`, or `Show/Season 1/02`, and the next episode starts after a short countdown.
 
 Type in the search field to filter local videos. Press Enter for download results, or paste a magnet link or web address to see a download suggestion and press Enter to start it. Search queries TPB, Internet Archive, and YTS independently and reports sources that are unavailable.
 
 The Linux file picker uses the desktop portal. Drag and drop and command-line paths still work when no portal service is running.
+
+### Music and tags
+
+Choose **Add Files…** or **Add Folder…**, or drop audio files into the library. Flick reads embedded tags and uses JPEG and PNG covers when available. Songs appear under **Music** and stay out of All Videos, Shows, and Continue Watching.
+
+- **Albums** shows covers with album and artist names. Choose a cover to start from the first track.
+- **Artists** lists credited album artists. Choose one to see their albums.
+- **Songs** lists title, artist, album, and duration. Click a column heading to sort by it, and click it again to reverse the order. Choose a song to start there in its album queue.
+
+Search on the Music page by title, artist, or album. Albums play in disc and track order and advance as soon as each track ends. A short gap can occur while the player opens the next track.
+
+Right-click a song or a video and choose **Edit Tags…**. Edit the title, artist, album, album artist, year, genre, track number, or comment and choose **Save**. Clear a field to remove its tag. Tag writing depends on the format and the file's permissions. Copy a torrent file outside its download folder before editing its tags.
+
+### Playlists
+
+Open a local M3U, M3U8, PLS, XSPF, ASX, WPL, or CUE file through **Open File…**, drop it into Flick, or pass its path on the command line. The playlist fills the queue and starts at its first entry. Relative paths are based on the playlist's folder, and supported network URLs play as streams.
+
+In the player, open **Queue → Save Playlist…** to export the current order as M3U8. CUE playback seeks to each entry's start and advances when the player observes its end. The timeline shows the position in the underlying file, and a cut can land slightly after the cue point. M3U8 stores file and stream locations, titles, and durations. CUE start and end times are lost on export.
 
 ## Playback
 

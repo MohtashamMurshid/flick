@@ -537,7 +537,7 @@ impl Flick {
         items.extend([
             command(
                 "folder-open",
-                "Open Video…",
+                "Open File…",
                 None,
                 Action::Control(Control::Open),
             ),
@@ -588,6 +588,12 @@ impl Flick {
             command("house", "Go to Home", None, Action::Page(Page::Home)),
             command("film", "Go to All Videos", None, Action::Page(Page::Videos)),
             command("library", "Go to Shows", None, Action::Page(Page::Shows)),
+            command(
+                "audio-lines",
+                "Go to Music",
+                None,
+                Action::Page(Page::Music),
+            ),
             command(
                 "history",
                 "Go to History",

@@ -6,6 +6,8 @@ mod fetch_ui;
 mod library_files_ui;
 #[path = "library_ui.rs"]
 mod library_ui;
+#[path = "music_ui.rs"]
+mod music_ui;
 #[path = "onboarding_ui.rs"]
 mod onboarding_ui;
 #[path = "overlays_ui.rs"]
@@ -16,6 +18,8 @@ mod palette_ui;
 mod pip_ui;
 #[path = "player_ui.rs"]
 mod player_ui;
+#[path = "playlist_ui.rs"]
+mod playlist_ui;
 #[path = "remote_library_ui.rs"]
 mod remote_library_ui;
 #[path = "settings_ui.rs"]
@@ -24,7 +28,7 @@ mod settings_ui;
 use crate::{
     assets::icon,
     input::{InputEvent, TextInput},
-    model::{file_title, format_time, seek_target},
+    model::{format_time, seek_target},
     playback::{PlaybackSnapshot, PlayerEvent},
     playback_actor::PlayerProxy as Player,
     services::{Command as ServiceCommand, Event as ServiceEvent, Services},
@@ -112,6 +116,7 @@ enum View {
 enum Page {
     Home,
     Videos,
+    Music,
     History,
     Shows,
     Downloads,
@@ -124,6 +129,7 @@ impl Page {
         match self {
             Self::Home => "Home",
             Self::Videos => "All Videos",
+            Self::Music => "Music",
             Self::History => "History",
             Self::Shows => "Shows",
             Self::Downloads => "Downloads",
@@ -137,6 +143,7 @@ impl Page {
         match self {
             Self::Home => "Pick up where you left off, and see what was added.",
             Self::Videos => "Every video in your library.",
+            Self::Music => "Albums, artists, and songs in your library.",
             Self::History => "What you have watched, newest first.",
             Self::Shows => "Episodes grouped into series and seasons.",
             Self::Downloads => "Torrents and links you are downloading or sharing.",
@@ -156,6 +163,7 @@ enum VideoFilter {
 /// The context menu for a video card or history row.
 struct CardMenu {
     path: PathBuf,
+    restore_focus: FocusHandle,
     position: gpui::Point<Pixels>,
     /// Shown in Continue Watching, so it can be removed from there.
     continuing: bool,
@@ -513,6 +521,8 @@ pub struct Flick {
     audio_output: Option<&'static str>,
     /// What plays next.
     queue: crate::queue::Queue,
+    music: music_ui::MusicView,
+    tag_editor: Option<music_ui::TagEditor>,
     /// Float on Top is on.
     floating: bool,
     /// Whether the window floats now: Float on Top, or Settings' float
@@ -605,7 +615,7 @@ pub struct Flick {
     quitting: bool,
     open_generation: u64,
     /// A video to open once transfers are known.
-    pending_open: Option<PathBuf>,
+    pending_open: Option<playlist_ui::OpenFile>,
     back_started: Option<Instant>,
     saved_position: Option<(PathBuf, f64, bool)>,
     scrub_target: Option<f64>,
@@ -641,7 +651,7 @@ impl Flick {
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Store::load();
         crate::theme::apply(cx, &store.data.appearance);
-        let search_input = cx.new(TextInput::new);
+        let search_input = cx.new(|cx| TextInput::with_placeholder(cx, "Search library"));
         let palette_input = cx.new(|cx| {
             TextInput::with_placeholder(cx, "Search videos and commands, or paste a link")
                 .with_size(17.)
@@ -709,11 +719,13 @@ impl Flick {
                     this.search_results = None;
                     this.search_error = None;
                     // Results open under the field; the page stays put.
-                    this.search_menu = !this.query.trim().is_empty();
+                    this.search_menu = this.page != Page::Music && !this.query.trim().is_empty();
                 }
                 InputEvent::Submit => {
-                    this.search_menu = !this.query.trim().is_empty();
-                    this.search(cx);
+                    this.search_menu = this.page != Page::Music && !this.query.trim().is_empty();
+                    if this.page != Page::Music {
+                        this.search(cx);
+                    }
                 }
             }
             cx.notify();
@@ -764,6 +776,7 @@ impl Flick {
         let focus = cx.focus_handle();
         focus.focus(window);
         let needs_setup = onboarding_ui::needs_setup(&store.data);
+        let music = music_ui::MusicView::new(&store.data.music);
         let mut this = Self {
             player,
             snapshot: PlaybackSnapshot::default(),
@@ -863,6 +876,8 @@ impl Flick {
             audio_output: None,
             scroll_pending: (false, 0.),
             queue: Default::default(),
+            music,
+            tag_editor: None,
             floating: false,
             floated: false,
             float_unsupported: false,
@@ -1028,9 +1043,9 @@ impl Flick {
             .queue
             .items()
             .iter()
-            .map(|path| flick_control::QueueItem {
-                title: file_title(path),
-                duration: None,
+            .map(|item| flick_control::QueueItem {
+                title: item.title(),
+                duration: item.entry.duration,
             })
             .collect();
         let library_changed = std::mem::take(&mut self.web_remote_library_dirty);
@@ -1079,7 +1094,7 @@ impl Flick {
         };
         Status {
             state,
-            title: self.source().map(Source::title).unwrap_or_default(),
+            title: self.playing_title(),
             source_kind: self.source().map(|source| {
                 match source {
                     Source::Local(_) => "file",
@@ -1138,11 +1153,8 @@ impl Flick {
                 }
             }
             C::PlayQueueIndex(index) => {
-                if let Some(path) = self.queue.items().get(index).cloned()
-                    && self.path.as_deref() != Some(path.as_path())
-                {
-                    self.persist();
-                    self.open(path, player_ui::Origin::Keyboard, window, cx);
+                if self.queue.current() != Some(index) {
+                    self.open_queue_item(index, player_ui::Origin::Keyboard, window, cx);
                 }
             }
             C::SetRepeat(on) => self.queue.repeat = on,
@@ -1343,6 +1355,11 @@ impl Flick {
                     }
                 } else if s.duration > 0.
                     && let Some(path) = &self.path
+                    && !playlist_ui::is_playlist(path)
+                    && self
+                        .queue
+                        .playing()
+                        .is_none_or(|item| item.entry.start.is_none())
                 {
                     self.store.remember(path, s.position, s.duration);
                 }
@@ -1479,25 +1496,43 @@ impl Flick {
             self.resolve(flick_torrent::TorrentInput::Magnet(value.to_owned()), cx);
             return;
         }
+        self.open_local(
+            playlist_ui::OpenFile { path, queued: None },
+            origin,
+            window,
+            cx,
+        );
+    }
+
+    fn open_local(
+        &mut self,
+        mut file: playlist_ui::OpenFile,
+        origin: player_ui::Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_open = None;
+        self.up_next = None;
         self.open_generation = self.open_generation.wrapping_add(1);
         let generation = self.open_generation;
-        let was_removed = self.store.data.is_removed(&path);
+        let was_removed = self.store.data.is_removed(&file.path);
         cx.spawn_in(window, async move |this, cx| {
             let (path, is_file) = cx
                 .background_executor()
                 .spawn(async move {
-                    let path = path.canonicalize().unwrap_or(path);
+                    let path = file.path.canonicalize().unwrap_or(file.path);
                     let is_file = path.is_file();
                     (path, is_file)
                 })
                 .await;
+            file.path = path;
             let _ = this.update_in(cx, |this, window, cx| {
                 if generation != this.open_generation
-                    || (!was_removed && this.store.data.is_removed(&path))
+                    || (!was_removed && this.store.data.is_removed(&file.path))
                 {
                     return;
                 }
-                this.open_prepared(path, is_file, origin, window, cx);
+                this.open_prepared(file, is_file, origin, window, cx);
             });
         })
         .detach();
@@ -1520,27 +1555,29 @@ impl Flick {
 
     fn open_prepared(
         &mut self,
-        path: PathBuf,
+        file: playlist_ui::OpenFile,
         is_file: bool,
         origin: player_ui::Origin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_open_before_transfers(&path) {
+        let path = &file.path;
+        if !self.can_open_before_transfers(path) {
             if self.view == View::Player {
                 self.handle(Control::Library, window, cx);
             }
             // The pending-open notice and the downloads notice say why.
-            self.pending_open = Some(path);
+            self.pending_open = Some(file);
             cx.notify();
             return;
         }
         self.pending_open = None;
-        let stream = self.incomplete_torrent_file(&path);
+        let stream = self.incomplete_torrent_file(path);
         let requested = Source::Local(path.clone());
-        if stream.is_none()
-            && (self.incomplete_files.contains(&path)
-                || self.store.data.unverified_torrent_file(&path).is_some())
+        let playlist = file.queued.is_none() && playlist_ui::is_playlist(path);
+        if (stream.is_none() || playlist)
+            && (self.incomplete_files.contains(path)
+                || self.store.data.unverified_torrent_file(path).is_some())
         {
             self.open_refused(
                 &requested,
@@ -1557,6 +1594,10 @@ impl Flick {
             cx.notify();
             return;
         }
+        if playlist {
+            self.open_playlist(path.clone(), origin, window, cx);
+            return;
+        }
         let Some(path_str) = path.to_str() else {
             self.open_refused(
                 &requested,
@@ -1569,6 +1610,19 @@ impl Flick {
             Some((infohash, index)) => crate::services::stream_uri(infohash, *index),
             None => path_str.to_owned(),
         };
+        let queued = file
+            .queued
+            .and_then(|id| self.queue.items().iter().find(|item| item.id == id));
+        if file.queued.is_some() && queued.is_none() {
+            return;
+        }
+        let resume = queued.and_then(|item| item.entry.start).unwrap_or_else(|| {
+            if flick_tags::is_audio(path) {
+                0.
+            } else {
+                self.store.resume_position(path)
+            }
+        });
         self.persist();
         let Some(player) = &self.player else {
             cx.notify();
@@ -1577,11 +1631,13 @@ impl Flick {
         set_network_profile(player, None);
         match player.load(&source) {
             Ok(()) => {
-                let resume = self.store.resume_position(&path);
                 self.begin_playback(
-                    Source::Local(path),
-                    resume,
-                    stream.is_some(),
+                    Source::Local(file.path),
+                    playlist_ui::PlaybackStart {
+                        resume,
+                        streaming: stream.is_some(),
+                        queued: file.queued,
+                    },
                     origin,
                     window,
                     cx,
@@ -1604,15 +1660,30 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_stream_entry(url, None, origin, window, cx);
+    }
+
+    fn open_stream_entry(
+        &mut self,
+        url: String,
+        item: Option<&crate::queue::Item>,
+        origin: player_ui::Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.quitting {
             return;
         }
         // Opens still on their way, local or remote, must not replace this.
         self.open_generation = self.open_generation.wrapping_add(1);
-        let title = match flick_fetch::web_link(&url) {
-            Some(Ok(link)) => format!("{} video", link.site()),
-            _ => url.clone(),
-        };
+        self.pending_open = None;
+        self.up_next = None;
+        let title = item
+            .and_then(|item| item.entry.title.clone())
+            .unwrap_or_else(|| match flick_fetch::web_link(&url) {
+                Some(Ok(link)) => format!("{} video", link.site()),
+                _ => url.clone(),
+            });
         self.persist();
         let Some(player) = &self.player else {
             return;
@@ -1626,8 +1697,20 @@ impl Flick {
         }
         match player.load(&url) {
             Ok(()) => {
-                self.begin_playback(Source::Stream { url, title }, 0., true, origin, window, cx);
-                self.show_status("Streaming; nothing is saved");
+                self.begin_playback(
+                    Source::Stream { url, title },
+                    playlist_ui::PlaybackStart {
+                        resume: item.and_then(|item| item.entry.start).unwrap_or_default(),
+                        streaming: true,
+                        queued: item.map(|item| item.id),
+                    },
+                    origin,
+                    window,
+                    cx,
+                );
+                if item.is_none() {
+                    self.show_status("Streaming; nothing is saved");
+                }
             }
             Err(error) => self.open_refused(
                 &Source::Stream { url, title },
@@ -1870,7 +1953,16 @@ impl Flick {
                     quality = %remote.quality,
                     "Opening remote video"
                 );
-                self.begin_playback(Source::Remote(remote), resume, false, origin, window, cx);
+                self.begin_playback(
+                    Source::Remote(remote),
+                    playlist_ui::PlaybackStart {
+                        resume,
+                        ..Default::default()
+                    },
+                    origin,
+                    window,
+                    cx,
+                );
             }
             Err(error) => {
                 clear_http_headers(player);
@@ -1888,8 +1980,7 @@ impl Flick {
     fn begin_playback(
         &mut self,
         source: Source,
-        resume: f64,
-        streaming: bool,
+        start: playlist_ui::PlaybackStart,
         origin: player_ui::Origin,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1901,9 +1992,9 @@ impl Flick {
         if let Some(previews) = &self.previews {
             previews.idle_close();
         }
-        self.pending_resume = resume;
+        self.pending_resume = start.resume;
         self.file_loaded = false;
-        self.streaming = streaming;
+        self.streaming = start.streaming;
         self.remote_ui.reset_player();
         if !matches!(source, Source::Remote(_)) {
             self.auto_quality = None;
@@ -1917,17 +2008,23 @@ impl Flick {
         if !same {
             self.reset_video_settings(cx);
         }
-        let title = source.title();
         let local = source.local_path().map(PathBuf::from);
         self.set_source(Some(source));
-        if let Some(path) = &local {
+        if let Some(path) = &local
+            && !flick_tags::is_audio(path)
+            && !playlist_ui::is_playlist(path)
+        {
             self.library_files_restored([path]);
             self.store.data.restore_video(path);
         }
-        match &local {
-            Some(path) => self.follow_queue(path, cx),
-            None => self.queue.clear(),
+        if let Some(id) = start.queued {
+            self.queue.select_id(id);
+        } else if let Some(path) = &local {
+            self.follow_queue(path, cx);
+        } else {
+            self.queue.clear();
         }
+        let title = self.playing_title();
         self.library_changed(cx);
         if self.view != View::Player {
             self.entered_player = Instant::now();
@@ -2065,7 +2162,7 @@ impl Flick {
             }
         }
         let info = (watching && self.source().is_some()).then(|| crate::now_playing::Info {
-            title: self.source().map(Source::title).unwrap_or_default(),
+            title: self.playing_title(),
             duration: self.snapshot.duration,
             position: self.snapshot.position,
             speed: self.snapshot.speed,
@@ -2712,6 +2809,21 @@ impl Flick {
                     self.posters_dirty = true;
                 }
             }
+            let mut covers_evicted = false;
+            for song in &mut self.store.data.music {
+                if song
+                    .poster
+                    .as_ref()
+                    .is_some_and(|poster| evicted.contains(poster))
+                {
+                    song.poster = None;
+                    covers_evicted = true;
+                }
+            }
+            if covers_evicted {
+                self.rebuild_music();
+                self.posters_unsaved = true;
+            }
             self.store.data.invalidate_metadata();
             self.library_ui_state.invalidate();
             cx.notify();
@@ -2900,10 +3012,10 @@ impl Flick {
         if self
             .pending_open
             .as_ref()
-            .is_some_and(|path| self.can_open_before_transfers(path))
-            && let Some(path) = self.pending_open.take()
+            .is_some_and(|file| self.can_open_before_transfers(&file.path))
+            && let Some(file) = self.pending_open.take()
         {
-            self.open(path, player_ui::Origin::Pointer, window, cx);
+            self.open_local(file, player_ui::Origin::Pointer, window, cx);
         }
         self.update_posters(window, cx);
         // A preview for another video, from before it opened, is dropped.
@@ -2986,7 +3098,11 @@ impl Flick {
                 PlayerEvent::Failed(error) => errors.push((error, true)),
             }
         }
-        if self.last_snapshot.elapsed() >= Duration::from_millis(200) || changed {
+        let clip_end = self.queue.playing().and_then(|item| item.entry.end);
+        if self.last_snapshot.elapsed() >= Duration::from_millis(200)
+            || changed
+            || clip_end.is_some()
+        {
             let mut next = player.snapshot();
             // The decoder may land on an earlier keyframe during a drag. Keep
             // the thumb at the pointer until release sends the exact seek.
@@ -3057,30 +3173,35 @@ impl Flick {
         }
         self.follow_media_keys(window, cx);
         self.float_window(window);
-        let ended = self.snapshot.eof && self.file_loaded;
+        let at_clip_end = clip_end.is_some_and(|end| self.snapshot.position >= end);
+        let ended = self.file_loaded && (self.snapshot.eof || at_clip_end);
         if ended && !self.was_eof {
-            self.up_next = self
-                .store
-                .data
-                .appearance
-                .autoplay_next
-                .then(|| self.adjacent_episode(1))
-                .flatten()
-                .map(|path| (path, Instant::now()));
-            changed |= self.up_next.is_some();
-        } else if !ended && self.up_next.is_some() {
-            // Seeking back or replaying cancels the countdown.
-            self.up_next = None;
-            changed = true;
+            self.was_eof = true;
+            if self.queue.continuous || self.path.as_deref().is_some_and(flick_tags::is_audio) {
+                if (self.view == View::Player || self.pip.is_some())
+                    && let Some(next) = self.queue.next()
+                {
+                    self.open_queue_item(next, player_ui::Origin::Pointer, window, cx);
+                    return Duration::from_millis(16);
+                }
+                if at_clip_end && !self.snapshot.eof {
+                    self.property("pause", "yes", cx);
+                }
+            } else if self.store.data.appearance.autoplay_next {
+                self.up_next = self.next_video().map(|path| (path, Instant::now()));
+                changed |= self.up_next.is_some();
+            }
+        } else if !ended {
+            self.was_eof = false;
+            if self.up_next.take().is_some() {
+                changed = true;
+            }
         }
-        self.was_eof = ended;
         if let Some((path, started)) = &self.up_next
             && started.elapsed() >= UP_NEXT_DELAY
             && self.view == View::Player
         {
             let path = path.clone();
-            self.persist();
-            // Flick moves on by itself here, as the pointer would.
             self.open(path, player_ui::Origin::Pointer, window, cx);
             return Duration::from_millis(16);
         }
@@ -3196,7 +3317,7 @@ impl Flick {
             multiple: false,
             prompt: Some(
                 match kind {
-                    Pick::Video => "Open video",
+                    Pick::Video => "Open media or playlist",
                     Pick::Subtitles => "Load subtitles",
                     Pick::Audio => "Load audio track",
                 }
@@ -3215,7 +3336,7 @@ impl Flick {
                         }
                     },
                     Ok(Ok(None)) => {},
-                    _ => { this.error = Some("The file picker could not open. Drop a file into Flick or launch it with a video path.".into()); cx.notify(); }
+                    _ => { this.error = Some("The file picker could not open. Drop a file into Flick or launch it with a file path.".into()); cx.notify(); }
                 }
             });
         }).detach();
@@ -3247,11 +3368,11 @@ impl Flick {
         }
         // macOS and Windows show search on every page; GNOME only on these.
         if cx.theme().style == crate::theme::Style::Gnome
-            && !matches!(self.page, Page::Home | Page::Videos)
+            && !matches!(self.page, Page::Home | Page::Videos | Page::Music)
         {
             self.set_page(Page::Home);
         }
-        self.search_menu = !self.query.trim().is_empty();
+        self.search_menu = self.page != Page::Music && !self.query.trim().is_empty();
         self.search_open = true;
         self.search_input.focus_handle(cx).focus(window);
         cx.notify();
@@ -3311,7 +3432,12 @@ impl Flick {
             Control::Subtitle => self.pick(Pick::Subtitles, window, cx),
             Control::AudioFile => self.pick(Pick::Audio, window, cx),
             Control::Play if self.source().is_some() => {
-                if self.snapshot.eof {
+                if (self.snapshot.eof || self.was_eof)
+                    && let Some(index) = self.queue.current()
+                    && self.queue.items()[index].entry.start.is_some()
+                {
+                    self.open_queue_item(index, player_ui::Origin::Keyboard, window, cx);
+                } else if self.snapshot.eof {
                     self.command(&["seek", "0", "absolute+exact"], cx);
                     self.property("pause", "no", cx);
                 } else {
@@ -3413,19 +3539,12 @@ impl Flick {
         }
     }
 
-    /// The next (`step` 1) or previous (-1) video in the queue, or the
-    /// show's adjacent episode. Local files only.
-    fn adjacent_episode(&self, step: isize) -> Option<PathBuf> {
-        let queued = if step > 0 {
-            self.queue.next()
-        } else {
-            self.queue.previous()
-        };
-        if let Some(path) = queued {
-            return Some(path.clone());
-        }
-        let current = self.path.as_deref()?;
-        self.store.data.adjacent_episode(current, step)
+    /// The next local video for the countdown.
+    fn next_video(&self) -> Option<PathBuf> {
+        self.queue
+            .next()
+            .and_then(|index| self.queue.items()[index].path().map(PathBuf::from))
+            .or_else(|| self.store.data.adjacent_episode(self.path.as_deref()?, 1))
     }
 
     /// Plays `path` from the queue, or starts a queue for it: its show's
@@ -3436,6 +3555,10 @@ impl Flick {
             return;
         }
         let seed = getrandom::u64().unwrap_or(0x9e37_79b9_7f4a_7c15);
+        if flick_tags::is_audio(path) {
+            self.queue.replace(Vec::new(), path, seed);
+            return;
+        }
         let episodes = self.show_episodes(path);
         if episodes.len() > 1 || !self.store.data.player.queue_folder {
             self.queue.replace(episodes, path, seed);
@@ -3507,7 +3630,7 @@ impl Flick {
 
     /// Opens the OpenSubtitles search with the video's title filled in.
     fn find_subtitles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.source().map(Source::title).unwrap_or_default();
+        let title = self.playing_title();
         let query = flick_fetch::subtitles::query_from_title(&title);
         self.subtitle_query
             .update(cx, |field, cx| field.set_value(query, cx));
@@ -3765,6 +3888,12 @@ impl Flick {
         self.error = None;
         cx.notify();
         let origin = self.chosen_by;
+        if self.queue.continuous
+            && let Some(index) = self.queue.current()
+        {
+            self.open_queue_item(index, origin, window, cx);
+            return;
+        }
         match source {
             Source::Local(path) => self.open(path, origin, window, cx),
             Source::Remote(remote) => self.open_remote(remote, origin, window, cx),
@@ -3867,16 +3996,25 @@ impl Flick {
                 } else {
                     -1
                 };
-                match self.adjacent_episode(step) {
-                    Some(path) => {
-                        self.persist();
-                        self.open(path, player_ui::Origin::Keyboard, window, cx);
-                    }
-                    None => self.show_status(if step > 0 {
+                let queued = if step > 0 {
+                    self.queue.next()
+                } else {
+                    self.queue.previous()
+                };
+                if let Some(index) = queued {
+                    self.open_queue_item(index, player_ui::Origin::Keyboard, window, cx);
+                } else if !self.queue.continuous
+                    && let Some(path) = self.path.as_deref()
+                    && !flick_tags::is_audio(path)
+                    && let Some(adjacent) = self.store.data.adjacent_episode(path, step)
+                {
+                    self.open(adjacent, player_ui::Origin::Keyboard, window, cx);
+                } else {
+                    self.show_status(if step > 0 {
                         "Nothing up next"
                     } else {
                         "Nothing before this"
-                    }),
+                    });
                 }
             }
             Shortcut::LoopAb => {
@@ -4053,6 +4191,9 @@ impl Flick {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.quitting {
+            return;
+        }
+        if self.handle_tag_editor_key(event, window, cx) {
             return;
         }
         if self.handle_library_delete_key(event, window, cx)
@@ -4545,9 +4686,22 @@ impl Render for Flick {
                 }),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let paths = paths.paths();
                 if this.drop_adds_to_library() {
-                    this.import_paths(paths.paths().to_vec(), window, cx);
-                } else if let Some(path) = paths.paths().first() {
+                    if let Some(playlist) = paths.iter().find(|path| playlist_ui::is_playlist(path))
+                    {
+                        this.open(playlist.clone(), player_ui::Origin::Pointer, window, cx);
+                    }
+                    this.import_paths(
+                        paths
+                            .iter()
+                            .filter(|path| !playlist_ui::is_playlist(path))
+                            .cloned()
+                            .collect(),
+                        window,
+                        cx,
+                    );
+                } else if let Some(path) = paths.first() {
                     this.open(path.clone(), player_ui::Origin::Pointer, window, cx);
                 }
             }))
@@ -4560,7 +4714,8 @@ impl Render for Flick {
             .children(self.drop_target(cx))
             .children(self.card_menu_panel(cx))
             .children(self.palette_view(window, cx))
-            .children(self.dialog_layers(cx));
+            .children(self.dialog_layers(cx))
+            .children(self.tag_editor_layer(window, cx));
         self.window_frame(root.into_any_element(), window, cx)
     }
 }

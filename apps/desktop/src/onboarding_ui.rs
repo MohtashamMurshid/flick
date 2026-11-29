@@ -157,7 +157,10 @@ pub struct OnboardingState {
 /// unless this Flick already has a library or a paired server from before
 /// onboarding existed.
 pub fn needs_setup(settings: &crate::store::Settings) -> bool {
-    !settings.remote.setup_done && settings.library.is_empty() && settings.remote.servers.is_empty()
+    !settings.remote.setup_done
+        && settings.library.is_empty()
+        && settings.music.is_empty()
+        && settings.remote.servers.is_empty()
 }
 
 /// "This Mac" on macOS, "This computer" elsewhere.

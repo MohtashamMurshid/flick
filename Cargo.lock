@@ -2226,6 +2226,7 @@ dependencies = [
  "flick-core",
  "flick-fetch",
  "flick-remote",
+ "flick-tags",
  "flick-torrent",
  "fs2",
  "getrandom 0.3.4",

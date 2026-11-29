@@ -120,7 +120,7 @@ fn menus() -> Vec<Menu> {
         Menu {
             name: "File".into(),
             items: vec![
-                MenuItem::action("Open Video…", OpenVideo),
+                MenuItem::action("Open File…", OpenVideo),
                 MenuItem::action("Open URL…", OpenUrl),
                 MenuItem::separator(),
                 MenuItem::action("Add Videos to Library…", AddVideos),

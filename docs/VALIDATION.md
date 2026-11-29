@@ -6,6 +6,28 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Desktop music, tags, and playlists on 2026-11-30
+
+Validation ran on Apple silicon macOS with Rust 1.99.0.
+
+- Formatting and lint passed with `cargo fmt --all -- --check` and
+  `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings`.
+- `cargo test --locked --features runtime-shaders --all-targets` passed
+  697 tests, including 427 desktop unit tests. The run skipped 24 opt-in tests.
+  Desktop unit tests cover mixed-media import, loading older settings,
+  album order, music search and sorting, tag edit values, JPEG cover caching,
+  and playlist queue mapping with URLs and repeated CUE paths. Existing
+  transfer integration tests use generated fixtures and explicit local peers.
+- The desktop development binary built with
+  `cargo build --locked --features runtime-shaders -p flick`.
+
+The GUI, file dialogs, audible playback, and CUE transitions were untested.
+The existing actor loads one file at a time. Flick advances music directly
+at EOF without the episode countdown, and native playlist prefetch and
+sample-accurate gapless playback would require changes to that load path.
+Flick seeks to a CUE entry's start after libmpv reports the file loaded and
+checks its end in the player tick.
+
 ### Playback remote crate on 2026-11-30
 
 Backend checks passed on Apple silicon with Rust 1.99.0.

@@ -37,6 +37,8 @@ pub struct Settings {
     pub speed: f64,
     pub recent: Vec<RecentFile>,
     pub library: Vec<LibraryVideo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub music: Vec<crate::music::Song>,
     pub appearance: crate::theme::Appearance,
     /// Seeking, volume, the equalizer, screenshots, and other player choices.
     pub player: crate::player_prefs::PlayerPreferences,
@@ -152,6 +154,7 @@ impl Default for Settings {
             speed: 1.0,
             recent: Vec::new(),
             library: Vec::new(),
+            music: Vec::new(),
             appearance: crate::theme::Appearance::default(),
             player: crate::player_prefs::PlayerPreferences::default(),
             shortcuts: crate::shortcuts::Bindings::default(),
@@ -270,6 +273,34 @@ impl Settings {
             .unwrap_or_else(|| self.opensubtitles_key.trim().to_owned())
     }
 
+    pub fn import_music(&mut self, songs: Vec<crate::music::Song>) {
+        let mut known: std::collections::HashMap<_, _> = self
+            .music
+            .iter()
+            .enumerate()
+            .map(|(index, song)| (song.path.clone(), index))
+            .collect();
+        for song in songs {
+            let index = *known.entry(song.path.clone()).or_insert(self.music.len());
+            if index == self.music.len() {
+                self.music.push(song);
+            } else {
+                self.music[index] = song;
+            }
+        }
+    }
+
+    pub fn update_video_title(&mut self, path: &Path, title: Option<String>) {
+        let Some(index) = self.index().library.get(path).copied() else {
+            return;
+        };
+        let title = title.unwrap_or_else(|| file_title(path));
+        self.library[index].title.clone_from(&title);
+        for recent in self.recent.iter_mut().filter(|recent| recent.path == path) {
+            recent.title.clone_from(&title);
+        }
+    }
+
     pub fn add_video(&mut self, path: &Path) {
         if !path.as_os_str().is_empty()
             && !self.is_removed(path)
@@ -301,15 +332,18 @@ impl Settings {
     }
     /// Exact paths are deduplicated without accessing or canonicalizing media files.
     pub fn remember(&mut self, path: &Path, position: f64, duration: f64) {
-        if path.as_os_str().is_empty() || self.is_removed(path) {
+        if path.as_os_str().is_empty() || flick_tags::is_audio(path) || self.is_removed(path) {
             return;
         }
         self.add_video(path);
         let finished = self.watched(path);
+        let title = self
+            .video(path)
+            .map_or_else(|| file_title(path), |video| video.title.clone());
         self.recent.retain(|file| file.path != path);
         let mut file = RecentFile {
             path: path.to_owned(),
-            title: file_title(path),
+            title,
             position,
             duration,
             dismissed: false,
@@ -916,10 +950,32 @@ impl Settings {
         self.player.sanitize();
         self.volume = finite_or(self.volume, 80.0).clamp(0.0, f64::from(self.player.max_volume));
         self.speed = finite_or(self.speed, 1.0).clamp(MIN_SPEED, MAX_SPEED);
+        let mut seen_music = std::collections::HashSet::new();
+        self.music.retain(|song| {
+            flick_tags::is_audio(&song.path) && seen_music.insert(song.path.clone())
+        });
+        for (path, title) in self
+            .library
+            .iter()
+            .map(|video| (&video.path, &video.title))
+            .chain(self.recent.iter().map(|file| (&file.path, &file.title)))
+        {
+            if flick_tags::is_audio(path)
+                && !removed_paths.contains(path)
+                && seen_music.insert(path.clone())
+            {
+                self.music.push(crate::music::Song {
+                    path: path.clone(),
+                    title: (!title.trim().is_empty()).then(|| title.clone()),
+                    ..Default::default()
+                });
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         self.recent.retain_mut(|file| {
             file.sanitize();
             !file.path.as_os_str().is_empty()
+                && !flick_tags::is_audio(&file.path)
                 && !removed_paths.contains(&file.path)
                 && seen.insert(file.path.clone())
         });
@@ -929,6 +985,7 @@ impl Settings {
                 video.title = file_title(&video.path);
             }
             !video.path.as_os_str().is_empty()
+                && !flick_tags::is_audio(&video.path)
                 && !removed_paths.contains(&video.path)
                 && seen_library.insert(video.path.clone())
         });
@@ -1829,6 +1886,30 @@ mod tests {
         assert_eq!(settings.library[0].title, "Existing title");
         assert_eq!(settings.library[1].path, Path::new("new.mp4"));
         assert_eq!(settings.library[2].path, Path::new("older.mp4"));
+    }
+
+    #[test]
+    fn old_settings_load_with_empty_music_and_keep_audio_out_of_video_history() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("settings.json");
+        fs::write(&path, r#"{"volume":42,"library":[{"path":"film.mp4"}]}"#)?;
+        let old = Store::load_from(&path);
+        assert!(old.data.music.is_empty());
+        assert_eq!(old.data.volume, 42.);
+        assert_eq!(old.data.library[0].path, Path::new("film.mp4"));
+        fs::write(
+            &path,
+            r#"{"recent":[{"path":"album/song.flac"},{"path":"film.mp4"}]}"#,
+        )?;
+        let old = Store::load_from(&path);
+        assert_eq!(old.data.music[0].path, Path::new("album/song.flac"));
+        assert_eq!(old.data.recent.len(), 1);
+        assert_eq!(old.data.library.len(), 1);
+        let mut data = old.data.clone();
+        data.remember(Path::new("album/next.mp3"), 10., 90.);
+        assert_eq!(data.recent.len(), 1);
+        assert_eq!(data.library.len(), 1);
+        Ok(())
     }
 
     #[test]

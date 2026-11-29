@@ -114,10 +114,6 @@ impl WebRemote {
             self.status = Some(status);
         }
     }
-
-    pub fn set_poster(&self, id: &str, png: Vec<u8>) {
-        self.handle.set_poster(id, png);
-    }
 }
 
 impl Drop for WebRemote {
