@@ -34,6 +34,27 @@ Tested on branch `t3/workspace-crates`, on top of `t3/monorepo-layout`, on the M
 - **Lint:** actionlint 1.7.12 passed on the workflows. ShellCheck 0.11.0 passed on the scripts this change touches. `scripts/make-test-video.sh` has an SC2016 info note on `main` too, and CI doesn't check that file.
 - **Not done:** no release build or package was made from this layout. The `macos-package` job and `release.yml` build `--package flick` the same way they did in step 1.
 
+### Shared motion foundation on 2026-11-29
+
+`apps/desktop/src/motion.rs` adds what the three motion batches (player, overlays, library states) build on, so they don't each make their own:
+- the easing curves `ease_out`, `ease_in_out`, and `ease`, from `cubic_bezier`
+- duration constants
+- `Fade`, which reverses from its current value instead of restarting at zero
+- `Shift`, a paint-only fade and slide that uses `window.with_element_offset` and leaves layout alone
+- the `enter` and `exit` helpers
+- `Delayed`, which waits before showing a loading state, keeps it up for a minimum time, and provides buffering hysteresis
+
+The discovery spinner moved to `chrome_ui::spinner` with an ID parameter, turning every 900 ms instead of 1000 ms. Nothing else uses the new code yet; a module-level `allow(dead_code)` says so, and the batches remove it.
+
+Tested on branch `t3/motion-foundation`, on top of `t3/monorepo-layout`:
+
+- `cargo fmt` passed, and clippy passed with `runtime-shaders` and with `--no-default-features`.
+- The desktop unit tests passed: 345, 17 ignored. Three of them are new:
+  - The curves start at 0, end at 1, rise steadily, and send NaN to 0. CSS `ease` at 0.5 is 0.8024.
+  - A `Fade` reversed halfway continues from its current value, ignores a retarget to the target it already has, and jumps under reduce motion.
+  - `Delayed` hides work shorter than 250 ms, shows longer work, and keeps it up for 400 ms.
+- **Not done:** `Shift`, `enter`, and `exit` haven't run in the app; no capture used them. The first batch to use them checks them in captures.
+
 ### Workspace layout, step 1 of 2, on 2026-11-29
 
 Requested by the user: a monorepo layout now that the repository holds a website as well as the app. This step moves files and changes no code.

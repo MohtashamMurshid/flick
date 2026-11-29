@@ -6,7 +6,7 @@
 //! in-app server is `crate::remote_serve`.
 
 use super::{
-    chrome_ui::{flat_placeholder, notice, row, section_title, thumbnail},
+    chrome_ui::{flat_placeholder, notice, row, section_title, spinner, thumbnail},
     library_ui::{GridStep, card_grid, columns},
     *,
 };
@@ -1132,7 +1132,7 @@ impl Flick {
                         .gap_1p5()
                         .text_size(t.font(12.))
                         .text_color(t.muted)
-                        .child(spinner(&t))
+                        .child(spinner(&t, "discovery-spinner", 14., t.muted))
                         .child("Searching…")
                         .into_any_element()
                 } else {
@@ -1380,22 +1380,6 @@ impl Flick {
             })
             .collect()
     }
-}
-
-/// A turning arrow while discovery runs; still with reduced motion.
-fn spinner(t: &Theme) -> AnyElement {
-    use gpui::{Animation, AnimationExt, Transformation, percentage};
-    let arrow = icon("rotate-cw", 14., t.muted);
-    if t.reduce_motion {
-        return arrow.into_any_element();
-    }
-    arrow
-        .with_animation(
-            "discovery-spinner",
-            Animation::new(Duration::from_secs(1)).repeat(),
-            |arrow, delta| arrow.with_transformation(Transformation::rotate(percentage(delta))),
-        )
-        .into_any_element()
 }
 
 /// A small label in a poster's top corner; place it with `.left` or `.right`.
