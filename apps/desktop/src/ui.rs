@@ -14,6 +14,8 @@ mod overlays_ui;
 mod palette_ui;
 #[path = "pip_ui.rs"]
 mod pip_ui;
+#[path = "player_extras.rs"]
+mod player_extras;
 #[path = "player_ui.rs"]
 mod player_ui;
 #[path = "remote_library_ui.rs"]
@@ -191,6 +193,10 @@ enum Menu {
     FindSubtitles,
     /// Audio effects, stereo mode, and visualizations, reached from Tracks.
     AudioEffects,
+    /// The sleep timer.
+    SleepTimer,
+    /// Bookmarks in the playing video.
+    Bookmarks,
 }
 
 /// The state of an OpenSubtitles search in the player.
@@ -344,6 +350,11 @@ enum Control {
     SeekTo(f64),
     /// Move this many seconds, back when negative.
     SeekBy(f64),
+    /// Start or stop recording the stream.
+    Record,
+    SleepTimer,
+    Bookmarks,
+    AddBookmark,
     Keys,
     DismissError,
     Library,
@@ -495,12 +506,18 @@ pub struct Flick {
     sub_sync: (Option<f64>, Option<f64>),
     /// The `lavfi-complex` sent for a visualization; empty for none.
     visualization_sent: String,
+    /// The file the stream is being recorded into.
+    recording: Option<PathBuf>,
+    sleep: Option<player_extras::Sleep>,
+    sleep_action: player_extras::SleepAction,
     /// The browser and VLC-app remote control, while it is on.
     web_remote: Option<crate::web_remote::WebRemote>,
     /// Why the remote control could not start.
     web_remote_error: Option<String>,
     /// The library changed since the remote last listed it.
     web_remote_library_dirty: bool,
+    /// The poster the remote shows, by its id: the playing video's path.
+    web_remote_poster: Option<String>,
     /// Clockwise rotation in the playing video's metadata, applied as a
     /// filter because every player runs with `video-rotate=no`.
     file_rotation: u16,
@@ -853,9 +870,13 @@ impl Flick {
             sub_fps: 0.,
             sub_sync: (None, None),
             visualization_sent: String::new(),
+            recording: None,
+            sleep: None,
+            sleep_action: Default::default(),
             web_remote: None,
             web_remote_error: None,
             web_remote_library_dirty: true,
+            web_remote_poster: None,
             file_rotation: 0,
             // Nothing sent yet: the first video sends every property.
             picture_sent: Vec::new(),
@@ -1023,7 +1044,27 @@ impl Flick {
         for command in commands {
             self.web_remote_command(command, window, cx);
         }
-        let status = self.web_remote_status();
+        // The playing video's poster, read once each time it changes.
+        let poster = self
+            .path
+            .as_ref()
+            .and_then(|path| self.store.data.video(path))
+            .and_then(|video| video.poster.clone())
+            .map(|poster| (self.path.clone().unwrap_or_default(), poster));
+        let poster_id = poster
+            .as_ref()
+            .map(|(path, _)| path.to_string_lossy().into_owned());
+        if poster_id != self.web_remote_poster {
+            if let (Some(id), Some((_, file))) = (&poster_id, &poster)
+                && let Ok(png) = std::fs::read(file)
+                && let Some(remote) = self.web_remote.as_ref()
+            {
+                remote.set_poster(id, png);
+            }
+            self.web_remote_poster = poster_id.clone();
+        }
+        let mut status = self.web_remote_status();
+        status.poster_id = self.web_remote_poster.clone();
         let queue = self
             .queue
             .items()
@@ -1479,6 +1520,11 @@ impl Flick {
             self.resolve(flick_torrent::TorrentInput::Magnet(value.to_owned()), cx);
             return;
         }
+        // A stream address, from the command line or a playlist.
+        if let Some(url) = path.to_str().and_then(crate::streams::network_stream) {
+            self.open_stream(url.to_owned(), origin, window, cx);
+            return;
+        }
         self.open_generation = self.open_generation.wrapping_add(1);
         let generation = self.open_generation;
         let was_removed = self.store.data.is_removed(&path);
@@ -1611,6 +1657,7 @@ impl Flick {
         self.open_generation = self.open_generation.wrapping_add(1);
         let title = match flick_fetch::web_link(&url) {
             Some(Ok(link)) => format!("{} video", link.site()),
+            _ if crate::streams::network_stream(&url).is_some() => crate::streams::title(&url),
             _ => url.clone(),
         };
         self.persist();
@@ -1974,6 +2021,7 @@ impl Flick {
         self.file_rotation = 0;
         self.sub_fps = 0.;
         self.sub_sync = (None, None);
+        self.stop_recording();
         // A visualization drawn for the last file would hide the next
         // file's own picture.
         self.visualization_sent.clear();
@@ -2125,6 +2173,8 @@ impl Flick {
             command,
             M::ShowQueue
                 | M::VideoAdjustments
+                | M::SleepTimer
+                | M::Bookmarks
                 | M::MediaInfo
                 | M::Equalizer
                 | M::AudioTracks
@@ -2160,6 +2210,10 @@ impl Flick {
             M::DoubleSize => Control::WindowSize(2.),
             M::FitToScreen => Control::WindowSize(0.),
             M::VideoAdjustments => Control::Video,
+            M::Record => Control::Record,
+            M::SleepTimer => Control::SleepTimer,
+            M::Bookmarks => Control::Bookmarks,
+            M::AddBookmark => Control::AddBookmark,
             M::Screenshot => Control::Shortcut(Shortcut::Screenshot),
             M::CopyFrame => Control::Shortcut(Shortcut::CopyScreenshot),
             M::CopyText => Control::Shortcut(Shortcut::CopyText),
@@ -3058,7 +3112,10 @@ impl Flick {
         self.follow_media_keys(window, cx);
         self.float_window(window);
         let ended = self.snapshot.eof && self.file_loaded;
-        if ended && !self.was_eof {
+        if self.follow_sleep_timer(ended && !self.was_eof, cx) {
+            self.was_eof = ended;
+            changed = true;
+        } else if ended && !self.was_eof {
             self.up_next = self
                 .store
                 .data
@@ -3381,6 +3438,8 @@ impl Flick {
             | Control::Info
             | Control::Equalizer
             | Control::Queue
+            | Control::SleepTimer
+            | Control::Bookmarks
             | Control::Keys => {
                 let menu = match control {
                     Control::Tracks => Menu::Tracks,
@@ -3389,6 +3448,8 @@ impl Flick {
                     Control::Info => Menu::Info,
                     Control::Equalizer => Menu::Equalizer,
                     Control::Queue => Menu::Queue,
+                    Control::SleepTimer => Menu::SleepTimer,
+                    Control::Bookmarks => Menu::Bookmarks,
                     _ => Menu::Keys,
                 };
                 self.menu = if self.menu == Some(menu) {
@@ -3398,6 +3459,8 @@ impl Flick {
                 };
                 cx.notify();
             }
+            Control::Record => self.toggle_record(cx),
+            Control::AddBookmark => self.add_bookmark(),
             Control::SeekFraction(fraction) if self.snapshot.duration > 0. => {
                 let target = fraction * self.snapshot.duration;
                 self.command(&["seek", &target.to_string(), "absolute+exact"], cx);
@@ -4039,6 +4102,8 @@ impl Flick {
                 self.property("sub-delay", "0", cx);
                 self.show_status("Subtitle delay reset");
             }
+            Shortcut::Record => self.handle(Control::Record, window, cx),
+            Shortcut::AddBookmark => self.handle(Control::AddBookmark, window, cx),
             Shortcut::PitchDown | Shortcut::PitchUp => {
                 let step = if shortcut == Shortcut::PitchUp { 1 } else { -1 };
                 self.set_player(|p| p.pitch = (p.pitch + step).clamp(-12, 12), cx);

@@ -1237,6 +1237,27 @@ impl Flick {
             .child(queue)
             .child(info)
             .child(keys);
+        // While the stream records, a red dot says so, as on a camera.
+        let keys = h_flex()
+            .gap_2()
+            .when(self.recording.is_some(), |d| {
+                d.child(
+                    h_flex()
+                        .gap_1()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(rgba(0x00000080))
+                        .text_size(t.font(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(div().size(px(8.)).rounded_full().bg(rgb(0xff3b30)))
+                        .child("REC"),
+                )
+            })
+            .when(self.sleep.is_some(), |d| {
+                d.child(icon("history", 14., rgba(0xffffffcc)))
+            })
+            .child(keys);
         let controls = self.window_controls(window, true, cx);
         let bar = div()
             .id("player-titlebar")
@@ -2519,6 +2540,8 @@ impl Flick {
             Menu::Keys => "Keyboard shortcuts",
             Menu::FindSubtitles => "Find subtitles",
             Menu::AudioEffects => "Audio effects",
+            Menu::SleepTimer => "Sleep timer",
+            Menu::Bookmarks => "Bookmarks",
         };
         let option = |id: SharedString, label: String, selected: bool| {
             let id = ElementId::from(id);
@@ -3138,6 +3161,8 @@ impl Flick {
                     },
                 )));
             }
+            Menu::SleepTimer => panel = self.sleep_timer_panel(panel, cx),
+            Menu::Bookmarks => panel = self.bookmarks_panel(panel, cx),
             Menu::AudioEffects => {
                 let preferences = self.store.data.player.clone();
                 let heading = |text: &'static str| {

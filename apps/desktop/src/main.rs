@@ -29,6 +29,7 @@ mod shutdown;
 mod smoke;
 mod source;
 mod store;
+mod streams;
 mod theme;
 mod thumbnails;
 mod ui;

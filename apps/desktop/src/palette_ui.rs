@@ -258,6 +258,18 @@ impl Flick {
             items.extend(self.download_to_items(Sheet::Torrent));
             return items;
         }
+        if let Some(url) = crate::streams::network_stream(&query) {
+            items.push(Item {
+                section: "Play",
+                icon: "play",
+                title: "Play network stream".into(),
+                detail: Some(crate::streams::title(url).into()),
+                keys: None,
+                verb: "Play",
+                action: Action::Stream,
+            });
+            return items;
+        }
         if let Some(link) = flick_fetch::web_link(&query) {
             let page = matches!(link, Ok(flick_fetch::WebLink::Page(_)));
             if let Ok(link) = &link {
@@ -485,6 +497,34 @@ impl Flick {
                     "Queue and Chapters",
                     None,
                     Action::Control(Control::Queue),
+                ),
+                command(
+                    "camera",
+                    if self.recording.is_some() {
+                        "Stop Recording"
+                    } else {
+                        "Record the Stream"
+                    },
+                    shortcut(Shortcut::Record),
+                    Action::Control(Control::Record),
+                ),
+                command(
+                    "plus",
+                    "Add Bookmark",
+                    shortcut(Shortcut::AddBookmark),
+                    Action::Control(Control::AddBookmark),
+                ),
+                command(
+                    "list",
+                    "Bookmarks",
+                    None,
+                    Action::Control(Control::Bookmarks),
+                ),
+                command(
+                    "history",
+                    "Sleep Timer",
+                    None,
+                    Action::Control(Control::SleepTimer),
                 ),
                 command(
                     "info",

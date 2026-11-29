@@ -66,11 +66,13 @@ pub enum Shortcut {
     SubSyncReset,
     PitchDown,
     PitchUp,
+    Record,
+    AddBookmark,
 }
 
 impl Shortcut {
     /// Every shortcut, in the order the shortcuts page lists them.
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 57] = [
         Self::PlayPause,
         Self::SeekBack,
         Self::SeekForward,
@@ -126,6 +128,8 @@ impl Shortcut {
         Self::SubSyncReset,
         Self::PitchDown,
         Self::PitchUp,
+        Self::Record,
+        Self::AddBookmark,
     ];
 
     pub fn label(self) -> &'static str {
@@ -185,6 +189,8 @@ impl Shortcut {
             Self::SubSyncReset => "Subtitle sync: reset",
             Self::PitchDown => "Pitch down a semitone",
             Self::PitchUp => "Pitch up a semitone",
+            Self::Record => "Record the stream, or stop",
+            Self::AddBookmark => "Add a bookmark",
         }
     }
 
@@ -245,13 +251,15 @@ impl Shortcut {
             Self::SubSyncReset => "alt-shift-k",
             Self::PitchDown => "alt-[",
             Self::PitchUp => "alt-]",
+            Self::Record => "shift-r",
+            Self::AddBookmark => "shift-b",
         }
     }
 }
 
 /// Shortcuts added after rebindable keys shipped, whose default keys someone
 /// may already use for something else.
-const ADDED_LATER: [Shortcut; 34] = [
+const ADDED_LATER: [Shortcut; 36] = [
     Shortcut::SubtitleDelayDown,
     Shortcut::SubtitleDelayUp,
     Shortcut::LoopFile,
@@ -286,6 +294,8 @@ const ADDED_LATER: [Shortcut; 34] = [
     Shortcut::SubSyncReset,
     Shortcut::PitchDown,
     Shortcut::PitchUp,
+    Shortcut::Record,
+    Shortcut::AddBookmark,
 ];
 
 /// Whether Flick handles `binding` itself before looking up shortcuts, so a

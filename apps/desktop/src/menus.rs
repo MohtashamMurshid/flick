@@ -73,6 +73,10 @@ commands!(
     SubtitlesLater,
     SubtitleTracks,
     KeyboardShortcuts,
+    Record,
+    SleepTimer,
+    Bookmarks,
+    AddBookmark,
 );
 
 /// The view and window menu commands go to.
@@ -148,6 +152,11 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Repeat This Video", Repeat),
                 MenuItem::action("A–B Loop", AbLoop),
+                MenuItem::separator(),
+                MenuItem::action("Record", Record),
+                MenuItem::action("Add Bookmark", AddBookmark),
+                MenuItem::action("Bookmarks…", Bookmarks),
+                MenuItem::action("Sleep Timer…", SleepTimer),
             ],
         },
         Menu {

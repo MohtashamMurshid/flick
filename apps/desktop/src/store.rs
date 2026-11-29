@@ -56,6 +56,9 @@ pub struct Settings {
     pub torrent_history: Vec<TorrentResume>,
     /// Control from a browser or a VLC remote app on the network.
     pub web_remote: crate::web_remote::WebRemoteSettings,
+    /// Named times in videos, by the video's path, remote id, or address.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub bookmarks: std::collections::BTreeMap<String, Vec<Bookmark>>,
     /// Durable removal markers. Automatic history/transfer updates respect these.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub removed_videos: Vec<RemovedVideo>,
@@ -64,6 +67,13 @@ pub struct Settings {
     pub unverified_torrent_files: Vec<UnverifiedTorrentFile>,
     #[serde(skip)]
     cache: index::Cache,
+}
+
+/// A named time in a video, as VLC's bookmarks.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Bookmark {
+    pub time: f64,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -163,6 +173,7 @@ impl Default for Settings {
             remote: remote::RemoteSettings::default(),
             torrent_history: Vec::new(),
             web_remote: Default::default(),
+            bookmarks: Default::default(),
             removed_videos: Vec::new(),
             unverified_torrent_files: Vec::new(),
             cache: index::Cache::default(),
