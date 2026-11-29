@@ -84,9 +84,6 @@ const CONTROLS_TIMEOUT: Duration = Duration::from_millis(2500);
 /// surface. Ignore video double-clicks this soon after entering the player.
 const DOUBLE_CLICK_GRACE: Duration = Duration::from_millis(500);
 
-/// How long player controls take to fade in or out, unless motion is reduced.
-const FADE: Duration = Duration::from_millis(180);
-
 /// How long a keyboard action's status message stays on the video.
 const STATUS_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long an automatic quality change is explained on the video.
@@ -545,9 +542,21 @@ pub struct Flick {
     main_window: Option<AnyWindowHandle>,
     /// Frames presented since the last debug report.
     presented: (u32, Instant),
-    /// Counts control visibility changes, restarting their fade.
-    controls_changes: usize,
-    controls_changed_at: Instant,
+    /// The player controls' opacity, following `controls_shown`; see
+    /// [`Self::follow_controls`].
+    controls_fade: crate::motion::Fade,
+    /// The open request the player shows until its first frame.
+    open_state: player_ui::OpenState,
+    /// Holds back "Opening …" so fast opens never flash it.
+    open_delay: crate::motion::Delayed,
+    /// Buffering, with hysteresis so mpv's flickering `paused-for-cache`
+    /// doesn't blink the pill, and the pill's fade.
+    buffering_delay: crate::motion::Delayed,
+    buffering_fade: crate::motion::Fade,
+    /// Where the timeline preview is drawn: the hovered position, kept while
+    /// the preview fades out after the pointer leaves.
+    preview_at: Option<(f32, f64)>,
+    preview_fade: crate::motion::Fade,
     /// Counts status messages, restarting their fade.
     status_count: usize,
     /// Whether saved transfers have reported their files.
@@ -838,8 +847,13 @@ impl Flick {
             pip: None,
             main_window: Some(window.window_handle()),
             presented: (0, Instant::now()),
-            controls_changes: 0,
-            controls_changed_at: Instant::now(),
+            controls_fade: crate::motion::Fade::at(1.),
+            open_state: player_ui::OpenState::Idle,
+            open_delay: crate::motion::Delayed::default(),
+            buffering_delay: crate::motion::Delayed::default(),
+            buffering_fade: crate::motion::Fade::at(0.),
+            preview_at: None,
+            preview_fade: crate::motion::Fade::at(0.),
             status_count: 0,
             transfers_known: false,
             transfer_roots: None,
@@ -945,8 +959,11 @@ impl Flick {
         let frame = match frame {
             Ok(frame) => frame,
             Err(error) => {
-                if self.error.is_none() {
-                    self.error = Some(format!("Could not display this video. {error}"));
+                let reason = format!("Could not display this video. {error}");
+                let reported = matches!(&self.open_state, player_ui::OpenState::Failed(r) if *r == reason)
+                    || self.error.as_ref() == Some(&reason);
+                if !reported {
+                    self.playback_failed(reason);
                     cx.notify();
                 }
                 return;
@@ -965,6 +982,13 @@ impl Flick {
         if let Some(old) = self.frame.replace(next) {
             self.drop_pip_image(&old, cx);
             let _ = window.drop_image(old);
+        }
+        // The first frame replaces "Opening …" at once.
+        if self.open_state != player_ui::OpenState::Shown {
+            if let Some(error) = self.open_state.shown() {
+                self.error = Some(error);
+            }
+            cx.notify();
         }
         if let Some(started) = self.opened_at.take() {
             tracing::info!(
@@ -1599,6 +1623,27 @@ impl Flick {
         if let Some(old) = self.preview_image.take() {
             let _ = window.drop_image(old);
         }
+        self.preview_at = None;
+        self.preview_fade = crate::motion::Fade::at(0.);
+        self.open_state = player_ui::OpenState::Opening;
+        // The delay runs from here, and a timer checks it when it ends: the
+        // tick may still be on the library's slow cadence.
+        self.open_delay.reset();
+        self.open_delay.update(true);
+        let generation = self.open_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::motion::LOADING_DELAY + Duration::from_millis(5))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.open_generation == generation && this.follow_open_and_buffering(cx) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        self.buffering_delay.reset();
+        self.buffering_fade = crate::motion::Fade::at(0.);
         self.pointer_moved_at = Instant::now();
         self.controls_shown = true;
         self.clear_frame(window, cx);
@@ -2502,21 +2547,18 @@ impl Flick {
             self.status = None;
             cx.notify();
         }
-        if !self.controls_shown
-            && self.controls_changed_at.elapsed() >= FADE
-            && self.controls_changed_at.elapsed() < FADE * 3
-        {
-            // Unmount controls once their fade-out ends.
-            cx.notify();
-        }
         let shown = self.controls_wanted();
         if shown != self.controls_shown {
             self.set_controls_shown(shown);
             cx.notify();
         }
+        self.follow_controls(cx.theme().reduce_motion);
         let height = f32::from(self.video_bounds.get().size.height);
         let base = self.store.data.appearance.subtitles.position;
-        let subtitle_position = if self.view == View::Player && self.controls_shown && height > 0. {
+        // Subtitles stay lifted until the controls have finished fading out,
+        // so they never sit under a fading bar.
+        let lifted = self.controls_shown || self.controls_fade.visible();
+        let subtitle_position = if self.view == View::Player && lifted && height > 0. {
             let covered = player_ui::controls_height(self.controls_style(cx)) + 8.;
             (((1. - covered / height) * 100.).clamp(50., 100.).round() as u32).min(base)
         } else {
@@ -2534,6 +2576,7 @@ impl Flick {
             return Duration::from_millis(500);
         };
         let mut changed = false;
+        let mut failures = Vec::new();
         // Once a remote file has loaded or failed, libmpv no longer needs
         // the token for new requests.
         for event in player.poll_events() {
@@ -2554,9 +2597,7 @@ impl Flick {
                 }
                 PlayerEvent::EndFile => {}
                 PlayerEvent::OperationCompleted { .. } => {}
-                PlayerEvent::Error(error) => {
-                    self.error = Some(error);
-                }
+                PlayerEvent::Error(error) => failures.push(error),
             }
         }
         if self.last_snapshot.elapsed() >= Duration::from_millis(200) || changed {
@@ -2612,6 +2653,10 @@ impl Flick {
             self.file_rotation = rotation;
             self.apply_picture(cx);
         }
+        for failure in failures {
+            self.playback_failed(failure);
+        }
+        changed |= self.follow_open_and_buffering(cx);
         self.follow_media_keys(window, cx);
         self.float_window(window);
         let ended = self.snapshot.eof && self.file_loaded;
@@ -2666,7 +2711,7 @@ impl Flick {
         }
         // Frames no longer depend on this poll; it only follows playback
         // state, controls, and the timeline.
-        if self.playing() {
+        if self.playing() || self.open_delay.pending() || self.buffering_delay.pending() {
             Duration::from_millis(50)
         } else if self.view == View::Player {
             Duration::from_millis(150)
@@ -2825,6 +2870,14 @@ impl Flick {
                 self.view = View::Library;
                 self.up_next = None;
                 self.hover = None;
+                self.preview_at = None;
+                self.preview_fade = crate::motion::Fade::at(0.);
+                // Going back abandons a wait, and the frame is cleared, so
+                // coming back waits for a new one. A failure stays until
+                // another open, so coming back to the player still shows it.
+                if !matches!(self.open_state, player_ui::OpenState::Failed(_)) {
+                    self.open_state = player_ui::OpenState::Idle;
+                }
                 self.scrubbing = false;
                 self.scrub_target = None;
                 self.preview_generation += 1;
@@ -3157,17 +3210,88 @@ impl Flick {
         self.status_count += 1;
     }
 
-    fn set_controls_shown(&mut self, shown: bool) {
-        self.controls_shown = shown;
-        self.controls_changes += 1;
-        self.controls_changed_at = Instant::now();
+    /// Moves the opening and buffering indicators along: "Opening …" once
+    /// an open has waited [`crate::motion::LOADING_DELAY`], and the
+    /// buffering pill with hysteresis on both edges. Returns whether either
+    /// changed, so a change in buffering alone redraws.
+    fn follow_open_and_buffering(&mut self, cx: &App) -> bool {
+        use crate::motion::{BUFFERING_HIDE, BUFFERING_SHOW, NOTICE_IN, NOTICE_OUT};
+        let mut changed = false;
+        // A file with no video track never sends a frame; it is open once
+        // its tracks are known.
+        if matches!(
+            self.open_state,
+            player_ui::OpenState::Opening | player_ui::OpenState::Idle
+        ) && self.view == View::Player
+            && self.file_loaded
+            && !self.snapshot.tracks.is_empty()
+            && !self
+                .snapshot
+                .tracks
+                .iter()
+                .any(|track| track.kind == "video")
+        {
+            if let Some(error) = self.open_state.shown() {
+                self.error = Some(error);
+            }
+            changed = true;
+        }
+        let was_loading = self.open_delay.visible();
+        changed |= self.open_delay.update(self.open_state.opening()) != was_loading;
+        // Buffering belongs to a video that is showing; before the first
+        // frame, "Opening …" covers the wait.
+        let buffering = self.open_state == player_ui::OpenState::Shown && self.buffering();
+        let was_buffering = self.buffering_delay.visible();
+        let buffering = self
+            .buffering_delay
+            .update_with(buffering, BUFFERING_SHOW, BUFFERING_HIDE);
+        if buffering != was_buffering {
+            let (to, duration) = if buffering {
+                (1., NOTICE_IN)
+            } else {
+                (0., NOTICE_OUT)
+            };
+            self.buffering_fade
+                .retarget(to, duration, cx.theme().reduce_motion);
+            changed = true;
+        }
+        changed
     }
 
-    /// Whether hidden controls are still fading out.
-    fn controls_fading(&self, cx: &App) -> bool {
-        !self.controls_shown
-            && !cx.theme().reduce_motion
-            && self.controls_changed_at.elapsed() < FADE
+    /// Shows or hides the player controls. Their fade follows in
+    /// [`Self::follow_controls`], from wherever it is.
+    fn set_controls_shown(&mut self, shown: bool) {
+        self.controls_shown = shown;
+    }
+
+    /// An error from libmpv about the loaded video. Before its first frame
+    /// it fails that open, which the player shows in place with Try Again
+    /// and Back whatever the banner does; the banner carries it too while
+    /// the player isn't on screen (the library, or picture in picture).
+    /// Errors after the first frame go to the banner.
+    ///
+    /// Failures before libmpv accepts a load (a missing file, a refused
+    /// load) never come here: they belong to a request that didn't become
+    /// the player's video, so they stay in the banner.
+    fn playback_failed(&mut self, reason: String) {
+        let on_screen = self.view == View::Player && self.pip.is_none();
+        match self.open_state.fail(reason.clone()) {
+            Some(reason) => self.error = Some(reason),
+            None if !on_screen => self.error = Some(reason),
+            None => {}
+        }
+    }
+
+    /// Try Again on a failed open: opens the same video the same way.
+    fn retry_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.source().cloned() else {
+            return;
+        };
+        match source {
+            Source::Local(path) => self.open(path, window, cx),
+            Source::Remote(remote) => self.open_remote(remote, window, cx),
+            Source::Stream { url, .. } => self.open_stream(url, window, cx),
+        }
     }
 
     fn shortcut(&mut self, shortcut: Shortcut, window: &mut Window, cx: &mut Context<Self>) {

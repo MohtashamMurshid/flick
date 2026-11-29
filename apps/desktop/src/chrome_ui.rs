@@ -1917,7 +1917,7 @@ pub(super) fn section_title(t: &Theme, text: impl Into<SharedString>) -> Div {
     .child(t.case(text))
 }
 
-/// A turning arrow for waits that take a while. Shown only while something
+/// A turning arc for waits that take a while. Shown only while something
 /// loads: it re-renders its view every frame. Still under reduced motion.
 /// `id` must differ between spinners that can be on screen together.
 pub(super) fn spinner(
@@ -1927,7 +1927,7 @@ pub(super) fn spinner(
     color: impl Into<gpui::Hsla>,
 ) -> AnyElement {
     use gpui::{Animation, AnimationExt, Transformation, percentage};
-    let arrow = icon("rotate-cw", size, color);
+    let arrow = icon("loader", size, color);
     if t.reduce_motion {
         return arrow.into_any_element();
     }

@@ -1,9 +1,10 @@
 //! Playback view: the video surface with style-specific overlay controls.
 
 use super::{
-    chrome_ui::{flat_placeholder, notice, thumbnail, video_glass},
+    chrome_ui::{flat_placeholder, notice, spinner, thumbnail, video_glass},
     *,
 };
+use crate::motion::{self, Shift};
 use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_PRESETS};
 use crate::video_adjust::{ASPECTS, CROPS, Color};
 use gpui::{AnyElement, FontWeight, Rgba, linear_color_stop, linear_gradient};
@@ -19,6 +20,107 @@ fn timeline_fraction(time: f64, duration: f64) -> f32 {
 
 const ON_VIDEO: u32 = 0xffffff;
 const ON_VIDEO_HOVER: u32 = 0xffffff26;
+
+/// The timeline preview's frame, and the box it reserves before the first
+/// preview decodes.
+const PREVIEW_WIDTH: f32 = 192.;
+const PREVIEW_HEIGHT: f32 = PREVIEW_WIDTH * 9. / 16.;
+/// The preview card's padding on each side.
+const PREVIEW_PAD: f32 = 4.;
+/// The least room the preview card keeps from the window's edges.
+const PREVIEW_MARGIN: f32 = 8.;
+/// The timeline, for its knob's hover style.
+const TIMELINE_GROUP: &str = "player-timeline";
+
+/// The open request the player shows, from a load libmpv accepted to its
+/// first frame. The player draws from this, never from the dismissible error
+/// banner, so dismissing the banner can't make a failed open look pending.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) enum OpenState {
+    /// Nothing is opening.
+    #[default]
+    Idle,
+    /// Waiting for the first frame. Nothing shows until
+    /// [`motion::LOADING_DELAY`] passes, so fast opens never flash.
+    Opening,
+    /// The first frame arrived, or the file has no picture to wait for.
+    Shown,
+    /// The open failed before its first frame, for this reason. It stays
+    /// until another open starts or the person goes back.
+    Failed(String),
+}
+
+impl OpenState {
+    pub(super) fn opening(&self) -> bool {
+        matches!(self, Self::Opening)
+    }
+
+    /// The first frame arrived (or the file turned out to have no picture).
+    /// A failure reported before it is handed back for the banner, since the
+    /// video plays after all.
+    pub(super) fn shown(&mut self) -> Option<String> {
+        match std::mem::replace(self, Self::Shown) {
+            Self::Failed(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
+    /// An error from libmpv about the loaded video. While its open is
+    /// waiting or has failed, it becomes that open's failure (the newest
+    /// reason wins). Otherwise it is handed back for the banner.
+    pub(super) fn fail(&mut self, reason: String) -> Option<String> {
+        match self {
+            Self::Opening | Self::Failed(_) => {
+                *self = Self::Failed(reason);
+                None
+            }
+            Self::Idle | Self::Shown => Some(reason),
+        }
+    }
+}
+
+/// The timeline preview card's left edge, relative to the timeline, so the
+/// card stays centered on the pointer but never leaves the window. All in
+/// window pixels; `area` is the player's left edge and width.
+fn preview_left(fraction: f32, timeline: (f32, f32), area: (f32, f32), card: f32) -> f32 {
+    let (timeline_x, timeline_width) = timeline;
+    let (area_x, area_width) = area;
+    let half = card / 2.;
+    let lowest = area_x + PREVIEW_MARGIN + half;
+    let highest = area_x + area_width - PREVIEW_MARGIN - half;
+    let center = timeline_x + fraction.clamp(0., 1.) * timeline_width;
+    let center = if highest >= lowest {
+        center.clamp(lowest, highest)
+    } else {
+        // A window narrower than the card: center it in the window.
+        area_x + area_width / 2.
+    };
+    center - half - timeline_x
+}
+
+/// Player chrome at `opacity`, drawn `slide` pixels lower as it fades. The
+/// slide is paint-only, so nothing relayouts while it moves.
+fn hud_layer(element: impl IntoElement, opacity: f32, slide: f32) -> AnyElement {
+    Shift::new(div().absolute().inset_0().child(element))
+        .opacity(opacity)
+        .offset(0., (1. - opacity) * slide)
+        .into_any_element()
+}
+
+/// "Buffering…" with the shared spinner, on video. `size` is the text size.
+pub(super) fn buffering_pill(t: &Theme, id: &'static str, size: f32) -> Div {
+    h_flex()
+        .gap(px(size * 0.6))
+        .px(px(size * 1.1))
+        .py(px(size * 0.55))
+        .rounded_full()
+        .bg(rgba(0x000000b3))
+        .text_color(rgb(ON_VIDEO))
+        .text_size(t.font(size))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(spinner(t, id, size, rgb(ON_VIDEO)))
+        .child("Buffering…")
+}
 
 /// Height from the window bottom covered by the playback controls.
 pub(super) fn controls_height(style: Style) -> f32 {
@@ -94,7 +196,14 @@ impl Flick {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.theme().clone();
-        let show = self.controls_shown || self.controls_fading(cx);
+        // The controls' fade reverses from wherever it is, so moving the
+        // pointer mid-hide never blinks them. Fully hidden, they aren't drawn
+        // at all, so nothing invisible takes clicks.
+        self.follow_controls(t.reduce_motion);
+        let hud = self.controls_fade.frame(window);
+        let show = self.controls_fade.visible();
+        self.follow_timeline_preview(window, t.reduce_motion);
+        let buffering = self.buffering_fade.frame(window);
         let controls_height = controls_height(self.controls_style(cx));
         let menu = self.menu_panel(cx);
         div()
@@ -103,10 +212,14 @@ impl Flick {
             .bg(rgb(0x000000))
             .child(self.video_surface(cx))
             .when(show, |d| {
-                d.child(self.fade("titlebar-fade", self.player_titlebar(window, cx), 0., cx))
+                d.child(hud_layer(self.player_titlebar(window, cx), hud, 0.))
             })
             .when(show && self.file_loaded, |d| {
-                d.child(self.fade("controls-fade", self.player_controls(window, cx), 8., cx))
+                d.child(hud_layer(
+                    self.player_controls(window, cx),
+                    hud,
+                    motion::SLIDE,
+                ))
             })
             .when_some(self.error.clone(), |d, error| {
                 d.child(
@@ -137,18 +250,15 @@ impl Flick {
                         .child(panel),
                 )
             })
-            .when(self.buffering(), |d| {
+            // Picture in picture shows its own; here it would sit on the
+            // placeholder.
+            .when(buffering > 0. && self.pip.is_none(), |d| {
                 d.child(
-                    h_flex().absolute().inset_0().justify_center().child(
-                        div()
-                            .px_4()
-                            .py_2()
-                            .rounded_full()
-                            .bg(rgba(0x000000b3))
-                            .text_color(rgb(ON_VIDEO))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Buffering…"),
-                    ),
+                    h_flex()
+                        .absolute()
+                        .inset_0()
+                        .justify_center()
+                        .child(buffering_pill(&t, "buffering-spinner", 14.).opacity(buffering)),
                 )
             })
             .when_some(self.up_next_card(cx), |d, card| {
@@ -189,33 +299,37 @@ impl Flick {
             .into_any_element()
     }
 
-    /// Fades player chrome in or out and, with `slide`, moves it that many
-    /// pixels. Reduced motion shows and hides it at once.
-    fn fade(
-        &self,
-        key: &'static str,
-        element: impl IntoElement + 'static,
-        slide: f32,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        if cx.theme().reduce_motion {
-            return element.into_any_element();
+    /// Points the controls' fade at `controls_shown`, from wherever it is:
+    /// in over [`motion::HUD_IN`] when the pointer moves, out over
+    /// [`motion::HUD_OUT`] when it rests. Reduced motion shows and hides
+    /// them at once.
+    pub(super) fn follow_controls(&mut self, reduce_motion: bool) {
+        let (to, duration) = if self.controls_shown {
+            (1., motion::HUD_IN)
+        } else {
+            (0., motion::HUD_OUT)
+        };
+        self.controls_fade.retarget(to, duration, reduce_motion);
+    }
+
+    /// Keeps the timeline preview's fade in step with the hovered position:
+    /// it fades in over [`motion::PREVIEW_IN`] where the pointer is, and out
+    /// over [`motion::PREVIEW_OUT`] where it last was.
+    fn follow_timeline_preview(&mut self, window: &mut Window, reduce_motion: bool) {
+        match self.hover {
+            Some(at) => {
+                self.preview_at = Some(at);
+                self.preview_fade
+                    .retarget(1., motion::PREVIEW_IN, reduce_motion);
+            }
+            None => self
+                .preview_fade
+                .retarget(0., motion::PREVIEW_OUT, reduce_motion),
         }
-        let shown = self.controls_shown;
-        div()
-            .absolute()
-            .inset_0()
-            .child(element)
-            .with_animation(
-                (key, self.controls_changes),
-                Animation::new(super::FADE).with_easing(gpui::ease_in_out),
-                move |el, delta| {
-                    let visible = if shown { delta } else { 1. - delta };
-                    let offset = (1. - visible) * slide;
-                    el.opacity(visible).top(px(offset)).bottom(px(-offset))
-                },
-            )
-            .into_any_element()
+        self.preview_fade.frame(window);
+        if !self.preview_fade.visible() {
+            self.preview_at = None;
+        }
     }
 
     fn video_surface(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -278,40 +392,96 @@ impl Flick {
                 d.child(div().absolute().inset_0().child(self.video_frame.clone()))
             })
             .when(self.frame.is_none() && self.pip.is_none(), |d| {
-                let failed = self.error.is_some();
-                d.child(
-                    v_flex()
-                        .items_center()
-                        .gap_3()
-                        .text_color(rgb(ON_VIDEO))
-                        .child(icon(
-                            if failed { "circle-alert" } else { "film" },
-                            40.,
-                            rgba(0xffffffb3),
-                        ))
-                        .child(
-                            div()
-                                .text_size(t.font(20.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(if failed {
-                                    "Unable to open video"
-                                } else {
-                                    "Opening video…"
-                                }),
-                        )
-                        .when(failed, |d| {
-                            d.child(self.button(
-                                "open-other",
-                                Some("folder-open"),
-                                "Open Another Video…",
-                                true,
-                                cx,
-                                |this, w, cx| this.handle(Control::Open, w, cx),
-                            ))
-                        })
-                        .when(t.style == Style::Gnome, |d| d.font_weight(FontWeight::BOLD)),
-                )
+                d.children(self.open_status(cx))
             })
+    }
+
+    /// What the player shows before its first frame: nothing for a fast
+    /// open, "Opening …" with a spinner once [`motion::LOADING_DELAY`] has
+    /// passed, or the failure with Try Again and Back. The first frame
+    /// replaces it at once, with no animation.
+    fn open_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = cx.theme().clone();
+        let title = self.source().map(Source::title).unwrap_or_default();
+        let column = || {
+            v_flex()
+                .items_center()
+                .gap_3()
+                .max_w(px(560.))
+                .px_6()
+                .text_color(rgb(ON_VIDEO))
+        };
+        let heading = |text: String| {
+            div()
+                .max_w_full()
+                .truncate()
+                .text_size(t.font(20.))
+                .font_weight(if t.style == Style::Gnome {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::SEMIBOLD
+                })
+                .child(text)
+        };
+        let back = |id: &'static str, primary: bool| {
+            self.button(id, None, "Back", primary, cx, |this, window, cx| {
+                this.handle(Control::Library, window, cx)
+            })
+        };
+        match &self.open_state {
+            OpenState::Opening if self.open_delay.visible() => Some(motion::enter(
+                column()
+                    .child(spinner(&t, "opening-spinner", 28., rgba(0xffffffb3)))
+                    .child(heading(format!("Opening {title}…")))
+                    .child(back("opening-back", false)),
+                ("opening", self.open_generation),
+                motion::NOTICE_IN,
+                0.,
+                t.reduce_motion,
+            )),
+            OpenState::Opening | OpenState::Idle => None,
+            OpenState::Failed(reason) => Some(
+                column()
+                    .child(icon("circle-alert", 40., rgba(0xffffffb3)))
+                    .child(heading(if title.is_empty() {
+                        "Unable to open video".into()
+                    } else {
+                        format!("Unable to open {title}")
+                    }))
+                    .child(
+                        div()
+                            .max_w_full()
+                            .text_center()
+                            .text_size(t.font(13.))
+                            .text_color(rgba(0xffffffb3))
+                            .line_clamp(4)
+                            .child(reason.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .when(self.source().is_some(), |d| {
+                                d.child(self.button(
+                                    "open-retry",
+                                    None,
+                                    "Try Again",
+                                    true,
+                                    cx,
+                                    |this, window, cx| this.retry_open(window, cx),
+                                ))
+                            })
+                            .child(back("open-failed-back", self.source().is_none())),
+                    )
+                    .into_any_element(),
+            ),
+            // Playing, with no picture to show: a file without a video track.
+            OpenState::Shown => Some(
+                column()
+                    .child(icon("audio-lines", 40., rgba(0xffffffb3)))
+                    .child(heading(title.to_string()))
+                    .into_any_element(),
+            ),
+        }
     }
 
     /// The layout of the player controls: the interface style's own, or
@@ -645,10 +815,19 @@ impl Flick {
         let look = timeline_look(t, style);
         let fill = look.fill;
         let round = |size: f32, color: Rgba| div().size(px(size)).rounded_full().bg(color);
+        // The styles that keep their knob out of sight until a press also
+        // show it while the pointer is over the timeline, so it's clear
+        // where a press lands. A hover style, so it can't get stuck on.
+        let on_hover = |knob: Div| {
+            if self.scrubbing {
+                knob
+            } else {
+                knob.opacity(0.)
+                    .group_hover(TIMELINE_GROUP, |s| s.opacity(1.))
+            }
+        };
         let knob = match style {
-            Style::Mac => self
-                .scrubbing
-                .then(|| round(12., rgb(ON_VIDEO)).into_any_element()),
+            Style::Mac => Some(on_hover(round(12., rgb(ON_VIDEO))).into_any_element()),
             Style::Windows => Some(
                 div()
                     .flex()
@@ -661,13 +840,15 @@ impl Flick {
                     .into_any_element(),
             ),
             Style::Gnome => Some(round(14., rgb(ON_VIDEO)).shadow_sm().into_any_element()),
-            Style::Cloudflare | Style::Vercel => self.scrubbing.then(|| {
-                round(12., rgb(0xffffff))
-                    .border_1()
-                    .border_color(t.border)
-                    .shadow_sm()
-                    .into_any_element()
-            }),
+            Style::Cloudflare | Style::Vercel => Some(
+                on_hover(
+                    round(12., rgb(0xffffff))
+                        .border_1()
+                        .border_color(t.border)
+                        .shadow_sm(),
+                )
+                .into_any_element(),
+            ),
             Style::Linear => Some(round(10., rgb(0xffffff)).shadow_sm().into_any_element()),
             // PostHog's seekbar thumb: 15 px of accent in a surface ring.
             Style::PostHog => Some(
@@ -722,6 +903,7 @@ impl Flick {
         });
         div()
             .id("timeline")
+            .group(TIMELINE_GROUP)
             .relative()
             .h(px(20.))
             .flex_1()
@@ -785,11 +967,22 @@ impl Flick {
             .when_some(self.timeline_preview(cx), |d, preview| d.child(preview))
     }
 
-    /// The frame and time under the pointer, above the timeline.
+    /// The frame and time under the pointer, above the timeline. The frame's
+    /// box is there from the first hover, so the card doesn't jump when the
+    /// first preview decodes, and the card stays inside the window.
     fn timeline_preview(&self, cx: &Context<Self>) -> Option<Div> {
-        let (fraction, time) = self.hover?;
+        let (fraction, time) = self.preview_at?;
+        let opacity = self.preview_fade.value();
         let t = cx.theme();
-        let width = 192.;
+        let card = PREVIEW_WIDTH + PREVIEW_PAD * 2.;
+        let timeline = self.timeline.get();
+        let area = self.video_bounds.get();
+        let left = preview_left(
+            fraction,
+            (f32::from(timeline.origin.x), f32::from(timeline.size.width)),
+            (f32::from(area.origin.x), f32::from(area.size.width)),
+            card,
+        );
         let chapter = self
             .snapshot
             .chapters
@@ -797,16 +990,30 @@ impl Flick {
             .rev()
             .find(|chapter| chapter.time <= time && !chapter.title.is_empty())
             .map(|chapter| chapter.title.clone());
+        let frame = match self.preview_image.clone() {
+            Some(image) => img(image)
+                .w(px(PREVIEW_WIDTH))
+                .h(px(PREVIEW_HEIGHT))
+                .rounded(px(t.radius))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div()
+                .w(px(PREVIEW_WIDTH))
+                .h(px(PREVIEW_HEIGHT))
+                .rounded(px(t.radius))
+                .bg(rgba(0xffffff12))
+                .into_any_element(),
+        };
         Some(
             div()
                 .absolute()
                 .bottom(px(22.))
-                .left(relative(fraction))
-                .ml(px(-width / 2. - 4.))
+                .left(px(left))
+                .opacity(opacity)
                 .child(
                     v_flex()
-                        .w(px(width + 8.))
-                        .p_1()
+                        .w(px(card))
+                        .p(px(PREVIEW_PAD))
                         .gap_1()
                         .items_center()
                         .rounded(px(t.radius + 2.))
@@ -815,19 +1022,11 @@ impl Flick {
                         .border_color(rgba(0xffffff26))
                         .shadow_lg()
                         .text_color(rgb(ON_VIDEO))
-                        .when_some(self.preview_image.clone(), |d, image| {
-                            d.child(
-                                img(image)
-                                    .w(px(width))
-                                    .h(px(width * 9. / 16.))
-                                    .rounded(px(t.radius))
-                                    .object_fit(ObjectFit::Contain),
-                            )
-                        })
+                        .child(frame)
                         .when_some(chapter, |d, chapter| {
                             d.child(
                                 div()
-                                    .max_w(px(width))
+                                    .max_w(px(PREVIEW_WIDTH))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_size(t.font(11.))
@@ -2331,5 +2530,85 @@ fn track_label(track: &crate::playback::Track) -> String {
         track.language.clone()
     } else {
         format!("Track {}", track.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_open_stays_failed_until_the_next_open() {
+        let mut open = OpenState::Opening;
+        assert!(open.opening());
+        // A playback error while waiting fails this open, in place.
+        assert_eq!(
+            open.fail("Playback failed: unrecognized file format".into()),
+            None
+        );
+        assert_eq!(
+            open,
+            OpenState::Failed("Playback failed: unrecognized file format".into())
+        );
+        // Dismissing the banner doesn't touch it, so nothing here can make it
+        // look pending again. A later error replaces the reason.
+        assert_eq!(
+            open.fail("This file could not be opened: /a.mp4".into()),
+            None
+        );
+        assert_eq!(
+            open,
+            OpenState::Failed("This file could not be opened: /a.mp4".into())
+        );
+        // The next accepted load starts over.
+        open = OpenState::Opening;
+        assert_eq!(open.shown(), None);
+        assert_eq!(open, OpenState::Shown);
+    }
+
+    #[test]
+    fn errors_after_the_first_frame_go_to_the_banner() {
+        let mut open = OpenState::Opening;
+        assert_eq!(open.shown(), None);
+        assert_eq!(
+            open.fail("Playback event queue overflowed".into()),
+            Some("Playback event queue overflowed".into())
+        );
+        assert_eq!(open, OpenState::Shown);
+        // With nothing opening, errors are the banner's too.
+        let mut idle = OpenState::Idle;
+        assert_eq!(idle.fail("x".into()), Some("x".into()));
+        assert_eq!(idle, OpenState::Idle);
+    }
+
+    #[test]
+    fn a_frame_after_a_failure_wins_and_hands_the_reason_to_the_banner() {
+        let mut open = OpenState::Opening;
+        assert_eq!(open.fail("Could not display this video. x".into()), None);
+        assert_eq!(open.shown(), Some("Could not display this video. x".into()));
+        assert_eq!(open, OpenState::Shown);
+        assert!(!open.opening());
+    }
+
+    #[test]
+    fn the_timeline_preview_stays_inside_the_window() {
+        let card = PREVIEW_WIDTH + PREVIEW_PAD * 2.;
+        // A 1000 px window with a timeline from x = 100 to 900.
+        let (timeline, area) = ((100., 800.), (0., 1000.));
+        // In the middle it centers on the pointer.
+        let left = preview_left(0.5, timeline, area, card);
+        assert_eq!(left + 100. + card / 2., 500.);
+        // At the very start it stops at the left margin instead of clipping.
+        let left = preview_left(0., timeline, area, card);
+        assert_eq!(left + 100., PREVIEW_MARGIN);
+        // At the very end it stops at the right margin.
+        let left = preview_left(1., timeline, area, card);
+        assert_eq!(left + 100. + card, 1000. - PREVIEW_MARGIN);
+        // A timeline that runs edge to edge clamps the same way.
+        let left = preview_left(0.01, (0., 1000.), area, card);
+        assert_eq!(left, PREVIEW_MARGIN);
+        // A window narrower than the card centers it.
+        let left = preview_left(0.9, (10., 160.), (0., 180.), card);
+        assert_eq!(left + 10. + card / 2., 90.);
     }
 }

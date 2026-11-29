@@ -6,6 +6,81 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Player motion and states on 2026-11-29
+
+Batch 1 of the motion and state work, the player, on `motion.rs`:
+- **Controls:** the fade is a `motion::Fade` that reverses from its current value: in over `HUD_IN`, out over `HUD_OUT`. The controls slide `SLIDE` px through `Shift`, paint-only. Once fully hidden they aren't drawn, so nothing invisible is hit tested. Subtitles stay lifted until the fade-out ends.
+- **Opening:** `player_ui::OpenState` (idle, opening, shown, failed with a reason) replaces reading the dismissible error banner.
+  - "Opening *title*…" with the spinner and Back appears only after `LOADING_DELAY`, through `Delayed`, started at load and checked by a timer.
+  - The first frame replaces it at once.
+  - A libmpv error before the first frame fails the open in place, with Try Again and Back, whatever the banner does. Failures before libmpv accepts a load (a missing file, a refused load) still go to the banner, since they never became the player's video.
+- **Buffering:** `Delayed::update_with(BUFFERING_SHOW, BUFFERING_HIDE)`, updated in the tick so a change in buffering alone redraws. The pill has the spinner and fades in over `NOTICE_IN` and out over `NOTICE_OUT`.
+  - `Delayed::update_with` now hides only after the work has been over for `hide_after`. Before, it timed from when the indicator appeared, so one blink of data during a long stall dropped the pill.
+- **Picture in picture:** the hover controls and dimmer follow a `Fade` (`PANEL_IN`/`PANEL_OUT`). The window shows its own buffering pill, the main window doesn't add one over its placeholder, and opening it no longer shows a status that repeats the placeholder.
+- **Timeline preview:** it reserves the 192×108 frame box before the first preview decodes, and is clamped 8 px inside the player's edges. It fades in over `PREVIEW_IN` (110 ms) and out over `PREVIEW_OUT` (90 ms), from its last position. In the Mac, Cloudflare, and Vercel controls the knob also shows on hover, through a group-hover style.
+- **Spinner icon:** `chrome_ui::spinner` turned `rotate-cw`, which in the default icon set is a "skip 10 seconds" glyph with "10" drawn inside. It now turns a new `loader` icon, one 270° arc drawn for this change, in the default, Phosphor, and Lucide sets (PostHog falls back to the default).
+
+Tested on branch `t3/player-motion-state-polish`, on top of `t3/motion-foundation` (`d36c8dc`), on the Mac mini. Then rebased onto `main` at `46548cf`, which adds only #32's README, screenshot, and validation entry, so the tested code is unchanged.
+
+**Backend and unit checks**
+- `cargo fmt --all -- --check` passed. `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+- `cargo test --locked --features runtime-shaders --all-targets` passed:
+  - 141 library unit tests
+  - 351 desktop unit tests (17 ignored), 6 more than the foundation's 345
+  - 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests
+- New unit tests:
+  - `OpenState`:
+    - a failed open stays failed, through a later error, until the next open
+    - errors after the first frame, or with nothing opening, go to the banner
+    - a frame after a failure wins and hands the reason to the banner
+  - The preview's left edge centers on the pointer, clamps 8 px from each window edge, and centers in a window narrower than the card.
+  - `Delayed` buffering: blinking `paused-for-cache` never shows the pill, a 300 ms stall does, and a blink of data mid-stall doesn't drop it. It goes 250 ms after data flows again.
+  - `Fade::visible`: true while heading up or fading out, false once settled at 0, and immediate under reduce motion.
+
+**Desktop build:** `cargo build --locked --features runtime-shaders --bin flick` (debug, runtime shaders, not a shipping build).
+
+**Captures:** throwaway profiles, IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, `FLICK_AUDIO=null`, 1000×620 windows, dark scheme, screen locked, with the temporary screenshot driver (removed before committing).
+- **Driver stand-ins:**
+  - `open` called `Flick::open`, `stream` `open_stream`, `back` `handle(Control::Library)`, `retry` `retry_open` (Try Again's handler), `dismiss` `handle(Control::DismissError)`, and `pip` `handle(Control::Pip)`.
+  - Pointer movement and timeline hover were real `mouseMoved:` NSEvents sent to GPUI's view, so the real handlers ran: the root's mouse move, the timeline's mouse move and hover, the knob's group hover, and picture in picture's hover.
+  - The HUD durations were multiplied by 5 for the hide and reversal captures only.
+- **Fixtures:**
+  - `~/Movies/flick-test/Flick Test 1080p.mp4`
+  - 400 KB of random bytes named `Broken Clip.mp4`
+  - a loopback Ruby server serving that clip either after a 3 s delay, or with its first 6 MB fast and then 350 KB/s
+- **macOS style, full motion:**
+  - **Fast local open:** at 100 ms black with the title bar, at 200 ms the controls, at 500 ms the picture. No "Opening" was seen.
+  - **Slow open (3 s server delay):** nothing at 150 ms, "Opening 127.0.0.1 video…" with the spinner and Back fading in at 400–500 ms, steady at 800–1000 ms, and the picture at once at 3.9 s.
+  - **Controls hiding:** captured partly faded and slid down, with the subtitle still lifted; the subtitle dropped after the fade ended.
+  - **Reversal:** moving the pointer mid-hide left the controls at the same partial opacity on the next capture, rising to full over the next captures, with no blink to transparent. Seen twice.
+  - **Failed open (`Broken Clip.mp4`):** "Unable to open Broken Clip.mp4", "Playback failed: unrecognized file format", Try Again and Back. It was unchanged after `dismiss`.
+  - **Try Again:** ran a second real open (two "Opening video" log lines), showed nothing at 50 ms, and failed again in place by 400 ms.
+  - **Throttled stream:** played about 4 s, then the pill faded in with the spinner. It then followed mpv's real stall-and-resume cycles, each about 1 s.
+  - **Timeline preview:**
+    - Before the first decode, the card had its full size with an empty frame box and the time.
+    - After decoding, it centered on the pointer.
+    - It was gone 300 ms after the pointer left.
+    - The Mac knob showed while hovering and hid after leaving.
+  - **Picture in picture:**
+    - The main window showed only its placeholder, with no status pill.
+    - The window's chrome was nearly full 50 ms after the pointer entered, mid-fade 40 ms after it left, and gone by 400 ms.
+    - On the throttled stream the pill appeared in the picture-in-picture window, and the main window showed no pill.
+- **Windows style, full motion:** the preview at fraction 0 and 1 stopped 8 px from the window's edges on the full-width bar. Opening and failed states captured.
+- **Vercel style, reduced motion:**
+  - The knob, hidden until a press in this style, showed on hover, and the preview box was reserved.
+  - The controls went from shown to gone between two captures 150 ms apart, with the subtitle dropping at the same time.
+  - The opening and buffering spinners were static at the same angle across captures.
+  - Opening appeared without a fade.
+  - Failed showed "Try again" and Back.
+- **Timing:** in this debug build, the first frame of a local open took 249–332 ms. Reopening the clip at its saved position took 660–855 ms.
+  - A local open just past 250 ms can show "Opening…" for a few tens of milliseconds before the picture replaces it. Not captured.
+  - Reopening took long enough to show it, but the first capture of those reopens ran before the fix that starts the delay at load, so it showed nothing. Not re-captured after the fix.
+
+**Not done**
+- No real clicks or key presses: the buttons' handlers were called by the driver. Motion was seen only as stills, not felt.
+- No capture of the shown-without-picture state (a file with no video track), a long title or long failure reason, the GNOME, Cloudflare, Linear, or PostHog controls, the light scheme, or the light/dark contrast of the new spinner icon.
+- No interactive playback with audio. No release build, and no build with full Xcode.
+
 ### Shorter README with a dark macOS screenshot on 2026-11-29
 
 Requested by the user: show the new macOS look in dark mode and cut the README's text.

@@ -9,6 +9,7 @@
 //! its frames and asks it to render at this window's size.
 
 use super::*;
+use crate::motion::{self, Fade};
 use gpui::{
     App, WeakEntity, WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
     point, size,
@@ -20,7 +21,9 @@ const PIP_MARGIN: f32 = 24.;
 pub(super) struct PipView {
     flick: WeakEntity<Flick>,
     focus: FocusHandle,
-    hovered: bool,
+    /// The hover controls and their dimmer; reverses from where it is when
+    /// the pointer comes back mid-fade.
+    chrome: Fade,
 }
 
 impl Flick {
@@ -70,10 +73,9 @@ impl Flick {
             });
             let _ = flick.update(cx, |this, cx| {
                 match opened {
-                    Ok(handle) => {
-                        this.pip = Some(handle);
-                        this.show_status("Playing in picture in picture");
-                    }
+                    // The main window's placeholder already says where
+                    // the video went.
+                    Ok(handle) => this.pip = Some(handle),
                     Err(error) => {
                         this.error = Some(format!("Picture in picture could not open. {error:#}"));
                     }
@@ -140,7 +142,7 @@ impl PipView {
         Self {
             flick,
             focus,
-            hovered: false,
+            chrome: Fade::at(0.),
         }
     }
 
@@ -152,21 +154,25 @@ impl PipView {
 }
 
 impl Render for PipView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (frame, playing, title) = self
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (frame, playing, title, buffering) = self
             .flick
             .upgrade()
             .map(|flick| {
                 let flick = flick.read(cx);
                 (
-                    flick.video_frame.clone(),
+                    Some(flick.video_frame.clone()),
                     flick.playing(),
                     flick.source().map(Source::title).unwrap_or_default(),
+                    flick.buffering_fade.clone(),
                 )
             })
-            .map(|(frame, playing, title)| (Some(frame), playing, title))
-            .unwrap_or_default();
+            .unwrap_or_else(|| (None, false, String::new(), Fade::at(0.)));
         let t = cx.theme().clone();
+        // Both fades run on their own clocks; this view asks for its own
+        // frames while they move.
+        let chrome = self.chrome.frame(window);
+        let buffering = buffering.frame(window);
         let control = |id: &'static str, name: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -191,7 +197,12 @@ impl Render for PipView {
             .text_color(rgb(0xffffff))
             .track_focus(&self.focus)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.hovered = *hovered;
+                let reduce_motion = cx.theme().reduce_motion;
+                if *hovered {
+                    this.chrome.retarget(1., motion::PANEL_IN, reduce_motion);
+                } else {
+                    this.chrome.retarget(0., motion::PANEL_OUT, reduce_motion);
+                }
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
@@ -207,7 +218,12 @@ impl Render for PipView {
                 cx.stop_propagation();
             }))
             .when_some(frame, |d, frame| d.child(frame))
-            .when(self.hovered, |d| {
+            .when(buffering > 0., |d| {
+                d.child(h_flex().absolute().inset_0().justify_center().child(
+                    player_ui::buffering_pill(&t, "pip-buffering-spinner", 12.).opacity(buffering),
+                ))
+            })
+            .when(self.chrome.visible(), |d| {
                 d.child(
                     v_flex()
                         .absolute()
@@ -215,6 +231,7 @@ impl Render for PipView {
                         .justify_between()
                         .p_2()
                         .bg(rgba(0x00000040))
+                        .opacity(chrome)
                         .child(
                             h_flex()
                                 .gap_2()

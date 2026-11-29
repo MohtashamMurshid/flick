@@ -17,6 +17,7 @@ macro_rules! embedded_icons {
 
 embedded_icons!(
     "folder-open",
+    "loader",
     "film",
     "history",
     "keyboard",

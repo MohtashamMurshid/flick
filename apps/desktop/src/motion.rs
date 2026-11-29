@@ -45,6 +45,10 @@ pub const LOADING_MIN: Duration = Duration::from_millis(400);
 pub const BUFFERING_SHOW: Duration = Duration::from_millis(300);
 /// Buffering must have ended this long before its indicator goes away.
 pub const BUFFERING_HIDE: Duration = Duration::from_millis(250);
+/// The timeline's hover preview appearing.
+pub const PREVIEW_IN: Duration = Duration::from_millis(110);
+/// The timeline's hover preview leaving.
+pub const PREVIEW_OUT: Duration = Duration::from_millis(90);
 /// How far overlays travel on the way in, toward their resting place.
 pub const SLIDE: f32 = 6.;
 
@@ -149,7 +153,22 @@ impl Fade {
 
     /// Still moving.
     pub fn running(&self) -> bool {
-        self.start.elapsed() < self.duration && self.from != self.to
+        self.running_at(Instant::now())
+    }
+
+    fn running_at(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) < self.duration && self.from != self.to
+    }
+
+    /// Showing or on its way out: heading above zero, or still fading
+    /// down to it. Once this is false the value is zero and stays there, so
+    /// the element can stop being drawn (and hit tested).
+    pub fn visible(&self) -> bool {
+        self.visible_at(Instant::now())
+    }
+
+    fn visible_at(&self, now: Instant) -> bool {
+        self.to > 0. || (self.running_at(now) && self.value_at(now) > 0.)
     }
 
     /// Head for `to` from wherever the fade is now. With `instant` (reduce
@@ -320,24 +339,39 @@ pub fn exit<E: Styled + IntoElement + 'static>(
 
 /// Shows a loading state only after [`LOADING_DELAY`], and keeps it for at
 /// least [`LOADING_MIN`] once shown, so fast work shows nothing and slow work
-/// doesn't flicker.
+/// doesn't flicker. [`Delayed::update_with`] gives the same with hysteresis
+/// on both edges, for unstable signals such as buffering.
 #[derive(Clone, Debug, Default)]
 pub struct Delayed {
+    /// When the current stretch of work began.
     started: Option<Instant>,
+    /// When the indicator came up.
     shown: Option<Instant>,
+    /// When the work ended while the indicator was up.
+    cleared: Option<Instant>,
 }
 
 impl Delayed {
-    /// Feed the current state every frame; returns whether to show the
-    /// indicator.
+    /// Feed the current state every frame or tick; returns whether to show
+    /// the indicator. It comes up once the work has lasted
+    /// [`LOADING_DELAY`] and stays at least [`LOADING_MIN`].
     pub fn update(&mut self, busy: bool) -> bool {
-        self.update_at(busy, Instant::now(), LOADING_DELAY, LOADING_MIN)
+        self.update_at(
+            busy,
+            Instant::now(),
+            LOADING_DELAY,
+            LOADING_MIN,
+            Duration::ZERO,
+        )
     }
 
-    /// The same with explicit thresholds, for hysteresis such as buffering
-    /// ([`BUFFERING_SHOW`], [`BUFFERING_HIDE`]).
-    pub fn update_with(&mut self, busy: bool, show_after: Duration, keep_for: Duration) -> bool {
-        self.update_at(busy, Instant::now(), show_after, keep_for)
+    /// Hysteresis on both edges, for signals that flicker (mpv's
+    /// `paused-for-cache` on a network stream): the indicator comes up once
+    /// the work has lasted `show_after` without a break, and goes away only
+    /// once it has been over for `hide_after` without a break. Use
+    /// [`BUFFERING_SHOW`] and [`BUFFERING_HIDE`] for buffering.
+    pub fn update_with(&mut self, busy: bool, show_after: Duration, hide_after: Duration) -> bool {
+        self.update_at(busy, Instant::now(), show_after, Duration::ZERO, hide_after)
     }
 
     fn update_at(
@@ -345,19 +379,25 @@ impl Delayed {
         busy: bool,
         now: Instant,
         show_after: Duration,
-        keep_for: Duration,
+        min_shown: Duration,
+        hide_after: Duration,
     ) -> bool {
         if busy {
+            self.cleared = None;
             let started = *self.started.get_or_insert(now);
             if self.shown.is_none() && now.saturating_duration_since(started) >= show_after {
                 self.shown = Some(now);
             }
         } else {
             self.started = None;
-            if let Some(shown) = self.shown
-                && now.saturating_duration_since(shown) >= keep_for
-            {
-                self.shown = None;
+            if let Some(shown) = self.shown {
+                let cleared = *self.cleared.get_or_insert(now);
+                if now.saturating_duration_since(shown) >= min_shown
+                    && now.saturating_duration_since(cleared) >= hide_after
+                {
+                    self.shown = None;
+                    self.cleared = None;
+                }
             }
         }
         self.shown.is_some()
@@ -372,6 +412,11 @@ impl Delayed {
     /// alone; ask for another frame (or tick) while this holds.
     pub fn pending(&self) -> bool {
         self.started.is_some() != self.shown.is_some()
+    }
+
+    /// Forget everything, for a new operation.
+    pub fn reset(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -432,17 +477,107 @@ mod tests {
         let ms = Duration::from_millis;
         let mut loading = Delayed::default();
         // Fast work never shows the indicator.
-        assert!(!loading.update_at(true, t0, LOADING_DELAY, LOADING_MIN));
+        assert!(!loading.update_at(true, t0, LOADING_DELAY, LOADING_MIN, Duration::ZERO));
         assert!(loading.pending());
-        assert!(!loading.update_at(false, t0 + ms(100), LOADING_DELAY, LOADING_MIN));
+        assert!(!loading.update_at(
+            false,
+            t0 + ms(100),
+            LOADING_DELAY,
+            LOADING_MIN,
+            Duration::ZERO
+        ));
         assert!(!loading.pending());
         // Slow work shows it after the delay...
-        assert!(!loading.update_at(true, t0 + ms(200), LOADING_DELAY, LOADING_MIN));
-        assert!(loading.update_at(true, t0 + ms(460), LOADING_DELAY, LOADING_MIN));
+        assert!(!loading.update_at(
+            true,
+            t0 + ms(200),
+            LOADING_DELAY,
+            LOADING_MIN,
+            Duration::ZERO
+        ));
+        assert!(loading.update_at(
+            true,
+            t0 + ms(460),
+            LOADING_DELAY,
+            LOADING_MIN,
+            Duration::ZERO
+        ));
         // ...and keeps it for the minimum even if the work ends right away.
-        assert!(loading.update_at(false, t0 + ms(500), LOADING_DELAY, LOADING_MIN));
+        assert!(loading.update_at(
+            false,
+            t0 + ms(500),
+            LOADING_DELAY,
+            LOADING_MIN,
+            Duration::ZERO
+        ));
         assert!(loading.pending());
-        assert!(!loading.update_at(false, t0 + ms(870), LOADING_DELAY, LOADING_MIN));
+        assert!(!loading.update_at(
+            false,
+            t0 + ms(870),
+            LOADING_DELAY,
+            LOADING_MIN,
+            Duration::ZERO
+        ));
         assert!(!loading.visible());
+    }
+
+    #[test]
+    fn buffering_ignores_flicker_on_both_edges() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut buffering = Delayed::default();
+        let mut feed = |busy: bool, at: u64| {
+            buffering.update_at(
+                busy,
+                t0 + ms(at),
+                BUFFERING_SHOW,
+                Duration::ZERO,
+                BUFFERING_HIDE,
+            )
+        };
+        // paused-for-cache blinking on and off never shows the pill.
+        for at in (0..2000).step_by(100) {
+            assert!(!feed(at % 200 == 0, at), "shown at {at}");
+        }
+        // A real stall shows it once it has lasted BUFFERING_SHOW...
+        assert!(!feed(true, 3000));
+        assert!(!feed(true, 3250));
+        assert!(feed(true, 3300));
+        // ...and a long stall keeps it up.
+        assert!(feed(true, 6000));
+        // A blink of data in the middle of it doesn't drop the pill, even
+        // though it has been up far longer than BUFFERING_HIDE.
+        assert!(feed(false, 6050));
+        assert!(feed(false, 6200));
+        assert!(feed(true, 6250));
+        assert!(feed(false, 6300));
+        assert!(feed(false, 6500));
+        // It goes once playback has been flowing for BUFFERING_HIDE.
+        assert!(!feed(false, 6550));
+        assert!(!buffering.pending());
+    }
+
+    #[test]
+    fn a_fade_is_visible_until_it_settles_at_zero() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut fade = Fade::at(0.0);
+        assert!(!fade.visible_at(start));
+        fade.retarget_at(1.0, HUD_IN, false, start);
+        // Heading up counts as visible from the first frame.
+        assert!(fade.visible_at(start));
+        fade.retarget_at(0.0, HUD_OUT, false, start + ms(200));
+        assert!(fade.visible_at(start + ms(250)));
+        assert!(fade.running_at(start + ms(250)));
+        // Fully faded out: not drawn, not hit tested.
+        let after = start + ms(200) + HUD_OUT + ms(1);
+        assert!(!fade.visible_at(after));
+        assert_eq!(fade.value_at(after), 0.0);
+        // Reduce motion jumps both ways.
+        fade.retarget_at(1.0, HUD_IN, true, after);
+        assert!(fade.visible_at(after));
+        assert_eq!(fade.value_at(after), 1.0);
+        fade.retarget_at(0.0, HUD_OUT, true, after);
+        assert!(!fade.visible_at(after));
     }
 }
