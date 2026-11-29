@@ -23,6 +23,73 @@ pub(super) struct Palette {
     scroll: ScrollHandle,
     /// Bring the selection into view on the next render, after arrow keys.
     reveal: Cell<bool>,
+    /// When the searching spinner shows, for the search request it is
+    /// keyed to.
+    spinner: RefCell<SearchSpinner>,
+}
+
+/// The searching spinner for one search request. It shows after
+/// [`crate::motion::LOADING_DELAY`], so a fast answer never flashes it, and
+/// once shown stays at least [`crate::motion::LOADING_MIN`], beside the
+/// results if they arrive sooner, so it never flashes for a frame either.
+/// The results themselves are never held back.
+#[derive(Debug, Default)]
+struct SearchSpinner {
+    generation: u64,
+    started: Option<Instant>,
+    shown: Option<Instant>,
+    /// When the timer already scheduled wakes the palette.
+    wake: Option<Instant>,
+}
+
+impl SearchSpinner {
+    /// Follows search `generation` for this frame: whether the spinner
+    /// shows, and when that could next change by time alone.
+    fn follow(&mut self, generation: u64, busy: bool, now: Instant) -> (bool, Option<Instant>) {
+        use crate::motion::{LOADING_DELAY, LOADING_MIN};
+        if generation != self.generation {
+            *self = Self {
+                generation,
+                ..Self::default()
+            };
+        }
+        if busy {
+            let started = *self.started.get_or_insert(now);
+            if self.shown.is_none() && now.saturating_duration_since(started) >= LOADING_DELAY {
+                self.shown = Some(now);
+            }
+        } else {
+            self.started = None;
+            if self
+                .shown
+                .is_some_and(|shown| now.saturating_duration_since(shown) >= LOADING_MIN)
+            {
+                self.shown = None;
+            }
+        }
+        let next = match (self.started, self.shown) {
+            (Some(started), None) => Some(started + LOADING_DELAY),
+            (None, Some(shown)) => Some(shown + LOADING_MIN),
+            _ => None,
+        };
+        (self.shown.is_some(), next)
+    }
+
+    /// Whether a wake at `at` still has to be scheduled. Notes it as
+    /// scheduled, so each wait sets one timer.
+    fn schedule(&mut self, at: Instant) -> bool {
+        let new = self.wake != Some(at);
+        self.wake = Some(at);
+        new
+    }
+
+    /// The timer for `at` fired. A timer can fire a little early, so the
+    /// frame it wakes may find the wait not quite over and schedule again.
+    fn woke(&mut self, at: Instant) {
+        if self.wake == Some(at) {
+            self.wake = None;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -41,6 +108,56 @@ enum Action {
     Page(Page),
     Control(Control),
     Quit,
+}
+
+/// The online section's one state. Each renders differently, and only one
+/// shows at a time. The search menu under the search field shares it.
+#[derive(Debug)]
+pub(super) enum Online<'a> {
+    /// Not searched for this text yet: offer to.
+    Offer,
+    /// Running. Results that have arrived are listed above the spinner.
+    Searching(&'a [flick::catalog::SearchResult]),
+    /// Finished with results.
+    Found(&'a [flick::catalog::SearchResult]),
+    /// Finished, and nothing was found.
+    NoResults,
+    /// Failed, or every source that answered was unavailable: say why and
+    /// offer to try again.
+    Failed(String),
+}
+
+/// The online section for the typed text, from the search's state. Results
+/// for an older search are never shown: `searched` is false unless the last
+/// search was for exactly this text.
+pub(super) fn online_state<'a>(
+    searched: bool,
+    searching: bool,
+    results: Option<&'a flick::catalog::SearchResults>,
+    error: Option<&str>,
+) -> Online<'a> {
+    if !searched {
+        return Online::Offer;
+    }
+    let items = results.map_or(&[][..], |results| results.items.as_slice());
+    if searching {
+        return Online::Searching(items);
+    }
+    if !items.is_empty() {
+        return Online::Found(items);
+    }
+    if let Some(error) = error {
+        return Online::Failed(error.to_owned());
+    }
+    match results {
+        Some(results) if !results.unavailable.is_empty() => Online::Failed(format!(
+            "Unavailable sources: {}.",
+            results.unavailable.join(", ")
+        )),
+        Some(_) => Online::NoResults,
+        // Cancelled before anything came back.
+        None => Online::Offer,
+    }
 }
 
 struct Item {
@@ -70,6 +187,7 @@ impl Flick {
             online: None,
             scroll: ScrollHandle::new(),
             reveal: Cell::new(false),
+            spinner: RefCell::default(),
         });
         self.palette_input
             .update(cx, |input, cx| input.set_value("", cx));
@@ -102,6 +220,24 @@ impl Flick {
 
     fn palette_query(&self, cx: &App) -> String {
         self.palette_input.read(cx).value().trim().to_owned()
+    }
+
+    /// The online section for typed words, or None where there is none: a
+    /// link to download, or fewer than three characters.
+    fn palette_online(&self, query: &str) -> Option<Online<'_>> {
+        if query.chars().count() < 3
+            || is_torrent_link(query)
+            || flick::fetch::web_link(query).is_some()
+        {
+            return None;
+        }
+        let searched = self.palette.as_ref().and_then(|p| p.online.as_deref()) == Some(query);
+        Some(online_state(
+            searched,
+            self.searching,
+            self.search_results.as_ref(),
+            self.search_error.as_deref(),
+        ))
     }
 
     fn palette_items(&self, cx: &App) -> Vec<Item> {
@@ -223,46 +359,44 @@ impl Flick {
                 action: Action::Play(path),
             });
         }
-        if query.chars().count() >= 3 {
-            let searched = self.palette.as_ref().and_then(|p| p.online.as_deref()) == Some(&query);
-            match self.search_results.as_ref().filter(|_| searched) {
-                Some(results) => {
-                    for (index, result) in results.items.iter().enumerate() {
-                        items.push(Item {
-                            section: "Online",
-                            icon: if result.archive_id.is_some() {
-                                "download"
-                            } else {
-                                "magnet"
-                            },
-                            title: result.name.clone().into(),
-                            detail: Some(result_detail(result).into()),
-                            keys: None,
-                            verb: "Download",
-                            action: Action::Result(index),
-                        });
-                    }
-                }
-                None if searched && self.searching => {}
-                None => {
-                    let failed = self.search_error.as_ref().filter(|_| searched);
+        match self.palette_online(&query) {
+            Some(Online::Searching(results) | Online::Found(results)) => {
+                for (index, result) in results.iter().enumerate() {
                     items.push(Item {
                         section: "Online",
-                        icon: "search",
-                        title: match failed {
-                            Some(_) => "Search online again".into(),
-                            None => format!("Search online for “{query}”").into(),
+                        icon: if result.archive_id.is_some() {
+                            "download"
+                        } else {
+                            "magnet"
                         },
-                        detail: Some(match failed {
-                            Some(error) => error.clone().into(),
-                            None => "Find videos to download".into(),
-                        }),
+                        title: result.name.clone().into(),
+                        detail: Some(result_detail(result).into()),
                         keys: None,
-                        verb: "Search",
-                        action: Action::SearchOnline,
-                    })
+                        verb: "Download",
+                        action: Action::Result(index),
+                    });
                 }
             }
+            Some(Online::Offer) => items.push(Item {
+                section: "Online",
+                icon: "search",
+                title: format!("Search online for “{query}”").into(),
+                detail: Some("Find videos to download".into()),
+                keys: None,
+                verb: "Search",
+                action: Action::SearchOnline,
+            }),
+            Some(Online::Failed(error)) => items.push(Item {
+                section: "Online",
+                icon: "search",
+                title: "Try again".into(),
+                detail: Some(error.into()),
+                keys: None,
+                verb: "Retry",
+                action: Action::SearchOnline,
+            }),
+            // Shown as a line under the section, not as a row to choose.
+            Some(Online::NoResults) | None => {}
         }
         items.extend(
             self.palette_commands()
@@ -572,6 +706,34 @@ impl Flick {
         let palette = self.palette.as_ref()?;
         let t = cx.theme().clone();
         let query = self.palette_query(cx);
+        let online = self.palette_online(&query);
+        // The spinner waits, keyed to this request, so a fast answer never
+        // flashes it; the words say "Searching online…" from the start.
+        let spinning = {
+            let busy = matches!(online, Some(Online::Searching(_)));
+            let mut spinner = palette.spinner.borrow_mut();
+            let (shown, next) = spinner.follow(self.search_generation, busy, Instant::now());
+            // One wake for when it could next change, not a frame each frame.
+            if let Some(at) = next
+                && spinner.schedule(at)
+            {
+                let generation = self.search_generation;
+                cx.spawn(async move |this, cx| {
+                    let wait = at.saturating_duration_since(Instant::now());
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.search_generation == generation
+                            && let Some(palette) = &this.palette
+                        {
+                            palette.spinner.borrow_mut().woke(at);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            shown
+        };
         let items = self.palette_items(cx);
         let selected = palette.selected.min(items.len().saturating_sub(1));
         let viewport = window.viewport_size();
@@ -608,9 +770,64 @@ impl Flick {
             .h(px(list_height))
             .px_2()
             .py_1p5();
+        // A search running or finished empty is a line in the Online
+        // section, between its results and the commands, never a row. The
+        // spinner's room is kept on it, so its words never move.
+        let slot = || {
+            div().flex_none().size(px(14.)).when(spinning, |d| {
+                d.child(super::chrome_ui::spinner(
+                    &t,
+                    ("palette-searching", self.search_generation),
+                    14.,
+                    t.muted,
+                ))
+            })
+        };
+        let online_note = match online {
+            Some(Online::Searching(_)) => {
+                Some(h_flex().gap_2().child(slot()).child("Searching online…"))
+            }
+            Some(Online::NoResults) => Some(h_flex().gap_2().child(slot()).child(format!(
+                "Nothing found online for “{query}”. Try another title, or paste a YouTube, X, or magnet link."
+            ))),
+            // The search ended just after the spinner appeared: the results
+            // show, and the spinner stays beside them, alone in its room,
+            // for the rest of its minimum.
+            Some(Online::Found(_) | Online::Failed(_)) if spinning => Some(h_flex().child(slot())),
+            _ => None,
+        }
+        .map(|note| {
+            note.px_2()
+                .py_2()
+                .text_size(t.font(12.))
+                .text_color(t.muted)
+        });
+        let showing_note = online_note.is_some();
+        let mut online_note = online_note;
+        let commands_at = items
+            .iter()
+            .position(|item| item.section == "Commands")
+            .unwrap_or(items.len());
         let mut child = 0;
         let mut section = None;
+        let mut flush_note =
+            |list: Stateful<Div>, section: &mut Option<&'static str>, child: &mut usize| {
+                let Some(note) = online_note.take() else {
+                    return list;
+                };
+                let mut list = list;
+                if *section != Some("Online") {
+                    *section = Some("Online");
+                    list = list.child(heading("Online"));
+                    *child += 1;
+                }
+                *child += 1;
+                list.child(note)
+            };
         for (index, item) in items.iter().enumerate() {
+            if index == commands_at {
+                list = flush_note(list, &mut section, &mut child);
+            }
             if section != Some(item.section) {
                 section = Some(item.section);
                 list = list.child(heading(item.section));
@@ -677,17 +894,10 @@ impl Flick {
             list = list.child(row);
             child += 1;
         }
-        if self.searching && palette.online.as_deref() == Some(query.as_str()) {
-            list = list.child(
-                div()
-                    .px_2()
-                    .py_2()
-                    .text_size(t.font(12.))
-                    .text_color(t.muted)
-                    .child("Searching online…"),
-            );
-        }
-        if items.is_empty() {
+        list = flush_note(list, &mut section, &mut child);
+        // One message when nothing at all matches; a running or empty
+        // online search already says so itself.
+        if items.is_empty() && !showing_note {
             list = list.child(
                 div()
                     .px_2()
@@ -778,5 +988,132 @@ impl Flick {
             .with_priority(4)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::motion::{LOADING_DELAY, LOADING_MIN};
+    use flick::catalog::{SearchResult, SearchResults};
+
+    #[test]
+    fn the_search_spinner_waits_then_stays_its_minimum_beside_results() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut spinner = SearchSpinner::default();
+        // A search starts: nothing yet, and one wake for when the wait ends.
+        assert_eq!(
+            spinner.follow(1, true, t0),
+            (false, Some(t0 + LOADING_DELAY))
+        );
+        assert!(spinner.schedule(t0 + LOADING_DELAY));
+        // Frames during the wait schedule nothing more.
+        let (shown, next) = spinner.follow(1, true, t0 + ms(100));
+        assert!(!shown);
+        assert!(!spinner.schedule(next.expect("still waiting")));
+        // A timer that fires a little early wakes a frame that schedules
+        // the same instant again.
+        spinner.woke(t0 + LOADING_DELAY);
+        let (shown, next) = spinner.follow(1, true, t0 + LOADING_DELAY - ms(1));
+        assert!(!shown);
+        assert!(spinner.schedule(next.expect("still waiting")));
+        // It appears when the wait ends.
+        let appeared = t0 + LOADING_DELAY;
+        assert_eq!(spinner.follow(1, true, appeared), (true, None));
+        // The results arrive a frame later: they show at once (the search
+        // isn't busy any more), and the spinner stays its minimum.
+        assert_eq!(
+            spinner.follow(1, false, appeared + ms(16)),
+            (true, Some(appeared + LOADING_MIN))
+        );
+        assert!(spinner.schedule(appeared + LOADING_MIN));
+        assert!(spinner.follow(1, false, appeared + LOADING_MIN - ms(1)).0);
+        assert_eq!(
+            spinner.follow(1, false, appeared + LOADING_MIN),
+            (false, None)
+        );
+        // A fast answer never shows it.
+        let mut fast = SearchSpinner::default();
+        fast.follow(2, true, t0);
+        assert_eq!(fast.follow(2, false, t0 + ms(120)), (false, None));
+        // Each search request waits from its own start.
+        let later = t0 + ms(2000);
+        assert_eq!(
+            spinner.follow(3, true, later),
+            (false, Some(later + LOADING_DELAY))
+        );
+    }
+
+    fn result(name: &str) -> SearchResult {
+        SearchResult {
+            name: name.into(),
+            infohash: None,
+            magnet: String::new(),
+            torrent_url: None,
+            size_bytes: 0,
+            seeders: 0,
+            source: "test".into(),
+            archive_id: None,
+        }
+    }
+
+    fn results(names: &[&str], unavailable: &[&str]) -> SearchResults {
+        SearchResults {
+            items: names.iter().map(|name| result(name)).collect(),
+            unavailable: unavailable.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_online_section_has_exactly_one_state() {
+        let none = results(&[], &[]);
+        let some = results(&["Big Buck Bunny"], &[]);
+        let down = results(&[], &["Archive"]);
+        // Not searched for this text: offer to, whatever an older search left.
+        assert!(matches!(
+            online_state(false, true, Some(&some), Some("old")),
+            Online::Offer
+        ));
+        // Running with nothing back yet: searching, never "no matches".
+        assert!(matches!(
+            online_state(true, true, None, None),
+            Online::Searching([])
+        ));
+        // Running with an empty partial answer: still searching.
+        assert!(matches!(
+            online_state(true, true, Some(&none), None),
+            Online::Searching([])
+        ));
+        // Running with results so far: listed, still searching.
+        assert!(matches!(
+            online_state(true, true, Some(&some), None),
+            Online::Searching([_])
+        ));
+        // Finished with results.
+        assert!(matches!(
+            online_state(true, false, Some(&some), None),
+            Online::Found([_])
+        ));
+        // Finished empty.
+        assert!(matches!(
+            online_state(true, false, Some(&none), None),
+            Online::NoResults
+        ));
+        // Failed: the reason and a retry.
+        assert!(matches!(
+            online_state(true, false, None, Some("offline")),
+            Online::Failed(reason) if reason == "offline"
+        ));
+        // Nothing found because sources were down is a failure, not "none".
+        assert!(matches!(
+            online_state(true, false, Some(&down), None),
+            Online::Failed(reason) if reason.contains("Archive")
+        ));
+        // Cancelled before an answer: offer again.
+        assert!(matches!(
+            online_state(true, false, None, None),
+            Online::Offer
+        ));
     }
 }
