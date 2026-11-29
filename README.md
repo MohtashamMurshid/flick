@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/flick-horizontal-reversed.svg">
-    <img alt="Flick" src="docs/brand/flick-horizontal-color.svg" width="300">
+    <source media="(prefers-color-scheme: dark)" srcset="packages/brand/flick-horizontal-reversed.svg">
+    <img alt="Flick" src="packages/brand/flick-horizontal-color.svg" width="300">
   </picture>
 </p>
 
@@ -164,7 +164,7 @@ See [Packaging for macOS](docs/PACKAGING.md) for signing, notarization, and lice
 | [Serving a Flick library](docs/REMOTE.md) | Running `flick-serve` on a Mac mini: build, pairing, accepting downloads, launchd, and the HTTP interface |
 | [Headless proposal](docs/HEADLESS_PLAN.md) | A deferred proposal for a headless agent interface |
 | [Validation](docs/VALIDATION.md) | Every check that has been run, by date and platform |
-| [Website](website/README.md) | The site at [flick.mohtasham.dev](https://flick.mohtasham.dev), and how to build and deploy it |
+| [Website](apps/website/README.md) | The site at [flick.mohtasham.dev](https://flick.mohtasham.dev), and how to build and deploy it |
 
 ## Contributing
 
@@ -176,6 +176,6 @@ Like any BitTorrent client, Flick uploads pieces to other peers while a torrent 
 
 ## License
 
-Flick is released under the [MIT License](LICENSE). Third-party code and assets are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [assets/README.md](assets/README.md).
+Flick is released under the [MIT License](LICENSE). Third-party code and assets are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [apps/desktop/assets/README.md](apps/desktop/assets/README.md).
 
 The packaged macOS app bundles Homebrew's libmpv and FFmpeg, which are GPL-licensed. Distributing that app means meeting the GPL's terms; [Packaging for macOS](docs/PACKAGING.md#licenses-and-what-the-bundle-ships) explains what's resolved and what isn't.

@@ -111,15 +111,15 @@ fn main() -> anyhow::Result<()> {
         // medium, semibold, and bold weights are separate static files.
         if let Err(error) = cx.text_system().add_fonts(
             [
-                include_bytes!("../assets/fonts/Inter.ttf").as_slice(),
-                include_bytes!("../assets/fonts/Inter-Medium.ttf"),
-                include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
-                include_bytes!("../assets/fonts/Inter-Bold.ttf"),
-                include_bytes!("../assets/fonts/Geist.ttf"),
-                include_bytes!("../assets/fonts/Geist-Medium.ttf"),
-                include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
-                include_bytes!("../assets/fonts/Geist-Bold.ttf"),
-                include_bytes!("../assets/fonts/GeistMono.ttf"),
+                include_bytes!("../../../packages/brand/fonts/Inter.ttf").as_slice(),
+                include_bytes!("../../../packages/brand/fonts/Inter-Medium.ttf"),
+                include_bytes!("../../../packages/brand/fonts/Inter-SemiBold.ttf"),
+                include_bytes!("../../../packages/brand/fonts/Inter-Bold.ttf"),
+                include_bytes!("../../../packages/brand/fonts/Geist.ttf"),
+                include_bytes!("../../../packages/brand/fonts/Geist-Medium.ttf"),
+                include_bytes!("../../../packages/brand/fonts/Geist-SemiBold.ttf"),
+                include_bytes!("../../../packages/brand/fonts/Geist-Bold.ttf"),
+                include_bytes!("../../../packages/brand/fonts/GeistMono.ttf"),
             ]
             .into_iter()
             .map(std::borrow::Cow::Borrowed)

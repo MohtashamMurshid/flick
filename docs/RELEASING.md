@@ -75,7 +75,7 @@ Merging the release pull request runs `.github/workflows/release.yml`:
 | `Flick-macOS-arm64.dmg` | `Flick.app` for Apple silicon, signed ad hoc, with libmpv and its libraries inside |
 | `Flick-macOS-arm64.dmg.sha256` | Its SHA-256, in `shasum -a 256 -c` format |
 
-The file names carry no version, so `https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-arm64.dmg` always points at the newest release. The website and `scripts/install-macos.sh` rely on that. So does the app: `src/updates.rs` reads the latest release from GitHub's API, compares its tag with its own version, and links to the asset named `Flick-macOS-arm64.dmg`. Keep that name and the `vX.Y.Z` tags, or the update notice can't find a download.
+The file names carry no version, so `https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-arm64.dmg` always points at the newest release. The website and `scripts/install-macos.sh` rely on that. So does the app: `apps/desktop/src/updates.rs` reads the latest release from GitHub's API, compares its tag with its own version, and links to the asset named `Flick-macOS-arm64.dmg`. Keep that name and the `vX.Y.Z` tags, or the update notice can't find a download.
 
 The macOS job first checks that no tag exists for the version in `Cargo.toml` and that `CHANGELOG.md` has its section, so a release can never be published twice.
 

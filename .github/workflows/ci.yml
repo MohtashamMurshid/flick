@@ -1,8 +1,8 @@
 name: Native builds
 
 # Lints and tests Flick on Linux, Windows, and macOS, but only when something
-# that goes into the build changed: documentation, the website, changesets,
-# and scripts don't start it. Pull requests run it once (pushes to their
+# that goes into the build changed: documentation, the website (apps/website),
+# changesets, and scripts don't start it. Pull requests run it once (pushes to their
 # branches don't run it again), and main runs it after each merge.
 #
 # Release-profile builds are slow and only matter for a release, so they run
@@ -14,20 +14,16 @@ on:
   push:
     branches: [main]
     paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'assets/**'
-      - 'docs/brand/**' # the app icon is compiled in with include_str!
+      - 'apps/desktop/**'
+      - 'packages/brand/**' # fonts and the app icon are compiled in
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - '.github/workflows/ci.yml'
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'assets/**'
-      - 'docs/brand/**' # the app icon is compiled in with include_str!
+      - 'apps/desktop/**'
+      - 'packages/brand/**' # fonts and the app icon are compiled in
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
