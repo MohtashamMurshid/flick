@@ -186,7 +186,7 @@ impl ConvertJob {
 
 impl Flick {
     /// What a conversion reads: the local file or the stream's address.
-    fn convert_input(&self) -> Option<String> {
+    pub(super) fn convert_input(&self) -> Option<String> {
         match self.source()? {
             Source::Local(path) => path.to_str().map(str::to_owned),
             Source::Stream { url, .. } => Some(url.clone()),
@@ -194,6 +194,32 @@ impl Flick {
             // encoder isn't given; keep a copy first.
             Source::Remote(_) => None,
         }
+    }
+
+    /// Streams `input` converted, from the current moment, once its first
+    /// segment is ready.
+    pub(super) fn start_converted_stream(&mut self, input: String, cx: &mut Context<Self>) {
+        let from = self.snapshot.position;
+        self.stream_out = None;
+        self.show_status("Starting the converted stream");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let started = cx
+                .background_executor()
+                .spawn(async move { crate::stream_out::StreamOut::start_converted(&input, from) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match started {
+                    Ok(stream) => {
+                        this.stream_out = Some(stream);
+                        this.show_status("Streaming, converted; copy the link to another device");
+                    }
+                    Err(error) => this.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Asks where to save, then converts the playing video.
@@ -371,10 +397,12 @@ impl Flick {
             cx,
             |this, window, cx| this.choose_convert_output(window, cx),
         )));
-        // Streaming to the network, as VLC's Stream: the file as it is.
-        let Some(path) = self.path.clone() else {
+        // Streaming to the network, as VLC's Stream: the file as it is, or
+        // converted as it plays.
+        let Some(input) = self.convert_input() else {
             return panel;
         };
+        let path = self.path.clone();
         panel = panel.child(
             div()
                 .px_2()
@@ -388,7 +416,19 @@ impl Flick {
             Some(stream) => {
                 let url = stream.urls.first().cloned().unwrap_or_default();
                 let copied = url.clone();
+                let kind = if stream.converted {
+                    "Converting to H.264 as it streams"
+                } else {
+                    "The file as it is, with seeking"
+                };
                 panel
+                    .child(
+                        div()
+                            .px_2()
+                            .text_size(t.font(11.))
+                            .text_color(t.muted)
+                            .child(kind),
+                    )
                     .child(
                         div()
                             .px_2()
@@ -429,32 +469,48 @@ impl Flick {
                             )),
                     )
             }
-            None => panel
-                .child(
-                    div()
-                        .px_2()
-                        .pb_1()
-                        .text_size(t.font(12.))
-                        .text_color(t.muted)
-                        .child("A link VLC, a browser, or a TV on this network can play."),
-                )
-                .child(h_flex().px_1().child(self.button(
-                    "stream-start",
+            None => {
+                let mut buttons = h_flex().px_1().gap_1();
+                if let Some(path) = path {
+                    buttons = buttons.child(self.button(
+                        "stream-start",
+                        Some("share-2"),
+                        "Start Streaming",
+                        false,
+                        cx,
+                        move |this, _, cx| {
+                            match crate::stream_out::StreamOut::start(&path) {
+                                Ok(stream) => {
+                                    this.stream_out = Some(stream);
+                                    this.show_status("Streaming; copy the link to another device");
+                                }
+                                Err(error) => this.error = Some(format!("{error:#}")),
+                            }
+                            cx.notify();
+                        },
+                    ));
+                }
+                buttons = buttons.child(self.button(
+                    "stream-converted",
                     Some("share-2"),
-                    "Start Streaming",
+                    "Stream Converted",
                     false,
                     cx,
-                    move |this, _, cx| {
-                        match crate::stream_out::StreamOut::start(&path) {
-                            Ok(stream) => {
-                                this.stream_out = Some(stream);
-                                this.show_status("Streaming; copy the link to another device");
-                            }
-                            Err(error) => this.error = Some(format!("{error:#}")),
-                        }
-                        cx.notify();
-                    },
-                ))),
+                    move |this, _, cx| this.start_converted_stream(input.clone(), cx),
+                ));
+                panel
+                    .child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .text_size(t.font(12.))
+                            .text_color(t.muted)
+                            .child(
+                                "A link VLC, a browser, or a TV on this network can play. Converted streams H.264 for devices that can't play this file.",
+                            ),
+                    )
+                    .child(buttons)
+            }
         }
     }
 }

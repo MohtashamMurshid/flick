@@ -88,7 +88,7 @@ A video that is a 2:1 panorama with 360, VR, or spherical in its name opens in t
 
 ### Convert / Save and streaming to the network
 
-**File → Convert / Save…** converts the playing video or stream to H.264, HEVC, VP9, or ProRes video, or to AAC, MP3, or FLAC sound, and saves it where you choose. On macOS the video formats use the hardware encoder, many times faster than playback. It runs while you watch and can be cancelled. **Stream on this network**, in the same panel, serves the playing file at a link that VLC, a browser, a TV, or another Flick on the network can open, with seeking, until **Stop** or another video.
+**File → Convert / Save…** converts the playing video or stream to H.264, HEVC, VP9, or ProRes video, or to AAC, MP3, or FLAC sound, and saves it where you choose. On macOS the video formats use the hardware encoder, many times faster than playback. It runs while you watch and can be cancelled. **Stream on this network**, in the same panel, serves the playing file at a link that VLC, a browser, a TV, or another Flick on the network can open, with seeking, until **Stop** or another video. **Stream Converted** converts it to H.264 and AAC as it streams, from the current moment, for devices that can't play the original; it works for network streams too.
 
 ### Discs, archives, and capture devices
 

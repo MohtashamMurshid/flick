@@ -38,6 +38,9 @@ struct Resource {
 enum Source {
     File(PathBuf),
     Bytes(Bytes),
+    /// The files in a folder, each at `/media/{token}/{name}`, such as an
+    /// HLS playlist and the segments written beside it.
+    Folder(PathBuf),
 }
 
 enum Opened {
@@ -56,6 +59,7 @@ impl Source {
                 }
                 Ok((Opened::File(file), metadata.len()))
             }
+            Self::Folder(_) => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
             Self::Bytes(bytes) => {
                 let length = bytes.len() as u64;
                 Ok((Opened::Bytes(bytes), length))
@@ -98,6 +102,7 @@ impl MediaServer {
         let resources = Resources::default();
         let router = Router::new()
             .route("/media/{token}", get(media).options(preflight))
+            .route("/media/{token}/{name}", get(folder_file).options(preflight))
             .with_state(resources.clone());
         let (shutdown, signal) = oneshot::channel();
         tokio::spawn(async move {
@@ -143,6 +148,29 @@ impl MediaServer {
         let content_type = HeaderValue::from_str(content_type).context("invalid Cast MIME type")?;
         self.register(Source::Bytes(bytes.into()), content_type, host)
             .await
+    }
+
+    /// Registers the files in `folder` (not its subfolders), each at the
+    /// returned URL followed by `/` and its name, read as they are when
+    /// asked for, so files written later, such as live HLS segments, are
+    /// served too.
+    pub async fn serve_folder(
+        &self,
+        folder: impl AsRef<Path>,
+        host: Ipv4Addr,
+    ) -> Result<ServedMedia> {
+        let folder = tokio::fs::canonicalize(folder.as_ref())
+            .await
+            .with_context(|| format!("resolve served folder {}", folder.as_ref().display()))?;
+        if !tokio::fs::metadata(&folder).await?.is_dir() {
+            bail!("Served path is not a folder: {}", folder.display());
+        }
+        self.register(
+            Source::Folder(folder),
+            HeaderValue::from_static("text/html"),
+            host,
+        )
+        .await
     }
 
     /// Revokes a token for subsequent requests. Returns whether it was registered.
@@ -202,6 +230,7 @@ pub fn content_type(path: impl AsRef<Path>) -> &'static str {
         "wav" => "audio/wav",
         "ogg" | "opus" => "audio/ogg",
         "vtt" => "text/vtt",
+        "m3u8" => "application/vnd.apple.mpegurl",
         "srt" => "application/x-subrip",
         _ => "application/octet-stream",
     }
@@ -274,6 +303,41 @@ async fn preflight() -> Response {
     response
 }
 
+/// A file in a served folder: a plain name, never a path out of it.
+async fn folder_file(
+    State(resources): State<Resources>,
+    RoutePath((token, name)): RoutePath<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let folder = match resources.read().await.get(&token).map(|r| r.source.clone()) {
+        Some(Source::Folder(folder)) => folder,
+        _ => return response(StatusCode::NOT_FOUND, Body::empty()),
+    };
+    let plain = !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\', '\0'])
+        && Path::new(&name)
+            .file_name()
+            .is_some_and(|file| file == name.as_str());
+    if !plain {
+        return response(StatusCode::NOT_FOUND, Body::empty());
+    }
+    let resource = Resource {
+        content_type: HeaderValue::from_static(content_type(&name)),
+        source: Source::File(folder.join(&name)),
+    };
+    let playlist = name.ends_with(".m3u8");
+    let mut served = serve(resource, method, headers).await;
+    if playlist {
+        // A live playlist grows; players must ask again.
+        served
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    }
+    served
+}
+
 async fn media(
     State(resources): State<Resources>,
     RoutePath(token): RoutePath<String>,
@@ -284,6 +348,10 @@ async fn media(
     let Some(resource) = resource else {
         return response(StatusCode::NOT_FOUND, Body::empty());
     };
+    serve(resource, method, headers).await
+}
+
+async fn serve(resource: Resource, method: Method, headers: HeaderMap) -> Response {
     let (opened, length) = match resource.source.open().await {
         Ok(opened) => opened,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

@@ -133,7 +133,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | VLC | Flick | Notes |
 | --- | --- | --- |
 | Convert / Save | Better | H.264, HEVC, VP9, ProRes, AAC, MP3, FLAC, with VideoToolbox: 10× faster than VLC's default above. |
-| Stream output | Partial | The playing file over HTTP, with seeking, at a link any player opens. No transcoding streams or RTSP/UDP output. |
+| Stream output | Have | The playing file over HTTP as it is, with seeking, or converted to H.264 and AAC in HLS from the current moment, with the hardware encoder; files and network streams alike. VLC also sends RTP and UDP, which Flick doesn't. |
 | Chromecast | Have | Plus DLNA TVs, which VLC 3 can't send to. |
 | Web interface | Better | A phone remote, and VLC's own HTTP API, so VLC remote apps work too. |
 | RC interface | Have | mpv's JSON IPC socket, in Settings › Advanced. |
@@ -151,10 +151,10 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 ## What is left
 
-Of 79 rows, Flick has or betters VLC in 68, has a smaller version of 8, and lacks 3. What would take it past VLC everywhere, by what each needs:
+Of 79 rows, Flick has or betters VLC in 69, has a smaller version of 7, and lacks 3. What would take it past VLC everywhere, by what each needs:
 
 1. **CPU for files only libmpv plays** (MKV, subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation.
 2. **A libmpv built with more of FFmpeg:** libdvdnav for DVD menus and libzvbi for teletext. The bundled libmpv is Homebrew's.
 3. **Translations** (a string catalog for every screen) and a full accessibility tree for screen readers (AccessKit in GPUI).
 4. **Packaged releases for Intel Macs, Windows, and Linux,** and GPU presentation on Windows and Linux. The release workflow, install script, and download links name one Apple-silicon DMG today.
-5. The puzzle and video-wall filters, transcoding stream output, and mobile apps.
+5. The puzzle and video-wall filters, and mobile apps.

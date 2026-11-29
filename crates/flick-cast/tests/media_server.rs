@@ -228,3 +228,73 @@ fn recognizes_media_and_subtitle_extensions() {
         assert_eq!(content_type(format!("media.{extension}")), mime);
     }
 }
+
+#[tokio::test]
+async fn serves_a_folders_files_as_they_appear_and_nothing_outside_it() {
+    let (server, client) = start().await;
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("hls");
+    tokio::fs::create_dir(&folder).await.unwrap();
+    tokio::fs::write(root.path().join("secret.txt"), b"private")
+        .await
+        .unwrap();
+    tokio::fs::write(folder.join("stream.m3u8"), b"#EXTM3U\n")
+        .await
+        .unwrap();
+    let media = server.serve_folder(&folder, LOCAL).await.unwrap();
+
+    let playlist = client
+        .get(format!("{}/stream.m3u8", media.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(playlist.status(), StatusCode::OK);
+    assert_eq!(
+        playlist.headers()[CONTENT_TYPE],
+        "application/vnd.apple.mpegurl"
+    );
+    assert_eq!(playlist.headers()["cache-control"], "no-cache");
+    assert_eq!(playlist.bytes().await.unwrap(), "#EXTM3U\n");
+
+    // A segment written after the folder was registered.
+    tokio::fs::write(folder.join("stream0.ts"), b"segment")
+        .await
+        .unwrap();
+    let segment = client
+        .get(format!("{}/stream0.ts", media.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(segment.status(), StatusCode::OK);
+    assert_eq!(segment.headers()[CONTENT_TYPE], "video/mp2t");
+    assert_eq!(segment.bytes().await.unwrap(), "segment");
+
+    for outside in [
+        "..%2Fsecret.txt",
+        "%2E%2E%2Fsecret.txt",
+        ".hidden",
+        "missing.ts",
+    ] {
+        let response = client
+            .get(format!("{}/{outside}", media.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{outside}");
+    }
+    // The folder itself is not a file.
+    assert_eq!(
+        client.get(&media.url).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(server.remove(&media.token).await);
+    assert_eq!(
+        client
+            .get(format!("{}/stream.m3u8", media.url))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
