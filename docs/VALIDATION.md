@@ -42,6 +42,152 @@ Tested on branch `t3/update-banner` from `53ef82b`, on the Mac mini (macOS 27.2)
   - Light mode, other styles, Windows, and Linux were not captured. The notice is the shared `notice()` used by the other library notices.
   - No shipping build was made.
 
+### Website at flick.mohtasham.dev on 2026-11-29
+
+Requested by the user: a website for Flick, hosted on Vercel at flick.mohtasham.dev, with a download section that matches the release setup above. The site lives in `website/`: an Astro 7.4.12 static site with one landing page and a 404 page. It is the Vercel project `flick` in the `mohtashams-projects` team, deployed with `vercel deploy --prod` from `website/`. [website/README.md](../website/README.md) describes it.
+
+Tested on branch `t3/flick-website` from `a54cd8b`, on the Mac mini. Nothing outside `website/` changed except a row in the README and this entry. Nothing here touches the app, so no Rust checks were run.
+
+Checks:
+
+- **Build.** `npm ci` and `npm run build` passed with Node 24.21. The output has no inline scripts or styles, which the Content-Security-Policy forbids. TypeScript 5.9.3 (`tsc --noEmit --strict`) passed on `src/scripts/*.ts` and `src/consts.ts`.
+- **Rendering.** Playwright drove Chrome for Testing 159, at device scale 2, against the local build and then the live site. Pages were captured in light mode at 1920×1080, 1440×900, 1280×800, 1024×768, 820×1180, 390×844, and 360×740, and in dark mode at 1440×900 and 390×844. At every size:
+  - The page did not scroll sideways (`scrollWidth` equal to the viewport).
+  - Geist loaded from the site.
+  - The only cross-origin request was `api.github.com/repos/MohtashamMurshid/flick/releases/latest`.
+  - The screenshots were read by eye. In the hero, the app screenshot bleeds off the panel's right and bottom edges, and the headline stays on two lines from 1024 px up.
+- **Download states, with GitHub's answer mocked:**
+  - A release with `Flick-macOS-arm64.dmg`: the section showed "Flick 0.2.0 · November 30, 2026", the size, and the digest. The button linked to `releases/latest/download/Flick-macOS-arm64.dmg`, and the hero badge changed to "Flick 0.2.0 for Mac is out".
+  - A release without the DMG, a 403, a failed request, and a request that never answers (after the 8-second timeout) all fell back to "Build from source", linked to the README's Getting started. They also showed the note that the macOS steps apply once a release exists.
+  - A reload within ten minutes reused the `sessionStorage` answer and made no API request.
+- **Controls.**
+  - The copy button put `curl -fsSL https://flick.mohtasham.dev/install.sh | bash` on the clipboard.
+  - The screenshot tabs switched on click and with the arrow keys, and focus followed.
+- **Live site, from this Mac, after the last deploy:**
+  - `vercel domains verify` reported flick.mohtasham.dev configured correctly, by A records on Vercel's nameservers.
+  - `https://flick.mohtasham.dev/` answered 200 over valid TLS, with the CSP, `Referrer-Policy`, `X-Content-Type-Options`, and `Permissions-Policy` headers.
+  - `/install.sh` answered 307 to `raw.githubusercontent.com/MohtashamMurshid/flick/main/scripts/install-macos.sh`, which answered 200 with the script #20 merged.
+  - An unknown path answered 404 with the site's 404 page.
+  - GitHub's latest-release API answered 404, since nothing is released yet, and the page showed the build-from-source state. The browser console showed that 404 and no CSP violations.
+- **Vercel setup.** `vercel link` connected the GitHub repository to the new project on its own. Git-triggered builds would have started from the repository root and failed, so the connection was removed with `vercel git disconnect`. The project deploys only from the CLI.
+
+Not done:
+
+- The site was not opened in Safari or Firefox, or on a real phone; phone widths were emulated in Chromium.
+- No screen reader was used. Headings, landmarks, tab roles, and alt text were written for one, but were not checked with one.
+- The "available" download state has only run against a mocked GitHub answer. Nobody has downloaded a DMG from the site, because no release exists.
+- `curl -fsSL https://flick.mohtasham.dev/install.sh | bash` was not run. Without a release it can only stop at the download step.
+- No Lighthouse or other performance audit was run. Page weight was measured instead, with the DevTools protocol in the same browser against the live site, scrolled to the bottom. It came to 187 KB in 10 requests at 1440 px and at 390 px: 99 KB for the hero screenshot, 67 KB for the two fonts, and 8 KB of HTML. The other two screenshots load only when their tab is chosen.
+
+**Later the same day: the install command and GitHub numbers.** Requested by the user: the `curl` install command up front, and the GitHub star count and other numbers.
+
+- **What changed.**
+  - The hero has the install command with a copy button.
+  - The nav's GitHub button shows the star count.
+  - A new "Built in the open" panel shows stars, forks, commits, the latest release, the license, and the last push.
+- **Where the numbers come from.** The build fetches them from GitHub's API, and the browser refreshes them, as `website/README.md` describes. The build renders the download section from the release it sees, so v0.1.0 shows as a download without waiting for the browser.
+- **Release.** By then, v0.1.0 was published with `Flick-macOS-arm64.dmg` (41,573,410 bytes). The asset's API digest matched the `.sha256` file. The stable `releases/latest/download/` links for the DMG and the checksum both answered.
+
+Checks:
+
+- **Build.** `npm run build` passed. Built with `GITHUB_TOKEN=$(gh auth token)`, the token appeared nowhere in `dist/`. TypeScript 5.9.3 strict passed on `src/lib/github.ts`, `src/scripts/*.ts`, and `src/consts.ts`. The output still has no inline scripts or styles.
+- **Mocked GitHub.** In Chromium:
+  - A newer release (v0.2.0) and new counts replaced the built ones everywhere. That included the commit count read from the `Link` header (345).
+  - A 404 and a release without the DMG switched the download section back to build from source.
+  - A 403 and a failed request kept the built values and the built download state.
+  - A reload within ten minutes made no API requests.
+  - The hero's copy button put the command on the clipboard.
+- **Commit count.** The first run showed a bug: a `Link` header the browser can't read gave a count of 1. That came from the mock, which didn't expose the header. GitHub sends `Access-Control-Expose-Headers: … Link …`, checked with `curl`. The code now treats a missing header as unknown, so the built count stays.
+- **Rendering.**
+  - The page was captured at 1440, 1280, 820, 390, and 360 px, and in dark mode at 1440 and 390 px. None of them scrolled sideways.
+  - The hero logo had been shrinking at 1280 px, because the GitHub button grew with the star count. The nav widths were then measured at 14 widths from 721 to 1920 px. All four nav links now show from 1366 px up; Features and Download show from 1200 to 1365 px; the links hide from 1024 to 1199 px, as before.
+  - On phones, the command stays on one line and scrolls sideways.
+- **Live site, after the deploy.**
+  - Vercel's build reached GitHub without a token. The served HTML has 76 stars, 5 forks, 112 commits, release 0.1.0, and the download section in its available state.
+  - This Mac had used up its 60 unauthenticated API requests for the hour, so the browser's refresh got 403s. The page kept the built numbers, which shows the fallback working on the real site. The console showed no CSP violations.
+
+CodeRabbit raised two points on the pull request, and both held. Each was fixed and checked in Chromium:
+
+- **Download links.** The links pointed at `releases/latest` while the version and digest shown could come from the build or the ten-minute cache, so a release published in between would pair one release's file with another's checksum. The DMG and checksum links now point at the shown release's own files.
+  - The built page links to `releases/download/v0.1.0/`, and both files there answered.
+  - A mocked v0.2.0 moved both links to v0.2.0.
+  - A `browser_download_url` outside the repository was ignored for the address built from the tag.
+  - A release without the checksum file linked its release page instead.
+- **Screenshot panels.** The panels can now be focused, as the WAI-ARIA tabs pattern asks when a panel holds nothing focusable. After ArrowRight on the tabs, Tab moved to the Windows panel.
+
+Not done:
+
+- Nothing more was checked in Safari, Firefox, on a phone, or with a screen reader.
+- No `GITHUB_TOKEN` is set on Vercel. If its build is ever rate-limited, the page shows dashes until a visitor's browser fills in the numbers.
+
+### macOS style follows macOS 27 Liquid Glass on 2026-11-29
+
+Requested by a user: make the macOS style look like macOS 27's Liquid Glass. The style had followed macOS 26, with a sidebar floating inside the window.
+
+Tested on branch `t3/macos-27-liquid-glass` from `2d20328`, then rebased onto `35b2a6f` (release 0.1.0). Format, both clippy runs, and both test runs were repeated after the rebase. The rendered captures were made before it, apart from one launch after it, noted below.
+
+Sources:
+
+- Apple's macOS page and its "What's new" support article for macOS 27 list uniform toolbars, edge-to-edge sidebars, updated window shapes, more uniform glass, and improved contrast. Coverage by 9to5Mac and MacRumors adds colored sidebar icons, one window radius for all apps, and a darkened edge on glass. None of these give sizes.
+- Sizes and colors were measured on this Mac mini, which runs macOS 27.2 (26B123). A temporary AppKit program, not committed, drew:
+  - a source-list sidebar and a unified toolbar
+  - push, large, and extra-large buttons
+  - a switch, a checkbox, a pop-up, a slider, and a segmented control
+  - search and text fields
+  - a grouped SwiftUI form and an `NSMenu`
+
+  `screencapture -l` captured it in light and dark mode, and raw sRGB pixels were read. The window was inactive because the screen was locked. Accent colors for active controls come from the existing theme, not from the capture. Desktop tinting had warmed the measured grays, so neutral grays of the same lightness are used.
+
+What changed in the macOS style:
+
+- **Sidebar:** it now runs edge to edge, with no float, border, or shadow. Rows are 24 pt and inset 10 pt, with 8 pt corners. The current page is semibold. Icons keep the accent color.
+- **Toolbar:** a 52 pt uniform toolbar over the page, with a hairline below it. Page actions sit on one 38 pt glass capsule, and the search field is another capsule. They are 6 pt apart and 8 pt from the window edge. Glass is an opaque fill inside a darker 1 pt edge, because GPUI 0.2.2 cannot blur what lies behind an element. With "Show button labels" on, the capsule holds labeled items.
+- **Controls:**
+  - Buttons and segmented controls are 24 pt with 6 pt corners. Buttons have no shadow.
+  - Segments fill the control's height. The chosen segment is darker, and a short line divides two unselected segments.
+  - The switch is 54×24 with a 32×20 capsule knob. The slider has a 6 pt track and a 20×16 capsule knob.
+  - Checkboxes are 16 pt with 5 pt corners. Text fields are 24 pt on white, or `#181818` in dark mode.
+  - Grouped lists are a borderless fill with 12 pt corners, and their dividers are inset 10 pt.
+  - Menus have 14 pt corners, a glass edge, a 5 pt inset, and 24 pt rows. Dialogs use the 20 pt window radius.
+  - Icon buttons round fully on hover.
+- **Player:** the floating HUD has 24 pt corners. Its glass has a bright inner rim and a dark 1 pt outer ring, at the previous HUD's 78% opacity. The Back button and the right-hand titlebar buttons sit on glass over the video.
+- **Colors:**
+
+  | | Window | Toolbar | Sidebar | Buttons |
+  |---|---|---|---|---|
+  | Light | `#ffffff` | `#ffffff` | `#f3f3f3` | black at 7.5% |
+  | Dark | `#232323` | `#2b2b2b` | `#282828` | white at 8% |
+
+- **Shared code:**
+  - Posters now pass their corner radius to the image. GPUI does not clip an image to its container's rounded corners, so posters were square in every style. They now round at each style's card radius.
+  - Context menus, the search menu, and the player menu no longer replace the popover's radius with `card_radius`. Those two values were equal for Windows and GNOME.
+
+Checks:
+
+- `cargo fmt --all -- --check` passed.
+- `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+- The `runtime-shaders` test run passed: 141 library unit tests (1 ignored), 336 desktop unit tests (17 ignored), 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests. The `--no-default-features` run passed the same library and integration tests. `platform_specs_are_unchanged` now checks the macOS 27 sizes and radii. `palettes_meet_wcag_aa` passed with the new colors.
+- Rendered UI: the `runtime-shaders` debug build ran on the Mac mini with IINA's libmpv. The library held six APFS clones of `Flick Test 1080p.mp4`, and settings were in a temporary folder. The screen was locked, so a temporary, uncommitted driver in `ui.rs` set state and forced frames. It was removed before the final checks above. Captures showed:
+  - Home, All Videos, Settings, and the card menu in light and dark mode at 1100×740
+  - toolbar items with labels
+  - Settings with high contrast
+  - Home and the player at the 760×500 minimum, with nothing overflowing
+  - the player paused on a frame, with the HUD and titlebar glass
+
+  Windows and Vercel were captured on Home, and Vercel with its card menu. Their only visible change is rounded posters.
+- After the rebase, the rebased `runtime-shaders` build was launched once without the driver. Its first frame showed the new Home page in dark mode. The posters were still loading, and the locked screen stops later frames.
+- Two problems were found in these captures and fixed:
+  - Section titles indented to line up with form rows no longer lined up with descriptions and card grids, so they keep their previous 4 pt indent.
+  - At 72% opacity, video colors showed too strongly through the unblurred HUD, so the HUD is back to 78%.
+- Not done:
+  - Nobody clicked, hovered, or pressed Tab in the real window.
+  - Tooltips, the delete dialog, the onboarding flow, and the Shows, History, Downloads, and Shortcuts pages were not captured.
+  - The window was never active, so the accent colors of active controls were checked only in Flick's captures, not against macOS.
+  - Nothing ran on a Retina display, where a 1 pt edge is 2 pixels.
+  - Nothing was checked on Windows or Linux.
+  - No shipping build was made.
+  - The README screenshot `docs/screenshots/release/mac-home.png` still shows the macOS 26 style.
+
 ### Versions, changesets, and macOS release downloads on 2026-11-29
 
 Requested by the user: a versioning system with changesets, and a way to ship the macOS app without notarizing it, since they have no Apple Developer account. Before this change, Flick had never been released or tagged. `Cargo.toml` said 0.1.0, nothing recorded changes, and the binaries had no `--version`.
