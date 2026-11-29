@@ -340,6 +340,8 @@ enum Control {
     AudioFile,
     /// Go to this many seconds into the video.
     SeekTo(f64),
+    /// Move this many seconds, back when negative.
+    SeekBy(f64),
     Keys,
     DismissError,
     Library,
@@ -834,11 +836,8 @@ impl Flick {
             shuttle_base: None,
             video_adjust: Default::default(),
             file_rotation: 0,
-            picture_sent: crate::video_adjust::VideoAdjust::default()
-                .properties(0)
-                .into_iter()
-                .chain([("af", String::new())])
-                .collect(),
+            // Nothing sent yet: the first video sends every property.
+            picture_sent: Vec::new(),
             awake: Default::default(),
             audio_output: None,
             scroll_pending: (false, 0.),
@@ -2034,9 +2033,27 @@ impl Flick {
     /// the equalizer and the filters from Settings.
     fn picture_properties(&self) -> Vec<(&'static str, String)> {
         let preferences = &self.store.data.player;
+        let gpu = self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.gpu_presentation());
+        let size = self
+            .snapshot
+            .tracks
+            .iter()
+            .find(|track| track.kind == "video" && track.selected)
+            .map(|track| (track.width, track.height))
+            .filter(|(width, height)| *width > 0 && *height > 0);
+        let target = crate::video_adjust::Target {
+            gpu,
+            file_rotation: self.file_rotation,
+            size,
+        };
+        let shaders = gpu.then(|| ("glsl-shaders", shader_files(&self.video_adjust.shaders())));
         self.video_adjust
-            .properties(self.file_rotation)
+            .properties(target)
             .into_iter()
+            .chain(shaders)
             .map(|(name, value)| {
                 if name == "vf" {
                     (name, preferences.video_filter_chain(&value))
@@ -3042,12 +3059,12 @@ impl Flick {
                 }
                 self.pointer_moved_at = Instant::now();
             }
-            Control::Back | Control::Forward if self.source().is_some() => {
+            Control::Back | Control::Forward | Control::SeekBy(_) if self.source().is_some() => {
                 let step = f64::from(self.store.data.player.seek_step);
-                let delta = if matches!(control, Control::Back) {
-                    -step
-                } else {
-                    step
+                let delta = match control {
+                    Control::Back => -step,
+                    Control::SeekBy(delta) => delta,
+                    _ => step,
                 };
                 let target = seek_target(self.snapshot.position, delta, self.snapshot.duration);
                 let flags = self.store.data.player.seek_flags();
@@ -3676,6 +3693,69 @@ impl Flick {
             }
             Shortcut::SpeedReset => self.handle(Control::SetSpeed(1.), window, cx),
             Shortcut::MediaInfo => self.handle(Control::Info, window, cx),
+            Shortcut::JumpBackShort => self.handle(Control::SeekBy(-3.), window, cx),
+            Shortcut::JumpForwardShort => self.handle(Control::SeekBy(3.), window, cx),
+            Shortcut::JumpBackLong => self.handle(Control::SeekBy(-60.), window, cx),
+            Shortcut::JumpForwardLong => self.handle(Control::SeekBy(60.), window, cx),
+            Shortcut::JumpBackHuge => self.handle(Control::SeekBy(-300.), window, cx),
+            Shortcut::JumpForwardHuge => self.handle(Control::SeekBy(300.), window, cx),
+            _ if !loaded => {}
+            Shortcut::ZoomIn => self.adjust_video(|v| v.step_zoom(1), cx),
+            Shortcut::ZoomOut => self.adjust_video(|v| v.step_zoom(-1), cx),
+            Shortcut::ZoomReset => self.adjust_video(|v| v.reset_zoom(), cx),
+            Shortcut::PanLeft => self.adjust_video(|v| v.step_pan(-1, 0), cx),
+            Shortcut::PanRight => self.adjust_video(|v| v.step_pan(1, 0), cx),
+            Shortcut::PanUp => self.adjust_video(|v| v.step_pan(0, -1), cx),
+            Shortcut::PanDown => self.adjust_video(|v| v.step_pan(0, 1), cx),
+            Shortcut::CycleZoom => {
+                use crate::video_adjust::Zoom;
+                let next = Zoom::ALL[(Zoom::ALL
+                    .iter()
+                    .position(|zoom| *zoom == self.video_adjust.zoom)
+                    .unwrap_or(0)
+                    + 1)
+                    % Zoom::ALL.len()];
+                self.adjust_video(
+                    |v| {
+                        v.reset_zoom();
+                        v.zoom = next;
+                    },
+                    cx,
+                );
+                self.show_status(format!("Zoom: {}", next.label()));
+            }
+            Shortcut::CycleAspect => {
+                use crate::video_adjust::ASPECTS;
+                let next = (self.video_adjust.aspect + 1) % ASPECTS.len();
+                self.adjust_video(|v| v.aspect = next, cx);
+                self.show_status(format!("Aspect ratio: {}", ASPECTS[next].0));
+            }
+            Shortcut::CycleCrop => {
+                use crate::video_adjust::CROPS;
+                let next = (self.video_adjust.crop + 1) % CROPS.len();
+                self.adjust_video(|v| v.crop = next, cx);
+                self.show_status(format!("Crop: {}", CROPS[next].0));
+            }
+            Shortcut::CycleDeinterlace => {
+                use crate::video_adjust::Deinterlace;
+                let gpu = self.player.as_ref().is_some_and(|p| p.gpu_presentation());
+                let modes: Vec<_> = Deinterlace::ALL
+                    .into_iter()
+                    .filter(|mode| gpu || *mode != Deinterlace::Gpu)
+                    .collect();
+                let next = modes[(modes
+                    .iter()
+                    .position(|mode| *mode == self.video_adjust.deinterlace)
+                    .unwrap_or(0)
+                    + 1)
+                    % modes.len()];
+                self.adjust_video(|v| v.deinterlace = next, cx);
+                self.show_status(format!("Deinterlace: {}", next.label()));
+            }
+            Shortcut::Rotate => {
+                self.adjust_video(|v| v.rotate(), cx);
+                self.show_status(format!("Rotation: {}°", self.video_adjust.rotation));
+            }
         }
         cx.notify();
     }
@@ -4027,6 +4107,38 @@ fn hint_box(t: &Theme, text: SharedString) -> Div {
             .text_color(t.text)
             .shadow_md(),
     }
+}
+
+/// Writes libmpv user shaders where libmpv can read them, named by their
+/// content so a changed shader is a new file, and returns their paths as
+/// libmpv's `glsl-shaders` list. A shader that can't be written is left
+/// out, with a warning.
+fn shader_files(shaders: &[(&'static str, String)]) -> String {
+    use std::hash::{Hash, Hasher};
+    let folder = crate::remote_client::default_data_dir().join("shaders");
+    if !shaders.is_empty()
+        && let Err(error) = std::fs::create_dir_all(&folder)
+    {
+        tracing::warn!(%error, "Could not make the video effects folder");
+        return String::new();
+    }
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    shaders
+        .iter()
+        .filter_map(|(name, source)| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            source.hash(&mut hasher);
+            let path = folder.join(format!("{name}-{:016x}.glsl", hasher.finish()));
+            if !path.exists()
+                && let Err(error) = std::fs::write(&path, source)
+            {
+                tracing::warn!(%error, name, "Could not write a video effect");
+                return None;
+            }
+            path.to_str().map(str::to_owned)
+        })
+        .collect::<Vec<_>>()
+        .join(separator)
 }
 
 impl Render for Flick {

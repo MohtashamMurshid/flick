@@ -7,7 +7,7 @@ use super::{
 use crate::motion;
 use crate::playback::{EndReason, Track};
 use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_PRESETS};
-use crate::video_adjust::{ASPECTS, CROPS, Color};
+use crate::video_adjust::{ASPECTS, CROPS, Color, Deinterlace, Effect, Zoom};
 use gpui::{AnyElement, FontWeight, Point, Rgba, linear_color_stop, linear_gradient, point};
 
 /// Fraction of the video's duration at `time`, for timeline markers.
@@ -3059,6 +3059,68 @@ impl Flick {
                         move |this, _, cx| this.adjust_video(|v| v.crop = index, cx),
                     ));
                 }
+                let gpu = self
+                    .player
+                    .as_ref()
+                    .is_some_and(|player| player.gpu_presentation());
+                let mut zooms = div().px_1().pb_1().flex().flex_wrap().gap_1();
+                for zoom in Zoom::ALL {
+                    zooms = zooms.child(self.button(
+                        ("zoom", zoom as usize),
+                        None,
+                        zoom.label(),
+                        adjust.zoom == zoom && adjust.zoom_steps == 0 && adjust.pan == (0, 0),
+                        cx,
+                        move |this, _, cx| {
+                            this.adjust_video(
+                                |v| {
+                                    v.reset_zoom();
+                                    v.zoom = zoom;
+                                },
+                                cx,
+                            )
+                        },
+                    ));
+                }
+                zooms = zooms
+                    .child(
+                        self.button("zoom-out", None, "−", false, cx, |this, _, cx| {
+                            this.adjust_video(|v| v.step_zoom(-1), cx)
+                        }),
+                    )
+                    .child(self.button("zoom-in", None, "+", false, cx, |this, _, cx| {
+                        this.adjust_video(|v| v.step_zoom(1), cx)
+                    }));
+                let mut deinterlacing = div().px_1().pb_1().flex().flex_wrap().gap_1();
+                // VideoToolbox's deinterlacer needs frames on the GPU.
+                for mode in Deinterlace::ALL
+                    .into_iter()
+                    .filter(|mode| gpu || *mode != Deinterlace::Gpu)
+                {
+                    deinterlacing = deinterlacing.child(self.button(
+                        ("deinterlace", mode as usize),
+                        None,
+                        mode.label(),
+                        adjust.deinterlace == mode,
+                        cx,
+                        move |this, _, cx| this.adjust_video(|v| v.deinterlace = mode, cx),
+                    ));
+                }
+                let mut effects = div().px_1().pb_1().flex().flex_wrap().gap_1();
+                // The software renderer shows only effects FFmpeg has.
+                for effect in Effect::ALL
+                    .into_iter()
+                    .filter(|effect| gpu || effect.in_software())
+                {
+                    effects = effects.child(self.button(
+                        ("effect", effect as usize),
+                        None,
+                        effect.label(),
+                        adjust.effect(effect),
+                        cx,
+                        move |this, _, cx| this.adjust_video(|v| v.toggle_effect(effect), cx),
+                    ));
+                }
                 panel = panel
                     .child(heading("Aspect ratio"))
                     .child(aspects)
@@ -3097,17 +3159,13 @@ impl Flick {
                             }),
                         ),
                     )
-                    .child(heading("Picture"))
-                    .child(
-                        option(
-                            "video-deinterlace".into(),
-                            "Deinterlace".into(),
-                            adjust.deinterlace,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.adjust_video(|v| v.deinterlace = !v.deinterlace, cx)
-                        })),
-                    );
+                    .child(heading("Zoom"))
+                    .child(zooms)
+                    .child(heading("Deinterlace"))
+                    .child(deinterlacing)
+                    .child(heading("Effects"))
+                    .child(effects)
+                    .child(heading("Picture"));
                 for (index, color) in Color::ALL.into_iter().enumerate() {
                     panel = panel.child(self.color_row(index, color, cx));
                 }

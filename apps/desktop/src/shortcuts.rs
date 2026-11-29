@@ -42,11 +42,29 @@ pub enum Shortcut {
     SpeedReset,
     MediaInfo,
     ShowShortcuts,
+    JumpBackShort,
+    JumpForwardShort,
+    JumpBackLong,
+    JumpForwardLong,
+    JumpBackHuge,
+    JumpForwardHuge,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    CycleZoom,
+    PanLeft,
+    PanRight,
+    PanUp,
+    PanDown,
+    CycleAspect,
+    CycleCrop,
+    CycleDeinterlace,
+    Rotate,
 }
 
 impl Shortcut {
     /// Every shortcut, in the order the shortcuts page lists them.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 49] = [
         Self::PlayPause,
         Self::SeekBack,
         Self::SeekForward,
@@ -78,6 +96,24 @@ impl Shortcut {
         Self::SpeedReset,
         Self::MediaInfo,
         Self::ShowShortcuts,
+        Self::JumpBackShort,
+        Self::JumpForwardShort,
+        Self::JumpBackLong,
+        Self::JumpForwardLong,
+        Self::JumpBackHuge,
+        Self::JumpForwardHuge,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::ZoomReset,
+        Self::CycleZoom,
+        Self::PanLeft,
+        Self::PanRight,
+        Self::PanUp,
+        Self::PanDown,
+        Self::CycleAspect,
+        Self::CycleCrop,
+        Self::CycleDeinterlace,
+        Self::Rotate,
     ];
 
     pub fn label(self) -> &'static str {
@@ -113,6 +149,24 @@ impl Shortcut {
             Self::SpeedReset => "Normal speed",
             Self::MediaInfo => "Media information",
             Self::ShowShortcuts => "Show shortcuts",
+            Self::JumpBackShort => "Back 3 seconds",
+            Self::JumpForwardShort => "Forward 3 seconds",
+            Self::JumpBackLong => "Back 1 minute",
+            Self::JumpForwardLong => "Forward 1 minute",
+            Self::JumpBackHuge => "Back 5 minutes",
+            Self::JumpForwardHuge => "Forward 5 minutes",
+            Self::ZoomIn => "Zoom in",
+            Self::ZoomOut => "Zoom out",
+            Self::ZoomReset => "Fit the whole picture",
+            Self::CycleZoom => "Next zoom: fit, fill, 1:2, 1:1, 2:1",
+            Self::PanLeft => "Pan left",
+            Self::PanRight => "Pan right",
+            Self::PanUp => "Pan up",
+            Self::PanDown => "Pan down",
+            Self::CycleAspect => "Next aspect ratio",
+            Self::CycleCrop => "Next crop",
+            Self::CycleDeinterlace => "Next deinterlace mode",
+            Self::Rotate => "Rotate 90°",
         }
     }
 
@@ -149,13 +203,31 @@ impl Shortcut {
             Self::SpeedReset => "backspace",
             Self::MediaInfo => "i",
             Self::ShowShortcuts => "?",
+            Self::JumpBackShort => "shift-left",
+            Self::JumpForwardShort => "shift-right",
+            Self::JumpBackLong => "alt-left",
+            Self::JumpForwardLong => "alt-right",
+            Self::JumpBackHuge => "alt-shift-left",
+            Self::JumpForwardHuge => "alt-shift-right",
+            Self::ZoomIn => "alt-=",
+            Self::ZoomOut => "alt--",
+            Self::ZoomReset => "alt-backspace",
+            Self::CycleZoom => "shift-z",
+            Self::PanLeft => "ctrl-alt-left",
+            Self::PanRight => "ctrl-alt-right",
+            Self::PanUp => "ctrl-alt-up",
+            Self::PanDown => "ctrl-alt-down",
+            Self::CycleAspect => "a",
+            Self::CycleCrop => "c",
+            Self::CycleDeinterlace => "d",
+            Self::Rotate => "r",
         }
     }
 }
 
 /// Shortcuts added after rebindable keys shipped, whose default keys someone
 /// may already use for something else.
-const ADDED_LATER: [Shortcut; 10] = [
+const ADDED_LATER: [Shortcut; 28] = [
     Shortcut::SubtitleDelayDown,
     Shortcut::SubtitleDelayUp,
     Shortcut::LoopFile,
@@ -166,6 +238,24 @@ const ADDED_LATER: [Shortcut; 10] = [
     Shortcut::SpeedUp,
     Shortcut::SpeedReset,
     Shortcut::MediaInfo,
+    Shortcut::JumpBackShort,
+    Shortcut::JumpForwardShort,
+    Shortcut::JumpBackLong,
+    Shortcut::JumpForwardLong,
+    Shortcut::JumpBackHuge,
+    Shortcut::JumpForwardHuge,
+    Shortcut::ZoomIn,
+    Shortcut::ZoomOut,
+    Shortcut::ZoomReset,
+    Shortcut::CycleZoom,
+    Shortcut::PanLeft,
+    Shortcut::PanRight,
+    Shortcut::PanUp,
+    Shortcut::PanDown,
+    Shortcut::CycleAspect,
+    Shortcut::CycleCrop,
+    Shortcut::CycleDeinterlace,
+    Shortcut::Rotate,
 ];
 
 /// Whether Flick handles `binding` itself before looking up shortcuts, so a
@@ -339,6 +429,9 @@ impl Preset {
                 (SpeedUp, "+"),
                 (SpeedReset, "="),
                 (MediaInfo, "ctrl-i"),
+                (CycleZoom, "z"),
+                (JumpBackLong, "ctrl-left"),
+                (JumpForwardLong, "ctrl-right"),
             ],
         }
     }

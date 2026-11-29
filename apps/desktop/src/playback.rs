@@ -105,6 +105,9 @@ pub struct Track {
     /// Clockwise rotation in a video track's metadata, which Flick applies
     /// itself; see `video_adjust`.
     pub rotation: u16,
+    /// A video track's stored size, before rotation; 0 when unknown.
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -843,6 +846,8 @@ fn parse_tracks(json: &str) -> Vec<Track> {
             rotation: track["demux-rotation"]
                 .as_u64()
                 .map_or(0, |degrees| (degrees % 360) as u16),
+            width: track["demux-w"].as_u64().unwrap_or_default() as u32,
+            height: track["demux-h"].as_u64().unwrap_or_default() as u32,
         })
         .collect()
 }
@@ -3781,7 +3786,9 @@ mod tests {
     #[test]
     #[ignore = "requires native libmpv and FLICK_TEST_VIDEO"]
     fn real_picture_adjustments_repeat_and_screenshot() -> Result<()> {
-        use crate::video_adjust::{ASPECTS, CROPS, Color, VideoAdjust};
+        use crate::video_adjust::{
+            ASPECTS, CROPS, Color, Deinterlace, Effect, Target, VideoAdjust,
+        };
         let clip = std::env::var("FLICK_TEST_VIDEO")?;
         let player = Player::new()?;
         player.load(&clip)?;
@@ -3807,13 +3814,20 @@ mod tests {
         adjust.crop = CROPS.len() - 1;
         adjust.flip = true;
         adjust.mirror = true;
-        adjust.deinterlace = true;
+        adjust.deinterlace = Deinterlace::Bwdif;
+        adjust.zoom_steps = 2;
+        for effect in Effect::ALL
+            .into_iter()
+            .filter(|effect| effect.in_software())
+        {
+            adjust.toggle_effect(effect);
+        }
         for color in Color::ALL {
             adjust.step_color(color, 3);
         }
         for _ in 0..4 {
             adjust.rotate();
-            for (name, value) in adjust.properties(0) {
+            for (name, value) in adjust.properties(Target::default()) {
                 player.set_property(name, &value)?;
             }
             ensure!(
@@ -3825,7 +3839,7 @@ mod tests {
         // A quarter turn with nothing else.
         let mut turned = VideoAdjust::default();
         turned.rotate();
-        for (name, value) in turned.properties(0) {
+        for (name, value) in turned.properties(Target::default()) {
             player.set_property(name, &value)?;
         }
         player.set_property("sub-delay", "0.3")?;
