@@ -6,19 +6,39 @@ import Features from "../components/Features.astro";
 import Screenshots from "../components/Screenshots.astro";
 import Player from "../components/Player.astro";
 import Download from "../components/Download.astro";
+import OpenSource from "../components/OpenSource.astro";
 import Docs from "../components/Docs.astro";
 import Footer from "../components/Footer.astro";
+import { fetchGitHub, formatCount } from "../lib/github";
+
+// Stars, forks, commits, and the latest release, as of this build. The
+// browser refreshes them; a part GitHub doesn't answer here renders as
+// unknown rather than failing the build. GITHUB_TOKEN, if set, is used only
+// for these build-time requests and never reaches the page.
+const github = await fetchGitHub(10_000, import.meta.env.GITHUB_TOKEN || undefined);
+const missing = Object.entries(github.answered)
+  .filter(([, answered]) => !answered)
+  .map(([part]) => part);
+if (missing.length) console.warn(`[flick] GitHub didn't answer for: ${missing.join(", ")}; the browser will fill them in.`);
 ---
 
 <Base>
-  <Hero />
+  <Hero stars={github.repo ? formatCount(github.repo.stars) : null} release={github.release} />
   <main id="main">
     <Facts />
     <Features />
     <Screenshots />
     <Player />
-    <Download />
+    <Download release={github.release} />
+    <OpenSource data={github} />
     <Docs />
   </main>
   <Footer />
 </Base>
+
+<script>
+  import { setUpCopyButtons } from "../scripts/copy";
+  import { refreshFromGitHub } from "../scripts/github";
+  setUpCopyButtons();
+  refreshFromGitHub();
+</script>

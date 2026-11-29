@@ -1,7 +1,6 @@
 ---
 import SectionHead from "./SectionHead.astro";
-import GitHubMark from "./GitHubMark.astro";
-import { GETTING_STARTED, GITHUB, REPO, onGitHub } from "../consts";
+import { GETTING_STARTED, onGitHub } from "../consts";
 
 const docs = [
   { title: "User guide", text: "Every screen, shortcut, and setting.", href: onGitHub("docs/USER_GUIDE.md") },
@@ -14,17 +13,9 @@ const docs = [
 ---
 
 <section class="section docs" id="docs" aria-labelledby="docs-title">
-  <SectionHead id="docs-title" eyebrow="Docs" title="Read the docs." quiet="Or read the code." />
+  <SectionHead id="docs-title" eyebrow="Docs" title="Read the docs." quiet="Every screen and setting." />
 
   <ul class="doc-grid">
-    <li class="doc doc-github">
-      <a href={GITHUB}>
-        <GitHubMark class="doc-mark" />
-        <span class="doc-title">{REPO}</span>
-        <span class="doc-text">The source, issues, and releases. Bug reports and pull requests are welcome.</span>
-        <span class="doc-arrow" aria-hidden="true">→</span>
-      </a>
-    </li>
     {
       docs.map((doc) => (
         <li class="doc">

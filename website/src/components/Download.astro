@@ -1,26 +1,27 @@
 ---
 import SectionHead from "./SectionHead.astro";
-import {
-  DMG,
-  GETTING_STARTED,
-  INSTALL_COMMAND,
-  INSTALL_SCRIPT,
-  LATEST_CHECKSUM,
-  LATEST_DMG,
-  LATEST_RELEASE,
-  RELEASES,
-  onGitHub,
-} from "../consts";
+import InstallCommand from "./InstallCommand.astro";
+import { DMG, GETTING_STARTED, INSTALL_SCRIPT, LATEST_CHECKSUM, LATEST_DMG, LATEST_RELEASE, RELEASES, onGitHub } from "../consts";
+import { formatDate, formatSize, versionOf, type Release } from "../lib/github";
 
-// The HTML ships in the "none" state, which links to building from source,
-// so the section never shows a dead button. scripts/release.ts asks GitHub
-// for the latest release and switches to "available" when it has the DMG.
+interface Props {
+  /** The latest release with a DMG when the site was built, if any. */
+  release: Release | null;
+}
+const { release } = Astro.props;
+
+// With no release at build time the section links to building from source,
+// so it never shows a dead button. scripts/github.ts asks GitHub again in the
+// browser and switches between "available" and "none".
+const version = release ? versionOf(release) : null;
+const date = release?.published ? formatDate(release.published) : "";
+const meta = [DMG, "Apple silicon", ...(release?.size ? [formatSize(release.size)] : [])].join(" · ");
 ---
 
 <section class="section download" id="download" aria-labelledby="download-title">
   <SectionHead id="download-title" eyebrow="Download" title="Get Flick." quiet="Free and open source." />
 
-  <div class="release" id="release" data-release="none">
+  <div class="release" id="release" data-release={release ? "available" : "none"}>
     <div class="platforms">
       <article class="platform platform-mac">
         <div class="platform-head">
@@ -36,15 +37,15 @@ import {
         </div>
 
         <div class="state state-available">
-          <p class="release-version"><span id="release-name">Flick</span> <span class="muted" id="release-date"></span></p>
+          <p class="release-version"><span id="release-name">{version ? `Flick ${version}` : "Flick"}</span> <span class="muted" id="release-date">{date && `· ${date}`}</span></p>
           <div class="platform-actions">
             <a class="button button-primary" id="release-dmg" href={LATEST_DMG}>
               <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 3.5v9m-4-4 4 4 4-4M4 16.5h12"></path></svg>
               Download for Mac
             </a>
-            <a class="text-link" id="release-notes" href={LATEST_RELEASE}>Release notes <span aria-hidden="true">→</span></a>
+            <a class="text-link" id="release-notes" data-release-link href={release?.url ?? LATEST_RELEASE}>Release notes <span aria-hidden="true">→</span></a>
           </div>
-          <p class="fineprint" id="release-meta">{DMG}</p>
+          <p class="fineprint" id="release-meta">{meta}</p>
           <p class="fineprint">On an Intel Mac, <a href={GETTING_STARTED}>build from source</a>.</p>
         </div>
 
@@ -109,14 +110,7 @@ import {
         <div class="way">
           <p class="way-label">Option 2 · Terminal</p>
           <p>Install without the quarantine flag in one command:</p>
-          <div class="command">
-            <code id="install-command">{INSTALL_COMMAND}</code>
-            <button class="copy" type="button" data-copy="install-command" title="Copy the command">
-              <svg class="icon icon-copy" viewBox="0 0 20 20" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"></rect><path d="M13.5 6.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v7A1.5 1.5 0 0 0 5 13.5h1.5" fill="none" stroke="currentColor" stroke-width="1.6"></path></svg>
-              <svg class="icon icon-done" viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
-              <span class="copy-label" aria-live="polite">Copy</span>
-            </button>
-          </div>
+          <InstallCommand id="install-command" />
           <p class="fineprint">
             The script downloads the latest release, checks it against its SHA-256 checksum, and copies Flick to Applications. Files that <code>curl</code> downloads aren't quarantined, so Flick opens without the warning. Set <code>FLICK_VERSION=0.1.0</code> to install a particular release. <a href={INSTALL_SCRIPT}>Read the script first.</a>
           </p>
@@ -125,17 +119,10 @@ import {
 
       <div class="checksum">
         <p>
-          <strong>Checksums.</strong> Every release has <a href={LATEST_CHECKSUM}><code>{DMG}.sha256</code></a> beside the DMG<span id="release-digest-wrap" hidden>; this release's SHA-256 is <code class="digest" id="release-digest"></code></span>. The install script checks it for you. To check a download by hand, put both files in one folder and run:
+          <strong>Checksums.</strong> Every release has <a href={LATEST_CHECKSUM}><code>{DMG}.sha256</code></a> beside the DMG<span id="release-digest-wrap" hidden={!release?.digest}>; this release's SHA-256 is <code class="digest" id="release-digest">{release?.digest}</code></span>. The install script checks it for you. To check a download by hand, put both files in one folder and run:
         </p>
         <pre class="verify"><code>shasum -a 256 -c {DMG}.sha256</code></pre>
       </div>
     </div>
   </div>
 </section>
-
-<script>
-  import { setUpCopyButtons } from "../scripts/copy";
-  import { showLatestRelease } from "../scripts/release";
-  setUpCopyButtons();
-  showLatestRelease();
-</script>

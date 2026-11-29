@@ -1,0 +1,106 @@
+// Refreshes what the build rendered from GitHub: the star, fork, and commit
+// counts, and the latest release in the download section.
+//
+// The page works without this script; it then shows the numbers from the
+// last deploy. A part GitHub doesn't answer (rate limit, network, timeout)
+// keeps the built value. A release the build saw but GitHub no longer has
+// (404, or no DMG) switches the download section back to build from source.
+
+import { DMG } from "../consts";
+import { fetchGitHub, formatCount, formatDate, formatSize, versionOf, type Fetched, type Release } from "../lib/github";
+
+const CACHE_KEY = "flick-github-v1";
+const CACHE_MS = 10 * 60 * 1000;
+const TIMEOUT_MS = 8000;
+
+// sessionStorage can be missing or throw (private windows, blocked site
+// data), so the cache only saves requests; nothing depends on it.
+function readCache(): Fetched | null {
+  try {
+    const raw = sessionStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const cached = JSON.parse(raw) as { at: number; data: Fetched };
+    if (typeof cached.at !== "number" || Date.now() - cached.at > CACHE_MS) return null;
+    return cached.data;
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(data: Fetched): void {
+  // Cache only complete answers, so a failed request is retried next time.
+  if (!data.answered.repo || !data.answered.commits || !data.answered.release) return;
+  try {
+    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), data }));
+  } catch {
+    // Nothing to do.
+  }
+}
+
+/** Sets every `[data-stat=name]`, and shows its `[data-stat-wrap=name]`. */
+function setStat(name: string, text: string): void {
+  for (const el of document.querySelectorAll<HTMLElement>(`[data-stat="${name}"]`)) el.textContent = text;
+  for (const el of document.querySelectorAll<HTMLElement>(`[data-stat-wrap="${name}"]`)) el.hidden = false;
+}
+
+function setText(id: string, text: string): void {
+  const el = document.getElementById(id);
+  if (el) el.textContent = text;
+}
+
+function showRelease(section: HTMLElement | null, release: Release | null): void {
+  if (!release) {
+    if (section) section.dataset.release = "none";
+    setStat("version", "Soon");
+    setStat("released", "The first release is on its way");
+    setText("hero-badge-text", "An early release, free and open source");
+    return;
+  }
+  const version = versionOf(release);
+  const date = release.published ? formatDate(release.published) : "";
+  setStat("version", version);
+  setStat("released", date ? `Released ${date}` : "Latest release");
+  setText("hero-badge-text", `Flick ${version} for Mac is out`);
+
+  setText("release-name", `Flick ${version}`);
+  setText("release-date", date ? `· ${date}` : "");
+  const meta = [DMG, "Apple silicon"];
+  if (release.size) meta.push(formatSize(release.size));
+  setText("release-meta", meta.join(" · "));
+  for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-release-link]")) link.href = release.url;
+  const wrap = document.getElementById("release-digest-wrap");
+  if (release.digest && wrap) {
+    setText("release-digest", release.digest);
+    wrap.hidden = false;
+  }
+  if (section) section.dataset.release = "available";
+}
+
+function show(data: Fetched, section: HTMLElement | null, builtState: string): void {
+  if (data.repo) {
+    setStat("stars", formatCount(data.repo.stars));
+    setStat("forks", formatCount(data.repo.forks));
+    if (data.repo.pushedAt) setStat("pushed", formatDate(data.repo.pushedAt));
+  }
+  if (data.commits !== null) setStat("commits", formatCount(data.commits));
+  if (data.answered.release) showRelease(section, data.release);
+  else if (section) section.dataset.release = builtState;
+}
+
+export function refreshFromGitHub(): void {
+  const section = document.getElementById("release");
+  const builtState = section?.dataset.release ?? "none";
+
+  const cached = readCache();
+  if (cached) {
+    show(cached, section, builtState);
+    return;
+  }
+
+  // With no release in the built page, say that we're checking.
+  if (section && builtState === "none") section.dataset.release = "pending";
+  void fetchGitHub(TIMEOUT_MS).then((data) => {
+    writeCache(data);
+    show(data, section, builtState);
+  });
+}

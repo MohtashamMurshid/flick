@@ -1,13 +1,24 @@
 ---
 import Logo from "./Logo.astro";
 import GitHubMark from "./GitHubMark.astro";
+import InstallCommand from "./InstallCommand.astro";
+import StarIcon from "./StarIcon.astro";
 import { GITHUB } from "../consts";
+import { versionOf, type Release } from "../lib/github";
 
+interface Props {
+  /** The star count, formatted, or null when GitHub didn't answer at build time. */
+  stars: string | null;
+  release: Release | null;
+}
+const { stars, release } = Astro.props;
+
+// "extra" links drop out first when the hero's left column is narrow.
 const nav = [
   { href: "#features", label: "Features" },
-  { href: "#player", label: "Player" },
+  { href: "#player", label: "Player", extra: true },
   { href: "#download", label: "Download" },
-  { href: "#docs", label: "Docs" },
+  { href: "#docs", label: "Docs", extra: true },
 ];
 ---
 
@@ -16,18 +27,23 @@ const nav = [
     <nav class="nav" aria-label="Main">
       <a class="logo" href="/" aria-label="Flick home"><Logo width={104} height={33} /></a>
       <ul class="nav-links">
-        {nav.map((item) => <li><a href={item.href}>{item.label}</a></li>)}
+        {nav.map((item) => <li class:list={[{ "nav-extra": item.extra }]}><a href={item.href}>{item.label}</a></li>)}
       </ul>
       <a class="button button-outline nav-github" href={GITHUB}>
         <GitHubMark class="icon" />
         GitHub
+        <span class="nav-stars" data-stat-wrap="stars" hidden={!stars}>
+          <StarIcon />
+          <span data-stat="stars">{stars}</span>
+          <span class="sr-only">stars</span>
+        </span>
       </a>
     </nav>
 
     <div class="hero-text">
       <a class="badge" href="#download">
         <span class="badge-chip">New</span>
-        <span class="badge-text" id="hero-badge-text">An early release, free and open source</span>
+        <span class="badge-text" id="hero-badge-text">{release ? `Flick ${versionOf(release)} for Mac is out` : "An early release, free and open source"}</span>
       </a>
       <h1 class="display">
         <span>Your videos, <span class="nowrap">in order.</span></span>
@@ -44,6 +60,10 @@ const nav = [
         <p class="hero-meta">
           Free and open source<span aria-hidden="true"> · </span><br class="sm-only" />MIT license<span aria-hidden="true"> · </span>Built in Rust on libmpv
         </p>
+      </div>
+      <div class="hero-install">
+        <p class="hero-install-label">Or install on a Mac with Apple silicon, from Terminal:</p>
+        <InstallCommand id="hero-install-command" tone="light" />
       </div>
     </div>
   </div>

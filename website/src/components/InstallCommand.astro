@@ -1,0 +1,22 @@
+---
+// The one-line macOS installer with a copy button. scripts/copy.ts wires the
+// button to the command by id.
+import { INSTALL_COMMAND } from "../consts";
+
+interface Props {
+  id: string;
+  /** "dark" is a terminal on any background; "light" follows the page. */
+  tone?: "dark" | "light";
+}
+const { id, tone = "dark" } = Astro.props;
+---
+
+<div class:list={["command", `command-${tone}`]}>
+  <span class="command-prompt" aria-hidden="true">$</span>
+  <code id={id}>{INSTALL_COMMAND}</code>
+  <button class="copy" type="button" data-copy={id} title="Copy the command">
+    <svg class="icon icon-copy" viewBox="0 0 20 20" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"></rect><path d="M13.5 6.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v7A1.5 1.5 0 0 0 5 13.5h1.5" fill="none" stroke="currentColor" stroke-width="1.6"></path></svg>
+    <svg class="icon icon-done" viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+    <span class="copy-label" aria-live="polite">Copy</span>
+  </button>
+</div>
