@@ -1564,7 +1564,22 @@ fn caches_are_pruned_oldest_first() -> Result<()> {
     let folder = dir.join("leftover");
     std::fs::create_dir_all(folder.join("inner"))?;
     std::fs::write(folder.join("inner").join("x.m4s"), vec![0; 150])?;
-    std::fs::File::open(&folder)?.set_modified(base + Duration::from_secs(3 * 60))?;
+    // Windows opens a folder only with backup semantics, and changing its
+    // time needs write-attributes access.
+    #[cfg(windows)]
+    let handle = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::File::options()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&folder)?
+    };
+    #[cfg(not(windows))]
+    let handle = std::fs::File::open(&folder)?;
+    handle.set_modified(base + Duration::from_secs(3 * 60))?;
+    drop(handle);
 
     // 550 bytes in all; under the cap nothing goes.
     let pruned = cache::prune(&dir, 1000, |_| false)?;

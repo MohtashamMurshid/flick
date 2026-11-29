@@ -102,7 +102,11 @@ Tested on branch `t3/fix-ci-failures` from `e3425d6`, on the Mac mini:
   - The original test passed 60 times in a row here before the fix, so CI's timing was needed to show the reset without the new test.
 - **Transcode race:** 48 runs of the old script line, 8 at a time, ended in something other than "last line" 6 times. The new line, with `wait`, never did.
 - **Local checks:** `cargo fmt --all -- --check` and both clippy configurations passed. Both test runs passed: 141 library unit tests, 336 desktop unit tests, 18 HLS, 8 pairing (one new), 23 server, 7 transfer-route, and 9 transfer tests.
-- Not done: the Windows and Linux desktop builds and tests have not run since 2026-10-31, because CI stopped at lint. CI on this branch is the first check of those steps.
+- **CI on the first push, `08518c9`:** lint passed on all three systems. The Linux and macOS tests passed, and Windows passed its 333 desktop and 120 library unit tests.
+  - `remote_server::caches_are_pruned_oldest_first` failed on Windows with "Access is denied. (os error 5)". The test opened a folder with `File::open` to set its time, which Windows refuses.
+  - On Windows the test now opens the folder with `FILE_FLAG_BACKUP_SEMANTICS` and `FILE_WRITE_ATTRIBUTES`, the flags the `filetime` crate uses, and closes it before pruning. That code passed `cargo +1.99.0 clippy --target x86_64-pc-windows-msvc` in a scratch crate.
+  - The app's own `touch` only changes the time of files, which Windows allows.
+  - `cargo test` stopped at that failure, so the Windows `remote_transfers` and `transfers` tests had not run yet.
 
 ### Vercel and Cloudflare follow their published design rules on 2026-11-29
 
