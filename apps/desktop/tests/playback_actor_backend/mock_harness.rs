@@ -9,7 +9,7 @@ pub mod services {
 
 pub mod playback {
     pub use super::native_types::{
-        OperationId, OperationResult, PlaybackSnapshot, PlayerEvent, StreamOpener,
+        EndReason, OperationId, OperationResult, PlaybackSnapshot, PlayerEvent, StreamOpener,
     };
     use anyhow::{Result, bail};
     use std::{
@@ -165,8 +165,8 @@ pub mod playback {
                 self.idle.set(true);
                 *self.snapshot.borrow_mut() = PlaybackSnapshot::default();
                 self.events.borrow_mut().extend([
-                    PlayerEvent::Error("injected load error".into()),
-                    PlayerEvent::EndFile,
+                    PlayerEvent::Failed("injected load error".into()),
+                    PlayerEvent::EndFile(EndReason::Error),
                 ]);
                 return Ok(());
             }
@@ -237,7 +237,9 @@ pub mod playback {
                     gates.releases -= 1;
                     self.stopping.set(false);
                     self.idle.set(true);
-                    self.events.borrow_mut().push(PlayerEvent::EndFile);
+                    self.events
+                        .borrow_mut()
+                        .push(PlayerEvent::EndFile(EndReason::Stop));
                 }
             }
             // Advance independently of event delivery, including while the
@@ -265,7 +267,9 @@ pub mod playback {
                 (gates.completions, end)
             };
             if natural_end {
-                self.events.borrow_mut().push(PlayerEvent::EndFile);
+                self.events
+                    .borrow_mut()
+                    .push(PlayerEvent::EndFile(EndReason::Eof));
                 self.snapshot.borrow_mut().duration = 0.;
                 self.snapshot.borrow_mut().position = 0.;
                 self.idle.set(true);
@@ -356,7 +360,7 @@ pub mod playback {
             }
             let events: Vec<_> = self.events.borrow_mut().drain(..).collect();
             for event in &events {
-                if matches!(event, PlayerEvent::EndFile) {
+                if matches!(event, PlayerEvent::EndFile(_)) {
                     self.ended_files.set(self.ended_files.get() + 1);
                 }
             }
@@ -787,7 +791,7 @@ mod worker_checks {
         proxy.load("broken")?;
         wait(|| {
             proxy.poll_events().iter().any(
-                |event| matches!(event, PlayerEvent::Error(error) if error == "injected load error"),
+                |event| matches!(event, PlayerEvent::Failed(error) if error == "injected load error"),
             )
         })?;
         assert!(receive(proxy.stop_for_delete())?.is_ok());
@@ -1002,7 +1006,7 @@ mod worker_checks {
             proxy
                 .poll_events()
                 .iter()
-                .any(|e| matches!(e, PlayerEvent::Error(_)))
+                .any(|e| matches!(e, PlayerEvent::Failed(_)))
         );
         Ok(())
     }
@@ -1102,7 +1106,7 @@ mod worker_checks {
             proxy
                 .poll_events()
                 .iter()
-                .all(|e| !matches!(e, PlayerEvent::Error(_)))
+                .all(|e| !matches!(e, PlayerEvent::Error(_) | PlayerEvent::Failed(_)))
         );
         proxy.command(&["fail"])?;
         let mut found = false;

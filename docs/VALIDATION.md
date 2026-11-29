@@ -6,6 +6,263 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Player motion and states on 2026-11-29
+
+Batch 1 of the motion and state work, the player, on `motion.rs`:
+- **Controls:** the fade is a `motion::Fade` that reverses from its current value: in over `HUD_IN`, out over `HUD_OUT`. The controls slide `SLIDE` px through `Shift`, paint-only. Once fully hidden they aren't drawn, so nothing invisible is hit tested. Subtitles stay lifted until the fade-out ends.
+- **Opening:** `player_ui::OpenState` (idle, opening, shown, failed with a reason) replaces reading the dismissible error banner.
+  - "Opening *title*…" with the spinner and Back appears only after `LOADING_DELAY`, through `Delayed`, started at load and checked by a timer.
+  - The first frame replaces it at once.
+  - A libmpv error before the first frame fails the open in place, with Try Again and Back, whatever the banner does. Failures before libmpv accepts a load (a missing file, a refused load) still go to the banner, since they never became the player's video.
+- **Buffering:** `Delayed::update_with(BUFFERING_SHOW, BUFFERING_HIDE)`, updated in the tick so a change in buffering alone redraws. The pill has the spinner and fades in over `NOTICE_IN` and out over `NOTICE_OUT`.
+  - `Delayed::update_with` now hides only after the work has been over for `hide_after`. Before, it timed from when the indicator appeared, so one blink of data during a long stall dropped the pill.
+- **Picture in picture:** the hover controls and dimmer follow a `Fade` (`PANEL_IN`/`PANEL_OUT`). The window shows its own buffering pill, the main window doesn't add one over its placeholder, and opening it no longer shows a status that repeats the placeholder.
+- **Timeline preview:** it reserves the 192×108 frame box before the first preview decodes, and is clamped 8 px inside the player's edges. It fades in over `PREVIEW_IN` (110 ms) and out over `PREVIEW_OUT` (90 ms), from its last position. In the Mac, Cloudflare, and Vercel controls the knob also shows on hover, through a group-hover style.
+- **Spinner icon:** `chrome_ui::spinner` turned `rotate-cw`, which in the default icon set is a "skip 10 seconds" glyph with "10" drawn inside. It now turns a new `loader` icon, one 270° arc drawn for this change, in the default, Phosphor, and Lucide sets (PostHog falls back to the default).
+
+Tested on branch `t3/player-motion-state-polish`, on top of `t3/motion-foundation` (`d36c8dc`), on the Mac mini. Then rebased onto `main` at `46548cf`, which adds only #32's README, screenshot, and validation entry, so the tested code is unchanged.
+
+**Backend and unit checks**
+- `cargo fmt --all -- --check` passed. `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+- `cargo test --locked --features runtime-shaders --all-targets` passed:
+  - 141 library unit tests
+  - 351 desktop unit tests (17 ignored), 6 more than the foundation's 345
+  - 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests
+- New unit tests:
+  - `OpenState`:
+    - a failed open stays failed, through a later error, until the next open
+    - errors after the first frame, or with nothing opening, go to the banner
+    - a frame after a failure wins and hands the reason to the banner
+  - The preview's left edge centers on the pointer, clamps 8 px from each window edge, and centers in a window narrower than the card.
+  - `Delayed` buffering: blinking `paused-for-cache` never shows the pill, a 300 ms stall does, and a blink of data mid-stall doesn't drop it. It goes 250 ms after data flows again.
+  - `Fade::visible`: true while heading up or fading out, false once settled at 0, and immediate under reduce motion.
+
+**Desktop build:** `cargo build --locked --features runtime-shaders --bin flick` (debug, runtime shaders, not a shipping build).
+
+**Captures:** throwaway profiles, IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, `FLICK_AUDIO=null`, 1000×620 windows, dark scheme, screen locked, with the temporary screenshot driver (removed before committing).
+- **Driver stand-ins:**
+  - `open` called `Flick::open`, `stream` `open_stream`, `back` `handle(Control::Library)`, `retry` `retry_open` (Try Again's handler), `dismiss` `handle(Control::DismissError)`, and `pip` `handle(Control::Pip)`.
+  - Pointer movement and timeline hover were real `mouseMoved:` NSEvents sent to GPUI's view, so the real handlers ran: the root's mouse move, the timeline's mouse move and hover, the knob's group hover, and picture in picture's hover.
+  - The HUD durations were multiplied by 5 for the hide and reversal captures only.
+- **Fixtures:**
+  - `~/Movies/flick-test/Flick Test 1080p.mp4`
+  - 400 KB of random bytes named `Broken Clip.mp4`
+  - a loopback Ruby server serving that clip either after a 3 s delay, or with its first 6 MB fast and then 350 KB/s
+- **macOS style, full motion:**
+  - **Fast local open:** at 100 ms black with the title bar, at 200 ms the controls, at 500 ms the picture. No "Opening" was seen.
+  - **Slow open (3 s server delay):** nothing at 150 ms, "Opening 127.0.0.1 video…" with the spinner and Back fading in at 400–500 ms, steady at 800–1000 ms, and the picture at once at 3.9 s.
+  - **Controls hiding:** captured partly faded and slid down, with the subtitle still lifted; the subtitle dropped after the fade ended.
+  - **Reversal:** moving the pointer mid-hide left the controls at the same partial opacity on the next capture, rising to full over the next captures, with no blink to transparent. Seen twice.
+  - **Failed open (`Broken Clip.mp4`):** "Unable to open Broken Clip.mp4", "Playback failed: unrecognized file format", Try Again and Back. It was unchanged after `dismiss`.
+  - **Try Again:** ran a second real open (two "Opening video" log lines), showed nothing at 50 ms, and failed again in place by 400 ms.
+  - **Throttled stream:** played about 4 s, then the pill faded in with the spinner. It then followed mpv's real stall-and-resume cycles, each about 1 s.
+  - **Timeline preview:**
+    - Before the first decode, the card had its full size with an empty frame box and the time.
+    - After decoding, it centered on the pointer.
+    - It was gone 300 ms after the pointer left.
+    - The Mac knob showed while hovering and hid after leaving.
+  - **Picture in picture:**
+    - The main window showed only its placeholder, with no status pill.
+    - The window's chrome was nearly full 50 ms after the pointer entered, mid-fade 40 ms after it left, and gone by 400 ms.
+    - On the throttled stream the pill appeared in the picture-in-picture window, and the main window showed no pill.
+- **Windows style, full motion:** the preview at fraction 0 and 1 stopped 8 px from the window's edges on the full-width bar. Opening and failed states captured.
+- **Vercel style, reduced motion:**
+  - The knob, hidden until a press in this style, showed on hover, and the preview box was reserved.
+  - The controls went from shown to gone between two captures 150 ms apart, with the subtitle dropping at the same time.
+  - The opening and buffering spinners were static at the same angle across captures.
+  - Opening appeared without a fade.
+  - Failed showed "Try again" and Back.
+- **Timing:** in this debug build, the first frame of a local open took 249–332 ms. Reopening the clip at its saved position took 660–855 ms.
+  - A local open just past 250 ms can show "Opening…" for a few tens of milliseconds before the picture replaces it. Not captured.
+  - Reopening took long enough to show it, but the first capture of those reopens ran before the fix that starts the delay at load, so it showed nothing. Not re-captured after the fix.
+
+**Not done**
+- No real clicks or key presses: the buttons' handlers were called by the driver. Motion was seen only as stills, not felt.
+- No capture of the shown-without-picture state (a file with no video track), a long title or long failure reason, the GNOME, Cloudflare, Linear, or PostHog controls, the light scheme, or the light/dark contrast of the new spinner icon.
+- No interactive playback with audio. No release build, and no build with full Xcode.
+
+#### Council round 1 fixes
+
+Everything above is evidence for `0ede2bd`. The council (GPT Sol 5/10, Gemini 6/10, Claude Opus 7/10, all Block) found state and input bugs, fixed in the commit after it:
+- **Only fatal errors fail an open.** A new `PlayerEvent::Failed` carries libmpv ending the file with an error, a load libmpv refused, and the playback actor stopping. Refused commands, the event queue overflowing, and a frame that failed to draw go to the banner, and the open keeps waiting.
+- **Shown needs a picture.** Each rendered frame says whether libmpv had decoded a picture for that load (`MPV_RENDER_UPDATE_FRAME`, sticky per load). Fills before it, such as a resize's, are skipped, so "Opening…" stays. A file with no video track settles a wait, or a failure, as audio-only.
+- **Try Again** moves to Opening at once with a fresh delay, says "Retrying *title*…", and ignores further presses. If the retry is refused before libmpv takes it, the card shows why, not only the banner.
+- **The opening card** waits `OPEN_DELAY` (300 ms) and keys its entrance on the wait, not on `open_generation`. Opens from the keyboard (episode shortcuts, media keys, menu items, palette Enter, Enter on a card) appear without an entrance. Focus on its buttons goes back to the player in the frame it disappears.
+- **Back with picture in picture** keeps the open, its delay, and buffering. The main window no longer ticks the pill picture in picture draws.
+- **Fading controls are inert.** A cover blocks their clicks, hover, and tooltips, lets scrolling through, and turns a move or press into "show them". Picture in picture's fading controls drop their handlers.
+- **Controls fade only** (no slide). `HUD_OUT` is 100 ms, under `HUD_IN`'s 120 ms, and a key press shows hidden controls at once.
+- **Timeline hover** (`player_ui::TimelineHover`) is dropped when the controls hide, while they aren't drawn, and when the timeline moves under it.
+- **Deleting the playing file** resets the open, buffering, and hover state.
+
+Tested on `fix-33` (branched from `0ede2bd`, with `main` at `46548cf`, unchanged), on the Mac mini.
+
+**Backend and unit checks**
+- `cargo fmt --all -- --check` passed. `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+- `cargo test --locked --features runtime-shaders --all-targets` passed:
+  - 141 library unit tests
+  - 359 desktop unit tests (17 ignored), 8 more than `0ede2bd`
+  - 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests
+- New or rewritten unit tests:
+  - `OpenState`:
+    - non-fatal errors leave the open waiting, and only a fatal one fails it
+    - audio-only settles a wait and a failed open
+    - a retry moves to Opening at once, ignores more presses, carries its wait onto the load it was waiting for, and shows a refusal
+    - Back with picture in picture keeps Shown
+  - `TimelineHover`:
+    - a stale hover is cleared on hide
+    - a timeline that moves drops its hover
+  - `OPEN_DELAY` is 300 ms: a 280 ms open shows nothing, and a slow one shows the card at 300 ms
+  - `HUD_OUT < HUD_IN ≤ 120 ms`
+- The ignored real-libmpv tests (`playback::tests::real_*`, 12) passed with IINA's libmpv, including the missing-file and unknown-stream tests, which now expect `Failed`. The shadow and rotation tests needed `clip.en.srt` beside the clip and a rotated copy in `FLICK_ROTATED_VIDEO`.
+
+**Desktop build:** `cargo build --locked --features runtime-shaders --bin flick` (debug, runtime shaders, not a shipping build).
+
+**Captures:** a throwaway profile, IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, `FLICK_AUDIO=null`, 1100×740 window, macOS style, dark, full motion, screen locked, with the temporary screenshot driver (removed before committing).
+- **Driver stand-ins:**
+  - `stream` called `open_stream`, `open` called `Flick::open`, `retry` called `retry_open` (Try Again's handler), `back` called `handle(Control::Library)`, and `pip` called `handle(Control::Pip)`.
+  - Pointer moves and presses were real `mouseMoved:`, `mouseDown:`, and `mouseUp:` NSEvents sent to GPUI's view, so the cover's and the buttons' own handlers ran.
+- **Fixtures:**
+  - a faststart copy of `Flick Test 1080p.mp4`
+  - 200 KB of random bytes named `broken2.mp4`
+  - a loopback Ruby server switched between answering 500, never answering, and sending the first 3 MB then 4 KB/s
+- **Retry card:**
+  - The stream answering 500 failed through the fatal path, showing "Unable to open 127.0.0.1 video", "Playback failed: loading failed", Try Again, and Back.
+  - With the server then not answering, `retry` ran twice in one batch.
+  - At 150 ms the failed card was gone and nothing else showed.
+  - At 1.05 s the card read "Retrying 127.0.0.1 video…" with the spinner and Back.
+  - The driver's state log showed one wait (attempt 2), so the second press was ignored, and the load libmpv accepted carried that wait on.
+- **Refused retry:**
+  - `broken2.mp4` failed with "Playback failed: unrecognized file format".
+  - The file was then deleted and `retry` sent.
+  - At 350 ms the card read "This file could not be opened: …" with Try Again and Back, and the banner said the same.
+  - About a second later the library's file watcher saw the file replaced and released playback, so the state went to Idle on Home, which is the delete path.
+- **Fading controls take no clicks:** the HUD durations were multiplied by 20 for this capture only.
+  - Playing the local clip, a pointer move onto the pause button showed its hover disc.
+  - Mid-fade, at about 0.3 opacity, the button under the still pointer had no hover disc, and the state log showed `leaving=true`.
+  - A press on the pause button at 0.18 opacity brought the controls back (`controls_shown=true`, target 1), and `paused` stayed false.
+  - The next capture showed the pause icon, the time still running (0:12, then 0:13), and the hover disc back.
+- **Picture-in-picture buffering after Back:**
+  - On the throttled stream, `pip` then `back` left the state at `open=Shown pip=true`.
+  - The 480×270 picture-in-picture window showed "Buffering…" with the spinner, and the main window showed Home.
+
+**Reasoned from code only**
+- Focus moving back to the player when the open card goes (no key events were synthesized).
+- The keyboard-started card appearing without an entrance.
+- The main window not ticking the pill while picture in picture draws it: the driver notifies the root every 100 ms, so render counts can't show it.
+- A resize before the first picture keeping "Opening…" up: no capture combined a slow first picture with a resize.
+- Picture in picture's fading controls without handlers, and the timeline hover being dropped (unit tests only).
+- Treating a load libmpv refuses (`Work::Load` failing in the actor, such as a torrent stream when the stream protocol is unavailable) as fatal, alongside the two sources the council named. Without it that open would wait forever.
+
+**Not done**
+- No real clicks or key presses. Motion was seen only as stills, at 20× for the fade.
+- No reduce-motion, light-scheme, or non-macOS-style captures this round.
+- `apps/desktop/tests/playback_actor_backend` (a manual harness crate outside the workspace) got its `PlayerEvent` matches updated but wasn't run. It already fails to build at `0ede2bd`, with 7 errors (`crate::logs`, `AudioDevice`, `media_rows`, and others) unrelated to this change.
+- No interactive playback with audio. No release build, and no build with full Xcode.
+
+#### Council round 2 fixes
+
+Everything above is evidence for `86e2423`. The council's round 2 (GPT Sol 6/10, Claude Opus 7/10, Gemini 7/10, all Block) found these, fixed in the commits after it:
+- **A first picture is detected without libmpv's update flag.** A headless probe with IINA's libmpv confirmed Sol's finding. A frame handed over while nothing is drawn (the render target is zero until the player sizes the video) becomes libmpv's current frame at its 200 ms flip timeout, and later renders of it carry no update flag. A paused file then never sends another. Each load now has two signals:
+  - **Decoded:** a fresh observation of `video-params/pixelformat`, armed at the file's `START_FILE` and dropped at the next load. libmpv reports it only once this file's decoder has produced a frame. `video-params/w` won't do: libmpv answers it from the container before anything decodes.
+  - **Handed over:** whether libmpv has handed this load a decoded frame, read from `MPV_RENDER_PARAM_NEXT_FRAME_INFO` (present and not `REDRAW`). The render thread looks on every update callback, even with nothing to draw into.
+
+  A render counts as the picture once the file has decoded one and libmpv has either handed this load a frame or has one waiting. The probe showed the last file's frame being redrawn (`PRESENT|REDRAW`) while the next file starts, so a redraw alone doesn't count. As a fallback, 500 ms after decoding (two flip timeouts) the current frame counts, with a render scheduled for that moment and retried at that pace if rendering fails.
+- **Audio-only reads the selected tracks:** sound selected and no selected video track. libmpv leaves a video track listed but unselected when its decoder is unavailable.
+- **An end before any picture fails the open.** `PlayerEvent::EndFile` carries libmpv's reason (`EndReason`). End of file, stop, quit, or redirect (a playlist) while the open waits fails it with a reason that fits. The same render error on 3 frames in a row before the first picture fails it too, and fewer go to the banner.
+- **Fading controls are inert without a cover.** The full-player cover is gone. While the controls fade out, the title bar and control bar are drawn without click, hover, tooltip, focus, or window-control-area handlers (`Flick::hud_inert`, read by the shared button helpers, `titlebar_area`, and `window_controls`). Clicks fall through to the video, Show Here, the open card, and the drop target. A pointer move or press over the player brings the bars back.
+- **Try Again** turns the failure card into "Retrying *title*…" at once: no delay, no entrance, and the same layout, with the reason kept and Try Again dimmed. It clears the banner. Focus stays on Try Again, and the retry's load no longer moves focus to the player, a bug found while capturing.
+- **Keyboard origin is passed in.** `open`, `open_stream`, and `open_remote` take a `player_ui::Origin`, carried through path resolution and the remote quality check into `begin_playback`.
+  - Menu items and buttons record `ClickEvent::is_keyboard` for their actions.
+  - Palette Enter is the keyboard for any row, a stream included.
+  - Remote cards, the queue menu, and Try Again pass their click's origin.
+- **Timeline hover** keeps the pointer's spot when the timeline's bounds change, measuring it again from the window position. It ends only when the pointer is off the timeline. `player_ui::PreviewRequests` forgets a cancelled request's time, drops its late answer, and shows an image only with the time it was decoded for.
+- **Deleting the playing file** returns focus to the window. Picture in picture settles its chrome and buffering fades when reduce motion is on.
+
+Tested on `fix-33b` (branched from `86e2423`), on the Mac mini. `main` then moved twice, and both were merged in: to `d327c78` (#35, overlays and feedback), then `1a4efd7` (#34, library states).
+- **Conflicts:** in `chrome_ui.rs`, `library_ui.rs`, `palette_ui.rs`, `player_ui.rs`, `ui.rs`, and this file. The fixes kept their handlers, and #35's `overlays.clicked(event)` calls were kept beside them.
+- **Title-bar panels:** #35 shows hidden controls at once when a title-bar panel opens, through `controls_at_once`, keyed on the old fade's `controls_changes` counter. `set_controls_shown` now jumps `controls_fade` to shown for it instead, and the field is gone.
+- **#34's conflicts:** in `motion.rs` (its `SWITCH_SLIDE` beside the preview timings, and its public `Fade::running_at` beside `visible`) and this file.
+- **After the #35 merge:** formatting, both Clippy configurations, `cargo test --locked --features runtime-shaders --all-targets` (141 library, 390 desktop with 18 ignored, and every integration test), and the 13 real-libmpv tests passed.
+- **After the #34 merge:** formatting, both Clippy configurations, and the same `cargo test` (141 library, 415 desktop with 18 ignored, and every integration test), and the 13 real-libmpv tests passed again.
+- **Captures:** all taken before the merges.
+
+**Backend and unit checks** (before the merges)
+- `cargo fmt --all -- --check` passed. `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+- `cargo test --locked --features runtime-shaders --all-targets` passed:
+  - 141 library unit tests
+  - 368 desktop unit tests (18 ignored), 9 more than `86e2423`
+  - 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests
+- New or rewritten unit tests:
+  - Ending without an error (end of file, stop, quit, redirect) fails a waiting open with its reason, and leaves a failure, a shown video, or nothing opening alone.
+  - The same render error 3 times in a row is persistent; one-off or changing errors aren't.
+  - Audio-only follows the selected video track: decoder unavailable, plain audio, album art, and before selection.
+  - A retry shows "Retrying" without waiting for the delay, with the failure card's controls, so Try Again keeps focus.
+  - Keyboard origin: Enter in the palette (any row) and a keyboard click (remote cards, menu items, Try Again) open without an entrance.
+  - A timeline that moves under a still pointer is measured again, and only one moving out from under it ends the hover.
+  - A cancelled preview decodes again on return, its late answer is dropped, and no image is shown with another spot's time.
+  - Picture rule (`shows_picture`) and `EndReason` mapping.
+- **Real libmpv:** all 13 `playback::tests::real_*` passed with IINA's libmpv (`--ignored --test-threads=1`).
+  - Fixtures, generated locally:
+    - `FLICK_TEST_VIDEO`, the 12 s fast-start clip from `scripts/make-test-video.sh --with-subtitles`
+    - a rotated copy
+    - a one-frame red clip
+    - an MP3 with a blue cover
+    - an MP3 without art
+  - The new `real_first_picture_is_detected_without_the_update_flag` keeps the render target at zero for 450 ms after each load, past the flip timeout. In order it opens:
+    - a paused clip, then the same clip again
+    - the red one-frame file, the blue album art, then the red file again, checking colors so the last file's frame never passes
+    - the MP3 without art, which never claims a picture
+    - a `flickstall://` stream that loads and blocks inside its media data, which never claims a picture
+    - the clip with the h264 decoder unavailable (`vd=…,-`), which never claims a picture and has its video track listed, unselected, with the sound selected
+    - the clip again, which plays
+  - It passed 8 times in a row. Each picture came 5–15 ms after the video was sized, through the frame-handed-over signal, not the fallback.
+  - With the fallback rule removed, it failed ("Same clip again: no first picture"), so it reproduces the stuck case. With `video-params/w` in place of `pixelformat`, it failed on the stalled stream ("A stream with nothing decoded claimed a picture").
+
+**Desktop build:** `cargo build --locked --features runtime-shaders --bin flick` (debug, runtime shaders, not a shipping build).
+
+**Captures:** throwaway profiles, IINA's libmpv, `FLICK_AUDIO=null`, 1100×740 windows, dark scheme, screen locked, with the temporary screenshot driver (kept as a patch file and removed before committing). `HUD_OUT` was 2 s (20×) for the fade captures only.
+- **Driver stand-ins:**
+  - `open` called `Flick::open`, `stream` `open_stream`, `pause` set libmpv's `pause`, and `pip` called `handle(Control::Pip)`.
+  - `focus-retry` focused Try Again's handle with keyboard navigation on, as Tab would.
+  - `enter` sent real `keyDown:`/`keyUp:` NSEvents for Return to GPUI's view, so GPUI's keyboard activation ran Try Again's own handler.
+  - `move` and `click` sent real `mouseMoved:`, `mouseDown:`, and `mouseUp:` NSEvents.
+- **Server:** a loopback Ruby server. `/retry` answered 404 for its first 2 s, then waited 8 s before serving. `/slow` sent the header and 64 bytes of media data, then stalled.
+- **Paused local open (macOS style):** the 6 s clip opened and was paused 110 ms in, while `Opening`. "Opening clip.mp4…" showed at about 370 ms, and the first frame (0:00.000, paused) replaced it at 532 ms.
+- **Retry card staying put:**
+  - The stream failed with "Unable to open 127.0.0.1 video", "Playback failed: loading failed", Try Again, and Back.
+  - With Try Again focused, its focus ring showed. Return moved the state to `Opening { retry: true }`.
+  - At 200 ms and at 4 s the card read "Retrying 127.0.0.1 video…", with the spinner in the alert icon's place. The reason line and the buttons stayed exactly where they were, Try Again dimmed with its focus ring.
+  - The picture came when the server answered, at 8.3 s.
+  - On the first build the ring was gone during the retry, which led to the `begin_playback` focus fix.
+- **Fade-out over Show Here:**
+  - With the 60 s clip in picture in picture, the main window's bars were captured mid-fade over the placeholder, with the state log showing `controls=false`.
+  - A click on Show Here mid-fade closed picture in picture (its window left the window list). The video came back in the main window, and the press brought the controls back.
+- **Fade-out over Back:**
+  - The stalled `/slow` stream loaded (duration 0:12 shown) and stayed on "Opening 127.0.0.1 video…" with Back, with no false picture.
+  - The bars faded over it with `controls=false`. A click on Back mid-fade went to Home (`open=Idle`).
+  - On the first build, with the `video-params/w` signal, this stream showed the previous video's frame as its picture.
+- **Windows-style title bar during a fade-out:**
+  - Hovering the media information button showed its hover fill and the "Media information (I)" tooltip.
+  - About 0.4 s into the fade, with the pointer still over it, the tooltip was gone, the button had no hover fill, and the back arrow, title, and icons were dimmed.
+  - On macOS, Flick draws no caption buttons (`draws_window_controls` is false; the traffic lights are the system's).
+
+**Reasoned from code only**
+- That the fading bars register no window-control areas. Windows hit-tests those, and this Mac can't show it.
+- The keyboard origin reaching `begin_playback` from the palette's stream row, remote cards, and the context, search, and queue menus. Unit tests cover the pieces those paths use; no keyboard-started open was captured, and the entrance is the only visible difference.
+- Re-measuring the timeline hover on a long video, whose labels change width (unit test only).
+- A redirect or stop before the first picture failing the open (unit tests; libmpv not driven into them), and a persistent render error failing it.
+- Focus returning after deleting the playing file, and picture in picture's fades settling when reduce motion turns on.
+
+**Not done**
+- No clicks or key presses by a person: the driver sent real NSEvents. Motion was seen only as stills, at 20× for the fades.
+- No reduce-motion or light-scheme captures, and no capture of an audio-only or undecodable-video open in the app (the real-libmpv test covers the backend).
+- `apps/desktop/tests/playback_actor_backend` got its `EndFile` matches updated but wasn't run. It fails to build with the same 19 errors at `86e2423` (`crate::video_adjust`, `crate::theme`, `AudioDevice`, and others), unrelated to this change.
+- No interactive playback with audio. No release build, and no build with full Xcode.
+
+#### Merged with main after #31
+
+`main` gained #31, which split the shared code into crates. The code from this PR moved to the crate paths: `flick::catalog::` is now `flick_torrent::catalog::`, and `flick::fetch::` is now `flick_fetch::`, with the rest following #31's rewrites. After the merge, `cargo fmt --all -- --check`, clippy with `-D warnings` (the workspace with `runtime-shaders`, and `--no-default-features`), and `cargo test --locked --features runtime-shaders --workspace` passed.
+
 ### Workspace crates, step 2 of 2, on 2026-11-29
 
 The shared code that never touches GPUI or libmpv is now in four crates, and `flick-serve` is its own app:

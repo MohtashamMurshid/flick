@@ -64,7 +64,7 @@ mod actor_native {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             for event in proxy.poll_events() {
-                if let PlayerEvent::Error(error) = event {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                     bail!(error);
                 }
             }
@@ -94,7 +94,7 @@ mod actor_native {
         let until = Instant::now() + Duration::from_secs(10);
         loop {
             for event in proxy.poll_events() {
-                if let PlayerEvent::Error(error) = event {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                     return Ok(error);
                 }
             }
@@ -133,7 +133,7 @@ mod actor_native {
         let mut arrived = None;
         loop {
             for event in proxy.poll_events() {
-                if let PlayerEvent::Error(error) = event {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                     bail!(error);
                 }
             }
@@ -197,7 +197,7 @@ mod actor_native {
             let snapshot = proxy.snapshot();
             ensure!(snapshot.paused, "Paused drag unpaused playback");
             for event in proxy.poll_events() {
-                if let PlayerEvent::Error(error) = event {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                     bail!(error);
                 }
             }
@@ -282,7 +282,7 @@ mod actor_native {
                     "playing seek did not begin native progress"
                 );
                 for event in proxy.poll_events() {
-                    if let PlayerEvent::Error(error) = event {
+                    if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                         bail!(error);
                     }
                 }
@@ -684,7 +684,7 @@ mod actor_regressions {
         let until = Instant::now() + Duration::from_secs(15);
         while proxy.snapshot().duration <= 0. {
             for event in proxy.poll_events() {
-                if let PlayerEvent::Error(error) = event {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                     bail!(error);
                 }
             }
@@ -696,7 +696,7 @@ mod actor_regressions {
         proxy.set_property("pause", "no")?;
         while !proxy.snapshot().eof {
             for event in proxy.poll_events() {
-                if let PlayerEvent::Error(error) = event {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                     bail!(error);
                 }
             }

@@ -265,7 +265,7 @@ impl Shared {
         state.queue.close(reason);
         state.reset_media();
         if let Some(error) = error {
-            state.event(None, PlayerEvent::Error(error));
+            state.event(None, PlayerEvent::Failed(error));
         }
         self.wake.notify_all();
     }
@@ -662,7 +662,7 @@ fn run(
         }
         let file_failed = events
             .iter()
-            .any(|event| matches!(event, PlayerEvent::Error(_)));
+            .any(|event| matches!(event, PlayerEvent::Error(_) | PlayerEvent::Failed(_)));
         if file_failed {
             seek_fence = None;
         }
@@ -689,12 +689,12 @@ fn run(
                         }
                     }
                 }
-                PlayerEvent::EndFile => {
+                PlayerEvent::EndFile(reason) => {
                     seek_fence = None;
-                    // The native event omits its reason. Actor-owned stops and
-                    // replacements already clear file_loaded; a non-error end
-                    // of the loaded file is EOF. Preserve the last observations
-                    // even if native unload notifications cleared its cache.
+                    // Actor-owned stops and replacements already clear
+                    // file_loaded; a non-error end of the loaded file is EOF.
+                    // Preserve the last observations even if native unload
+                    // notifications cleared its cache.
                     let natural_end = has_source && file_loaded && !file_failed;
                     has_source = false;
                     file_loaded = false;
@@ -720,7 +720,7 @@ fn run(
                         final_snapshot = None;
                         state.reset_media();
                     }
-                    state.event(Some(active_request), PlayerEvent::EndFile);
+                    state.event(Some(active_request), PlayerEvent::EndFile(reason));
                 }
                 PlayerEvent::FileLoaded => {
                     if has_source {
@@ -767,6 +767,9 @@ fn run(
             }
         };
         if let Some(Job { request, work }) = job {
+            // A load libmpv refuses never plays; a refused command leaves
+            // playback as it was.
+            let load = matches!(work, Work::Load(_));
             let result = match work {
                 Work::Load(source) => {
                     seek_fence = None;
@@ -923,9 +926,15 @@ fn run(
                 }
             };
             if let Err(error) = result {
-                shared
-                    .lock()
-                    .event(Some(request), PlayerEvent::Error(format!("{error:#}")));
+                let error = format!("{error:#}");
+                shared.lock().event(
+                    Some(request),
+                    if load {
+                        PlayerEvent::Failed(error)
+                    } else {
+                        PlayerEvent::Error(error)
+                    },
+                );
             }
         }
         let (request, revision, target, publish) = {
@@ -1146,7 +1155,10 @@ mod tests {
         assert!(state.snapshot.tracks.is_empty());
         assert!(state.facts.hardware_decoder.is_none());
         state.event(Some(old_request), PlayerEvent::Error("stale".into()));
-        state.event(Some(old_request), PlayerEvent::EndFile);
+        state.event(
+            Some(old_request),
+            PlayerEvent::EndFile(crate::playback::EndReason::Eof),
+        );
         state.publish(
             old_request,
             old_revision,
@@ -1268,7 +1280,7 @@ mod tests {
         assert!(proxy.load("x").is_err());
         assert!(proxy.seek(1., true).is_err());
         assert!(
-            matches!(proxy.poll_events().last(), Some(PlayerEvent::Error(error)) if error == "startup failed")
+            matches!(proxy.poll_events().last(), Some(PlayerEvent::Failed(error)) if error == "startup failed")
         );
     }
 

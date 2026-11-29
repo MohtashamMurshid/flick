@@ -22,7 +22,9 @@ pub fn run(path: &Path) -> Result<()> {
     while Instant::now() < deadline {
         for event in player.poll_events() {
             match event {
-                PlayerEvent::Error(message) => anyhow::bail!(message),
+                PlayerEvent::Error(message) | PlayerEvent::Failed(message) => {
+                    anyhow::bail!(message)
+                }
                 PlayerEvent::FileLoaded => loaded = true,
                 _ => {}
             }

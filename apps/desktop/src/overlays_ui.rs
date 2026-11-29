@@ -488,9 +488,6 @@ pub(super) struct Overlays {
     pub(super) transfer_files: ScrollHandle,
     /// The pinned error's details.
     pub(super) error_details: TextScroll,
-    /// The controls change a title-bar panel made by showing hidden
-    /// controls. That change shows them at once, with no fade.
-    pub(super) controls_at_once: Option<usize>,
     /// Anything the keyboard opens appears at once.
     input: Rc<InputSource>,
     /// During a file drag: a hit area right above the root's, so it is

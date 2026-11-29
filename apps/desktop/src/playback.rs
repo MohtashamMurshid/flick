@@ -27,6 +27,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct PlaybackSnapshot {
@@ -99,12 +100,45 @@ pub struct Track {
 #[derive(Clone, Debug)]
 pub enum PlayerEvent {
     FileLoaded,
-    EndFile,
+    /// libmpv ended the loaded file, for this reason.
+    EndFile(EndReason),
+    /// Something went wrong that playback survives, such as a command
+    /// libmpv refused.
     Error(String),
+    /// The loaded file will never play: libmpv ended it with an error,
+    /// refused to load it, or playback stopped altogether.
+    Failed(String),
     OperationCompleted {
         id: OperationId,
         result: OperationResult,
     },
+}
+
+/// Why libmpv ended a file (`mpv_end_file_reason`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    /// It reached its end.
+    Eof,
+    /// Playback stopped, or another file replaced it.
+    Stop,
+    /// The player is shutting down.
+    Quit,
+    /// It failed; a [`PlayerEvent::Failed`] before this says why.
+    Error,
+    /// It was a playlist, or a link to other media, which took its place.
+    Redirect,
+}
+
+impl EndReason {
+    fn from_native(reason: c_int) -> Self {
+        match reason {
+            0 => Self::Eof,
+            3 => Self::Quit,
+            4 => Self::Error,
+            5 => Self::Redirect,
+            _ => Self::Stop,
+        }
+    }
 }
 
 pub type OperationId = u64;
@@ -117,6 +151,50 @@ pub enum OperationResult {
 }
 
 const MAX_PENDING_OPERATIONS: usize = 64;
+
+/// Reply IDs of the observations that watch a file for its first picture;
+/// every other observation uses 0.
+const PICTURE_WATCH: u64 = 1 << 63;
+
+/// Twice libmpv's flip timeout (200 ms in its libmpv video output), and a
+/// margin. A decoded frame waits that long for a render before libmpv makes
+/// it the current frame anyway, and the next file's first frame can wait
+/// behind a redraw of the last file's, so once a file's first picture has
+/// been decoded this long, libmpv holds it as its current frame.
+const PICTURE_SETTLE: Duration = Duration::from_millis(500);
+
+/// What libmpv had waiting when a frame was rendered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    /// Nothing new: the render drew libmpv's current frame, if it has one.
+    Nothing,
+    /// A redraw of the frame libmpv already holds, such as the last file's
+    /// frame while the next file starts.
+    Redraw,
+    /// A newly decoded frame.
+    Frame,
+}
+
+/// Whether a render of the requested file drew its picture, given how long
+/// ago the file's first picture was decoded (`None`: not yet), what libmpv
+/// had waiting, and whether libmpv has handed this load a newly decoded
+/// frame (`handed`). libmpv's update flag alone can't say: a frame left
+/// waiting past the flip timeout (while nothing is drawn, as before the
+/// player sizes the video) becomes the current frame without it, and a
+/// paused file sends no other.
+///
+/// Before the file's decoder produced a picture, nothing drawn is the
+/// file's. After it, a decoded frame is, and once one has been handed,
+/// libmpv's current frame and its redraws are the file's too. Until then a
+/// redraw may still be the last file's frame, which the new one waits
+/// behind, so without a decoded frame seen the picture counts only once
+/// [`PICTURE_SETTLE`] has passed.
+fn shows_picture(decoded: Option<Duration>, pending: Pending, handed: bool) -> bool {
+    match decoded {
+        None => false,
+        Some(since) => pending == Pending::Frame || handed || since >= PICTURE_SETTLE,
+    }
+}
 
 #[derive(Debug)]
 enum Operation {
@@ -178,6 +256,9 @@ pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+    /// A picture libmpv decoded for this load. A render forced before the
+    /// first one, by a resize for example, succeeds with only a black fill.
+    pub picture: bool,
 }
 
 // These C declarations follow libmpv/client.h and libmpv/render.h. Function
@@ -192,6 +273,7 @@ type Command = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int;
 type CommandAsync = unsafe extern "C" fn(*mut c_void, u64, *const *const c_char) -> c_int;
 type SetAsync = unsafe extern "C" fn(*mut c_void, u64, *const c_char, c_int, *mut c_void) -> c_int;
 type Observe = unsafe extern "C" fn(*mut c_void, u64, *const c_char, c_int) -> c_int;
+type Unobserve = unsafe extern "C" fn(*mut c_void, u64) -> c_int;
 type GetString = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
 type Free = unsafe extern "C" fn(*mut c_void);
 type WaitEvent = unsafe extern "C" fn(*mut c_void, f64) -> *const MpvEvent;
@@ -199,6 +281,7 @@ type ErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
 type RenderCreate = unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut RenderParam) -> c_int;
 type Render = unsafe extern "C" fn(*mut c_void, *mut RenderParam) -> c_int;
 type RenderUpdate = unsafe extern "C" fn(*mut c_void) -> u64;
+type RenderGetInfo = unsafe extern "C" fn(*mut c_void, RenderParam) -> c_int;
 type RenderCallback = unsafe extern "C" fn(*mut c_void);
 type SetRenderCallback = unsafe extern "C" fn(*mut c_void, Option<RenderCallback>, *mut c_void);
 type StreamOpen = unsafe extern "C" fn(*mut c_void, *mut c_char, *mut StreamCallbacks) -> c_int;
@@ -405,6 +488,7 @@ struct Api {
     command_async: CommandAsync,
     set_async: SetAsync,
     observe: Observe,
+    unobserve: Unobserve,
     set_property: SetString,
     get_property: GetString,
     free: Free,
@@ -414,6 +498,8 @@ struct Api {
     render_create: RenderCreate,
     render: Render,
     render_update: RenderUpdate,
+    /// Tells a decoded frame from a redraw; see [`Pending`].
+    render_get_info: Option<RenderGetInfo>,
     set_render_callback: SetRenderCallback,
     render_free: Free,
     /// Absent from libmpv builds without the stream callback API.
@@ -483,6 +569,7 @@ impl Api {
                 command_async: *library.get(b"mpv_command_async\0")?,
                 set_async: *library.get(b"mpv_set_property_async\0")?,
                 observe: *library.get(b"mpv_observe_property\0")?,
+                unobserve: *library.get(b"mpv_unobserve_property\0")?,
                 set_property: *library.get(b"mpv_set_property_string\0")?,
                 get_property: *library.get(b"mpv_get_property_string\0")?,
                 free: *library.get(b"mpv_free\0")?,
@@ -492,6 +579,10 @@ impl Api {
                 render_create: *library.get(b"mpv_render_context_create\0")?,
                 render: *library.get(b"mpv_render_context_render\0")?,
                 render_update: *library.get(b"mpv_render_context_update\0")?,
+                render_get_info: library
+                    .get(b"mpv_render_context_get_info\0")
+                    .ok()
+                    .map(|f| *f),
                 set_render_callback: *library.get(b"mpv_render_context_set_update_callback\0")?,
                 render_free: *library.get(b"mpv_render_context_free\0")?,
                 stream_add: library.get(b"mpv_stream_cb_add_ro\0").ok().map(|f| *f),
@@ -834,6 +925,15 @@ pub struct Player {
     metadata_dirty: Cell<bool>,
     operations: RefCell<Operations>,
     redraw_requested: Box<AtomicBool>,
+    /// The observation watching the requested file for its first decoded
+    /// picture, by reply ID; see [`Player::watch_for_picture`].
+    picture_watch: Cell<Option<u64>>,
+    /// Observations made so far, so each gets a fresh reply ID.
+    picture_watches: Cell<u64>,
+    /// When the requested file's first picture was decoded.
+    decoded_at: Cell<Option<Instant>>,
+    /// A synchronous render of the requested file has drawn its picture.
+    pictured: Cell<bool>,
     /// Set by [`Player::render_in_background`]; owns the render context.
     render_thread: RefCell<Option<RenderThread>>,
     /// Openers for registered protocols. libmpv keeps protocols until the
@@ -890,6 +990,10 @@ impl Player {
             metadata_dirty: Cell::new(true),
             operations: RefCell::new(Operations::default()),
             redraw_requested: Box::new(AtomicBool::new(false)),
+            picture_watch: Cell::new(None),
+            picture_watches: Cell::new(0),
+            decoded_at: Cell::new(None),
+            pictured: Cell::new(false),
             render_thread: RefCell::new(None),
             protocols: RefCell::new(Vec::new()),
             api,
@@ -1026,6 +1130,10 @@ impl Player {
             .and_then(|value| value.parse().ok())
             .context("libmpv did not identify the requested playlist entry")?;
         self.requested_entry.set(Some(entry));
+        // The new file has decoded nothing yet; its watch starts with it.
+        self.stop_picture_watch();
+        self.decoded_at.set(None);
+        self.pictured.set(false);
         // Replaced entries' later END_FILE events are filtered out. Keep both
         // lifecycle counts scoped to the newly requested entry as well.
         self.started_files.set(0);
@@ -1368,26 +1476,28 @@ impl Player {
                         if self.requested_entry.get() == Some(start.playlist_entry_id) {
                             self.started_files
                                 .set(self.started_files.get().wrapping_add(1));
+                            self.watch_for_picture();
                         }
                     }
                 }
                 7 => {
                     // MPV_EVENT_END_FILE, with a stable reason/error prefix.
+                    let mut reason = EndReason::Stop;
                     if let Some(end) = unsafe { event.data.cast::<EndFilePrefix>().as_ref() } {
                         if self.requested_entry.get() != Some(end.playlist_entry_id) {
                             continue;
                         }
                         self.ended_files.set(self.ended_files.get().wrapping_add(1));
                         self.file_loaded.set(false);
-                        if end.reason == 4 {
-                            // MPV_END_FILE_REASON_ERROR
-                            events.push(PlayerEvent::Error(format!(
+                        reason = EndReason::from_native(end.reason);
+                        if reason == EndReason::Error {
+                            events.push(PlayerEvent::Failed(format!(
                                 "Playback failed: {}",
                                 self.api.error(end.error)
                             )));
                         }
                     }
-                    events.push(PlayerEvent::EndFile);
+                    events.push(PlayerEvent::EndFile(reason));
                 }
                 8 if self.event_entry.get() == self.requested_entry.get() => {
                     self.file_loaded.set(true);
@@ -1433,11 +1543,17 @@ impl Player {
                         } else {
                             None
                         };
-                        update_cached_property(
-                            &mut self.cached.borrow_mut(),
-                            &name,
-                            value.as_deref(),
-                        );
+                        if event.reply_userdata == 0 {
+                            update_cached_property(
+                                &mut self.cached.borrow_mut(),
+                                &name,
+                                value.as_deref(),
+                            );
+                        } else if value.is_some()
+                            && self.picture_watch.get() == Some(event.reply_userdata)
+                        {
+                            self.picture_decoded();
+                        }
                     }
                 }
                 24 => {
@@ -1498,7 +1614,7 @@ impl Player {
         // Relying only on update() freezes paused seek previews at the old image.
         let requested = self.redraw_requested.swap(false, Ordering::AcqRel);
         // SAFETY: the renderer is live and only used on this Player's thread.
-        unsafe {
+        let rendered = unsafe {
             render_frame(
                 self.api,
                 self.renderer,
@@ -1507,6 +1623,69 @@ impl Player {
                 (width, height),
                 force,
             )
+        }?;
+        Ok(rendered.map(|(mut frame, pending)| {
+            let decoded = self.decoded_at.get().map(|at| at.elapsed());
+            if shows_picture(decoded, pending, false) {
+                self.pictured.set(true);
+            }
+            frame.picture = self.pictured.get();
+            frame
+        }))
+    }
+
+    /// Watches the requested file for its first decoded picture: libmpv's
+    /// `video-params/pixelformat` exists only once this file's decoder has
+    /// produced one, so a file whose video can't be decoded, or that has
+    /// none, never reports it. (Before that, libmpv answers `video-params`
+    /// with the container's width and height alone, so those say nothing.)
+    /// A fresh observation each time, so libmpv reports the value for this
+    /// file even when it equals the last file's, which a lasting
+    /// observation could coalesce away. Called as the file starts, once the
+    /// last file's video is gone.
+    fn watch_for_picture(&self) {
+        self.stop_picture_watch();
+        let id = PICTURE_WATCH | self.picture_watches.get();
+        self.picture_watches
+            .set(self.picture_watches.get().wrapping_add(1) & !PICTURE_WATCH);
+        // SAFETY: the handle is live and the name is NUL-terminated.
+        // MPV_FORMAT_STRING; a missing value arrives as MPV_FORMAT_NONE.
+        let name = c"video-params/pixelformat";
+        let code = unsafe { (self.api.observe)(self.handle.as_ptr(), id, name.as_ptr(), 1) };
+        if code < 0 {
+            // Without the watch, a picture is only assumed once it settles.
+            tracing::warn!(error = %self.api.error(code), "Could not watch for the first picture");
+            self.picture_decoded();
+        } else {
+            self.picture_watch.set(Some(id));
+        }
+    }
+
+    fn stop_picture_watch(&self) {
+        if let Some(id) = self.picture_watch.take() {
+            // SAFETY: the handle is live; unknown IDs are ignored.
+            unsafe { (self.api.unobserve)(self.handle.as_ptr(), id) };
+        }
+    }
+
+    /// The requested file's decoder produced its first picture. From now
+    /// on a render of this load can count as its picture; see
+    /// [`shows_picture`].
+    fn picture_decoded(&self) {
+        self.stop_picture_watch();
+        if self.decoded_at.get().is_some() {
+            return;
+        }
+        let now = Instant::now();
+        self.decoded_at.set(Some(now));
+        if let Some(thread) = self.render_thread.borrow().as_ref() {
+            let generation = thread.shared.generation.load(Ordering::Acquire);
+            thread.shared.update(|state| {
+                state.decoded = Some((generation, now));
+                // Render now: the picture may be waiting already.
+                state.redraw = true;
+                true
+            });
         }
     }
 
@@ -1756,7 +1935,13 @@ unsafe impl Send for SendPointer {}
 struct RenderState {
     target: (u32, u32),
     redraw: bool,
+    /// libmpv asked for a render; even with nothing to draw into, the
+    /// thread looks at what it has waiting.
+    look: bool,
     stop: bool,
+    /// The load generation whose first picture has been decoded, and when
+    /// the render thread was told.
+    decoded: Option<(u64, Instant)>,
 }
 
 #[derive(Default)]
@@ -1805,6 +1990,7 @@ unsafe extern "C" fn wake_render_thread(context: *mut c_void) {
     let shared = unsafe { &*context.cast::<RenderShared>() };
     shared.update(|state| {
         state.redraw = true;
+        state.look = true;
         true
     });
 }
@@ -1825,31 +2011,105 @@ fn render_thread(
         );
     }
     let mut buffer = RenderBuffer::default();
+    // The load generation whose picture a render has drawn; see
+    // `shows_picture`. Every later render of that load draws it too,
+    // redraws and resizes included.
+    let mut pictured = None;
+    // The load generation libmpv has handed a newly decoded frame during,
+    // seen while rendering or, with nothing to draw into, by looking.
+    let mut handed = None;
+    // When a load whose picture was decoded but not yet seen drawn renders
+    // again: once it has settled, then at that pace while renders fail.
+    let mut next_settle: Option<(u64, Instant)> = None;
     loop {
-        let (target, requested) = {
+        enum Next {
+            Render((u32, u32), bool, Option<(u64, Instant)>),
+            Look,
+            Stop,
+        }
+        let next = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if state.stop {
-                    break;
+                    break Next::Stop;
                 }
                 let visible = state.target.0 > 0 && state.target.1 > 0;
                 let resized = state.target != (buffer.width, buffer.height);
-                if visible && (state.redraw || resized) {
-                    break;
+                let generation = shared.generation.load(Ordering::Acquire);
+                let settles = state
+                    .decoded
+                    .filter(|(decoded, _)| *decoded == generation && pictured != Some(generation))
+                    .map(|(_, at)| match next_settle {
+                        Some((settling, due)) if settling == generation => due,
+                        _ => at + PICTURE_SETTLE,
+                    });
+                let settled = settles.is_some_and(|at| Instant::now() >= at);
+                if visible && (state.redraw || resized || settled) {
+                    if settled {
+                        next_settle = Some((generation, Instant::now() + PICTURE_SETTLE));
+                        state.redraw = true;
+                    }
+                    break Next::Render(
+                        state.target,
+                        std::mem::take(&mut state.redraw),
+                        state.decoded,
+                    );
                 }
-                state = shared.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+                // Nothing is drawn, but whether libmpv handed this load a
+                // decoded frame still matters: left undrawn, the frame
+                // becomes current at the flip timeout with no sign of it.
+                // `redraw` stays set, so the frame is drawn once visible.
+                if !visible && std::mem::take(&mut state.look) {
+                    break Next::Look;
+                }
+                state = match settles.filter(|_| visible) {
+                    Some(at) => {
+                        let wait = at.saturating_duration_since(Instant::now());
+                        match shared.wake.wait_timeout(state, wait) {
+                            Ok((state, _)) => state,
+                            Err(poisoned) => poisoned.into_inner().0,
+                        }
+                    }
+                    None => shared.wake.wait(state).unwrap_or_else(|e| e.into_inner()),
+                };
             }
-            if state.stop {
-                break;
+        };
+        let (target, requested, decoded) = match next {
+            Next::Stop => break,
+            Next::Look => {
+                let generation = shared.generation.load(Ordering::Acquire);
+                // SAFETY: this thread is the render context's only user.
+                let pending = unsafe {
+                    let updates = (api.render_update)(renderer);
+                    pending_frame(api, renderer, updates)
+                };
+                if pending == Pending::Frame {
+                    handed = Some(generation);
+                }
+                continue;
             }
-            (state.target, std::mem::take(&mut state.redraw))
+            Next::Render(target, requested, decoded) => (target, requested, decoded),
         };
         let generation = shared.generation.load(Ordering::Acquire);
         let epoch = frames.shared.epoch.load(Ordering::Acquire);
         // SAFETY: this thread is the render context's only user.
         let result = unsafe { render_frame(api, renderer, &mut buffer, requested, target, None) };
         let message = match result {
-            Ok(Some(frame)) => Ok(frame),
+            Ok(Some((mut frame, pending))) => {
+                if pending == Pending::Frame {
+                    handed = Some(generation);
+                }
+                let decoded = decoded
+                    .filter(|(decoded, _)| *decoded == generation)
+                    .map(|(_, at)| at.elapsed());
+                if pictured != Some(generation)
+                    && shows_picture(decoded, pending, handed == Some(generation))
+                {
+                    pictured = Some(generation);
+                }
+                frame.picture = pictured == Some(generation);
+                Ok(frame)
+            }
             Ok(None) => continue,
             Err(error) => Err(format!("{error:#}")),
         };
@@ -1888,7 +2148,7 @@ unsafe fn render_frame(
     requested: bool,
     (width, height): (u32, u32),
     force: Option<Target>,
-) -> Result<Option<VideoFrame>> {
+) -> Result<Option<(VideoFrame, Pending)>> {
     ensure!(
         c_int::try_from(width).is_ok() && c_int::try_from(height).is_ok(),
         "The requested video dimensions cannot be represented by libmpv"
@@ -1902,6 +2162,8 @@ unsafe fn render_frame(
     if resized {
         tracing::debug!(width, height, "Video presentation resized");
     }
+    // SAFETY: guaranteed by the caller.
+    let pending = unsafe { pending_frame(api, renderer, updates) };
     buffer.width = width;
     buffer.height = height;
     let row_bytes = (width as usize)
@@ -1969,11 +2231,64 @@ unsafe fn render_frame(
     // BGR0 leaves the fourth byte undefined, and every video frame is
     // opaque, including black letterbox bars. Set alpha rather than
     // exposing decoder/format-specific alpha semantics.
-    Ok(Some(VideoFrame {
-        width,
-        height,
-        pixels,
-    }))
+    Ok(Some((
+        VideoFrame {
+            width,
+            height,
+            pixels,
+            // The caller knows; see `shows_picture`.
+            picture: false,
+        },
+        pending,
+    )))
+}
+
+/// What libmpv has waiting for the next render. `updates` is what
+/// `mpv_render_context_update` just returned.
+///
+/// # Safety
+///
+/// `renderer` must be a live render context used by no other thread.
+unsafe fn pending_frame(api: &Api, renderer: *mut c_void, updates: u64) -> Pending {
+    #[repr(C)]
+    struct FrameInfo {
+        flags: u64,
+        target_time: i64,
+    }
+    let mut info = FrameInfo {
+        flags: 0,
+        target_time: 0,
+    };
+    let code = api.render_get_info.map(|get_info| {
+        // SAFETY: guaranteed by the caller; `info` outlives the call.
+        // MPV_RENDER_PARAM_NEXT_FRAME_INFO: mpv_render_frame_info*.
+        unsafe {
+            get_info(
+                renderer,
+                RenderParam {
+                    kind: 11,
+                    data: (&raw mut info).cast(),
+                },
+            )
+        }
+    });
+    if code.is_none_or(|code| code < 0) {
+        // No frame information: a waiting frame (MPV_RENDER_UPDATE_FRAME)
+        // counts as decoded.
+        return if updates & 1 != 0 {
+            Pending::Frame
+        } else {
+            Pending::Nothing
+        };
+    }
+    // MPV_RENDER_FRAME_INFO_PRESENT, then MPV_RENDER_FRAME_INFO_REDRAW.
+    if info.flags & 1 == 0 {
+        Pending::Nothing
+    } else if info.flags & 2 != 0 {
+        Pending::Redraw
+    } else {
+        Pending::Frame
+    }
 }
 
 /// Copy BGR0 rows and set alpha in the same pass. Padding is never copied;
@@ -2101,6 +2416,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 pixels: vec![generation as u8, 2, 3, 255],
+                picture: true,
             }),
         )
     }
@@ -2361,6 +2677,48 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_counts_only_once_this_file_has_decoded_one() {
+        let ms = Duration::from_millis;
+        let all = [Pending::Nothing, Pending::Redraw, Pending::Frame];
+        // Before the file's decoder produced a picture, nothing drawn is
+        // its picture, not even a waiting frame: it may be the last file's.
+        for pending in all {
+            assert!(!shows_picture(None, pending, false));
+            assert!(!shows_picture(None, pending, true));
+        }
+        // After it, a newly decoded frame is the file's own at once.
+        assert!(shows_picture(Some(ms(0)), Pending::Frame, false));
+        // Once libmpv has handed this load a decoded frame, its current
+        // frame and redraws of it are the file's, waiting frame or not (a
+        // paused file left undrawn past the flip timeout sends nothing
+        // more, or only a redraw).
+        for pending in all {
+            assert!(shows_picture(Some(ms(0)), pending, true));
+        }
+        // Without one seen, a redraw may be the last file's frame, which
+        // the new one waits behind: only once the picture has settled.
+        for pending in [Pending::Nothing, Pending::Redraw] {
+            assert!(!shows_picture(Some(ms(100)), pending, false));
+            assert!(!shows_picture(Some(PICTURE_SETTLE - ms(1)), pending, false));
+            assert!(shows_picture(Some(PICTURE_SETTLE), pending, false));
+        }
+        // The settle covers two of libmpv's 200 ms flip timeouts.
+        assert!(PICTURE_SETTLE > ms(400));
+    }
+
+    #[test]
+    fn end_reasons_follow_libmpv() {
+        // mpv_end_file_reason; 1 is unused, and anything unknown is a stop.
+        assert_eq!(EndReason::from_native(0), EndReason::Eof);
+        assert_eq!(EndReason::from_native(2), EndReason::Stop);
+        assert_eq!(EndReason::from_native(3), EndReason::Quit);
+        assert_eq!(EndReason::from_native(4), EndReason::Error);
+        assert_eq!(EndReason::from_native(5), EndReason::Redirect);
+        assert_eq!(EndReason::from_native(1), EndReason::Stop);
+        assert_eq!(EndReason::from_native(99), EndReason::Stop);
+    }
+
+    #[test]
     fn fused_aligned_copy_preserves_bgra_colors_skips_padding_and_sets_alpha() {
         let source = [
             1, 2, 3, 0, 4, 5, 6, 99, 88, 88, 88, 88, 7, 8, 9, 10, 11, 12, 13, 0, 77, 77, 77, 77,
@@ -2405,7 +2763,7 @@ mod tests {
                             completed.push(id);
                         }
                     },
-                    PlayerEvent::Error(error) => bail!(error),
+                    PlayerEvent::Error(error) | PlayerEvent::Failed(error) => bail!(error),
                     _ => {}
                 }
             }
@@ -2438,7 +2796,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             for event in player.poll_events() {
-                if let PlayerEvent::Error(error) = event {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                     bail!("{error}");
                 }
             }
@@ -2556,7 +2914,7 @@ mod tests {
             if player
                 .poll_events()
                 .iter()
-                .any(|event| matches!(event, PlayerEvent::Error(_)))
+                .any(|event| matches!(event, PlayerEvent::Failed(_)))
             {
                 break;
             }
@@ -2588,7 +2946,7 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
                 for event in player.poll_events() {
-                    if let PlayerEvent::Error(error) = event {
+                    if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                         bail!("{error}");
                     }
                 }
@@ -2622,6 +2980,223 @@ mod tests {
         wait(&player, &mut frames, (480, 270), second)?;
         player.set_property("pause", "no")?;
         drop(player);
+        Ok(())
+    }
+
+    /// Each load's first picture is detected without libmpv's update flag.
+    /// The render target stays zero until well after each file loads, as
+    /// the player's can while its control worker reads the new file, so
+    /// libmpv's flip timeout makes the decoded frame current before the
+    /// first render and that render has no update flag. Covers a paused
+    /// clip, the same clip again (same video parameters), a one-frame file
+    /// and album art, and checks the colors: red, then blue, then red
+    /// again, so the last file's frame never passes for the next one's. An
+    /// audio file, a video whose decoder is unavailable, and a stream that
+    /// loads but stalls before its first frame (libmpv knows its size, but
+    /// has decoded nothing) never claim a picture. The undecodable video
+    /// keeps its track listed but unselected, with the sound selected,
+    /// which is what the player's audio-only check reads.
+    #[test]
+    #[ignore = "requires native libmpv and FLICK_TEST_VIDEO, FLICK_TEST_ONE_FRAME (red), FLICK_TEST_ALBUM_ART (blue cover), FLICK_TEST_AUDIO"]
+    fn real_first_picture_is_detected_without_the_update_flag() -> Result<()> {
+        let fixture = |name: &str| -> Result<String> {
+            let path = std::env::var(name).with_context(|| format!("Set {name}"))?;
+            ensure!(PathBuf::from(&path).is_file(), "Missing fixture {path}");
+            Ok(path)
+        };
+        let clip = fixture("FLICK_TEST_VIDEO")?;
+        let one_frame = fixture("FLICK_TEST_ONE_FRAME")?;
+        let album_art = fixture("FLICK_TEST_ALBUM_ART")?;
+        let audio = fixture("FLICK_TEST_AUDIO")?;
+        let mut player = Player::new()?;
+        // The clip, with reads inside its media data blocked until libmpv
+        // cancels the stream: it loads, and no frame ever decodes.
+        struct Stalled {
+            file: std::fs::File,
+            size: u64,
+            at: u64,
+            blocked: std::ops::Range<u64>,
+            cancelled: Arc<AtomicBool>,
+        }
+        impl MediaStream for Stalled {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                use std::io::Read;
+                if self.blocked.contains(&self.at) {
+                    while !self.cancelled.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    return Err(std::io::Error::other("cancelled"));
+                }
+                let room = if self.at < self.blocked.start {
+                    (self.blocked.start - self.at) as usize
+                } else {
+                    buffer.len()
+                };
+                let length = buffer.len().min(room);
+                let read = self.file.read(&mut buffer[..length])?;
+                self.at += read as u64;
+                Ok(read)
+            }
+            fn seek(&mut self, offset: u64) -> std::io::Result<u64> {
+                use std::io::Seek;
+                self.at = self.file.seek(std::io::SeekFrom::Start(offset))?;
+                Ok(self.at)
+            }
+            fn size(&self) -> Option<u64> {
+                Some(self.size)
+            }
+            fn canceller(&self) -> Arc<dyn Fn() + Send + Sync> {
+                let cancelled = self.cancelled.clone();
+                Arc::new(move || cancelled.store(true, Ordering::Release))
+            }
+        }
+        // The `mdat` box's payload, from the clip's top-level boxes. Its
+        // `moov` must come first (`+faststart`, as scripts/make-test-video.sh
+        // writes), or libmpv can't load it without the blocked data.
+        let bytes = std::fs::read(&clip)?;
+        let mut at = 0usize;
+        let mut media = None;
+        let mut header_first = false;
+        while at + 8 <= bytes.len() {
+            let mut size = u32::from_be_bytes(bytes[at..at + 4].try_into()?) as usize;
+            let mut header = 8;
+            if size == 1 {
+                size = u64::from_be_bytes(bytes[at + 8..at + 16].try_into()?) as usize;
+                header = 16;
+            }
+            header_first |= &bytes[at + 4..at + 8] == b"moov";
+            if &bytes[at + 4..at + 8] == b"mdat" {
+                media = Some((at + header + 16) as u64..(at + size) as u64);
+                break;
+            }
+            if size == 0 {
+                break;
+            }
+            at += size;
+        }
+        let media = media.context("No media data in the clip")?;
+        ensure!(
+            header_first,
+            "FLICK_TEST_VIDEO must be a fast-start clip; see scripts/make-test-video.sh"
+        );
+        let stalled_clip = PathBuf::from(&clip);
+        player.register_protocol(
+            "flickstall",
+            Arc::new(move |_: &str| {
+                let file = std::fs::File::open(&stalled_clip)?;
+                let size = file.metadata()?.len();
+                Ok(Box::new(Stalled {
+                    file,
+                    size,
+                    at: 0,
+                    blocked: media.clone(),
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                }) as Box<dyn MediaStream>)
+            }),
+        )?;
+        let mut frames = player.render_in_background()?;
+        let size = (320, 180);
+        // Loads `path` paused, keeps the target at zero until `hidden` after
+        // FILE_LOADED, then shows it for `wait`. Returns the load's first
+        // frame marked as its picture, if one arrives.
+        let mut open =
+            |path: &str, hidden: Duration, wait: Duration| -> Result<Option<VideoFrame>> {
+                player.load(path)?;
+                player.set_property("pause", "yes")?;
+                let generation = player.frame_generation();
+                let mut loaded = None;
+                let deadline = Instant::now() + Duration::from_secs(8);
+                while loaded.is_none_or(|at: Instant| at.elapsed() < hidden) {
+                    for event in player.poll_events() {
+                        match event {
+                            PlayerEvent::FileLoaded => loaded = Some(Instant::now()),
+                            PlayerEvent::Error(error) | PlayerEvent::Failed(error) => {
+                                bail!("{path}: {error}")
+                            }
+                            _ => {}
+                        }
+                    }
+                    player.set_render_target(0, 0);
+                    ensure!(Instant::now() < deadline, "{path} did not load");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                while frames.try_recv().is_ok() {}
+                let shown = Instant::now();
+                let until = shown + wait;
+                while Instant::now() < until {
+                    for event in player.poll_events() {
+                        if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
+                            bail!("{path}: {error}");
+                        }
+                    }
+                    player.set_render_target(size.0, size.1);
+                    while let Ok((tag, frame)) = frames.try_recv() {
+                        let frame = frame.map_err(anyhow::Error::msg)?;
+                        if tag == generation && frame.picture {
+                            println!("{path}: picture {:?} after it was sized", shown.elapsed());
+                            return Ok(Some(frame));
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Ok(None)
+            };
+        // BGRA at the center of the frame.
+        let center = |frame: &VideoFrame| {
+            let at =
+                (frame.height as usize / 2 * frame.width as usize + frame.width as usize / 2) * 4;
+            [frame.pixels[at], frame.pixels[at + 1], frame.pixels[at + 2]]
+        };
+        let red = |[b, g, r]: [u8; 3]| r > 200 && g < 60 && b < 60;
+        let blue = |[b, g, r]: [u8; 3]| b > 200 && g < 60 && r < 60;
+        let hidden = Duration::from_millis(450);
+        let wait = Duration::from_secs(3);
+        let started = Instant::now();
+        let frame = open(&clip, hidden, wait)?.context("Paused clip: no first picture")?;
+        assert!(center(&frame).iter().any(|channel| *channel > 16));
+        println!("paused clip: picture after {:?}", started.elapsed());
+        let frame = open(&clip, hidden, wait)?.context("Same clip again: no first picture")?;
+        assert!(center(&frame).iter().any(|channel| *channel > 16));
+        let frame = open(&one_frame, hidden, wait)?.context("One-frame file: no picture")?;
+        assert!(
+            red(center(&frame)),
+            "One-frame file showed {:?}",
+            center(&frame)
+        );
+        let frame = open(&album_art, hidden, wait)?.context("Album art: no picture")?;
+        assert!(
+            blue(center(&frame)),
+            "Album art showed {:?}",
+            center(&frame)
+        );
+        // Shown at once too, as when the player sizes the video right away.
+        let frame = open(&one_frame, Duration::ZERO, wait)?.context("One-frame file again")?;
+        assert!(
+            red(center(&frame)),
+            "The last file's frame passed: {:?}",
+            center(&frame)
+        );
+        let quiet = Duration::from_millis(1500);
+        assert!(
+            open(&audio, hidden, quiet)?.is_none(),
+            "Audio claimed a picture"
+        );
+        assert!(
+            open("flickstall://clip", hidden, quiet)?.is_none(),
+            "A stream with nothing decoded claimed a picture"
+        );
+        player.set_property("vd", "flick-unavailable-decoder,-")?;
+        assert!(
+            open(&clip, hidden, quiet)?.is_none(),
+            "An undecodable video claimed a picture"
+        );
+        let tracks = player.cached_snapshot().tracks;
+        let selected = |kind: &str| tracks.iter().any(|t| t.kind == kind && t.selected);
+        assert!(tracks.iter().any(|t| t.kind == "video"), "{tracks:?}");
+        assert!(!selected("video") && selected("audio"), "{tracks:?}");
+        player.set_property("vd", "")?;
+        let frame = open(&clip, hidden, wait)?.context("Clip after recovery")?;
+        assert!(center(&frame).iter().any(|channel| *channel > 16));
         Ok(())
     }
 
@@ -2691,7 +3266,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             for event in player.poll_events() {
-                if let PlayerEvent::Error(error) = event {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                     bail!("{error}");
                 }
             }
@@ -2761,7 +3336,7 @@ mod tests {
             let mut rendered = false;
             while Instant::now() < deadline {
                 for event in player.poll_events() {
-                    if let PlayerEvent::Error(error) = event {
+                    if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                         bail!("{error}");
                     }
                 }
@@ -2929,7 +3504,7 @@ mod tests {
         let mut rendered = 0;
         while rendered < 10 {
             for event in player.poll_events() {
-                if let PlayerEvent::Error(error) = event {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
                     bail!("{error}");
                 }
             }
@@ -2997,8 +3572,10 @@ mod tests {
                                 // the replaced file consumed the resume seek.
                                 player.command(&["seek", "0.5", "absolute+exact"])?;
                             }
-                            PlayerEvent::Error(error) => bail!("{error}"),
-                            PlayerEvent::EndFile => bail!("Replaced file's end event leaked"),
+                            PlayerEvent::Error(error) | PlayerEvent::Failed(error) => {
+                                bail!("{error}")
+                            }
+                            PlayerEvent::EndFile(_) => bail!("Replaced file's end event leaked"),
                             PlayerEvent::OperationCompleted { .. } => {}
                         }
                     }
@@ -3093,8 +3670,8 @@ mod tests {
             for event in player.poll_events() {
                 match event {
                     PlayerEvent::FileLoaded => loaded = true,
-                    PlayerEvent::Error(error) => bail!("{error}"),
-                    PlayerEvent::EndFile | PlayerEvent::OperationCompleted { .. } => {}
+                    PlayerEvent::Error(error) | PlayerEvent::Failed(error) => bail!("{error}"),
+                    PlayerEvent::EndFile(_) | PlayerEvent::OperationCompleted { .. } => {}
                 }
             }
             if let Some(frame) = player.render(321, 181)? {
@@ -3159,9 +3736,11 @@ mod tests {
         while !reported_error || !ended {
             for event in player.poll_events() {
                 match event {
-                    PlayerEvent::Error(_) => reported_error = true,
-                    PlayerEvent::EndFile => ended = true,
-                    PlayerEvent::FileLoaded | PlayerEvent::OperationCompleted { .. } => {}
+                    PlayerEvent::Failed(_) => reported_error = true,
+                    PlayerEvent::EndFile(_) => ended = true,
+                    PlayerEvent::Error(_)
+                    | PlayerEvent::FileLoaded
+                    | PlayerEvent::OperationCompleted { .. } => {}
                 }
             }
             player.render(320, 180)?;

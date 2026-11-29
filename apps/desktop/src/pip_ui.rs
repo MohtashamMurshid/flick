@@ -9,6 +9,7 @@
 //! its frames and asks it to render at this window's size.
 
 use super::*;
+use crate::motion::{self, Fade};
 use gpui::{
     App, WeakEntity, WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
     point, size,
@@ -20,7 +21,9 @@ const PIP_MARGIN: f32 = 24.;
 pub(super) struct PipView {
     flick: WeakEntity<Flick>,
     focus: FocusHandle,
-    hovered: bool,
+    /// The hover controls and their dimmer; reverses from where it is when
+    /// the pointer comes back mid-fade.
+    chrome: Fade,
 }
 
 impl Flick {
@@ -70,10 +73,9 @@ impl Flick {
             });
             let _ = flick.update(cx, |this, cx| {
                 match opened {
-                    Ok(handle) => {
-                        this.pip = Some(handle);
-                        this.show_status("Playing in picture in picture");
-                    }
+                    // The main window's placeholder already says where
+                    // the video went.
+                    Ok(handle) => this.pip = Some(handle),
                     Err(error) => {
                         this.error = Some(format!("Picture in picture could not open. {error:#}"));
                     }
@@ -140,7 +142,7 @@ impl PipView {
         Self {
             flick,
             focus,
-            hovered: false,
+            chrome: Fade::at(0.),
         }
     }
 
@@ -152,21 +154,34 @@ impl PipView {
 }
 
 impl Render for PipView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (frame, playing, title) = self
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (frame, playing, title, mut buffering) = self
             .flick
             .upgrade()
             .map(|flick| {
                 let flick = flick.read(cx);
                 (
-                    flick.video_frame.clone(),
+                    Some(flick.video_frame.clone()),
                     flick.playing(),
                     flick.source().map(Source::title).unwrap_or_default(),
+                    flick.buffering_fade.clone(),
                 )
             })
-            .map(|(frame, playing, title)| (Some(frame), playing, title))
-            .unwrap_or_default();
+            .unwrap_or_else(|| (None, false, String::new(), Fade::at(0.)));
         let t = cx.theme().clone();
+        // Reduce motion turned on mid-fade lands both fades where they are
+        // heading, on this render.
+        if t.reduce_motion {
+            self.chrome.settle();
+            buffering.settle();
+        }
+        // Both fades run on their own clocks; this view asks for its own
+        // frames while they move.
+        let chrome = self.chrome.frame(window);
+        let buffering = buffering.frame(window);
+        // On their way out the controls are inert: no clicks, hovers, or
+        // tooltips. A press then moves the window, as it does elsewhere.
+        let live = self.chrome.target() > 0.;
         let control = |id: &'static str, name: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -176,10 +191,12 @@ impl Render for PipView {
                 .size(px(36.))
                 .rounded_full()
                 .bg(rgba(0x00000099))
-                .hover(|s| s.bg(rgba(0x000000cc)))
-                .cursor_pointer()
-                .tooltip(move |_, cx| cx.new(|_| Hint(label.into())).into())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(live, |d| {
+                    d.hover(|s| s.bg(rgba(0x000000cc)))
+                        .cursor_pointer()
+                        .tooltip(move |_, cx| cx.new(|_| Hint(label.into())).into())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                })
                 .child(icon(name, 18., rgb(0xffffff)))
         };
         div()
@@ -191,10 +208,27 @@ impl Render for PipView {
             .text_color(rgb(0xffffff))
             .track_focus(&self.focus)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.hovered = *hovered;
+                let reduce_motion = cx.theme().reduce_motion;
+                if *hovered {
+                    this.chrome.retarget(1., motion::PANEL_IN, reduce_motion);
+                } else {
+                    this.chrome.retarget(0., motion::PANEL_OUT, reduce_motion);
+                }
                 cx.notify();
             }))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    // A press while the controls fade out counts as the
+                    // pointer coming back.
+                    if this.chrome.target() == 0. {
+                        this.chrome
+                            .retarget(1., motion::PANEL_IN, cx.theme().reduce_motion);
+                        cx.notify();
+                    }
+                    window.start_window_move();
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "space" => this.flick(cx, |flick, cx| {
@@ -207,7 +241,12 @@ impl Render for PipView {
                 cx.stop_propagation();
             }))
             .when_some(frame, |d, frame| d.child(frame))
-            .when(self.hovered, |d| {
+            .when(buffering > 0., |d| {
+                d.child(h_flex().absolute().inset_0().justify_center().child(
+                    player_ui::buffering_pill(&t, "pip-buffering-spinner", 12.).opacity(buffering),
+                ))
+            })
+            .when(self.chrome.visible(), |d| {
                 d.child(
                     v_flex()
                         .absolute()
@@ -215,6 +254,7 @@ impl Render for PipView {
                         .justify_between()
                         .p_2()
                         .bg(rgba(0x00000040))
+                        .opacity(chrome)
                         .child(
                             h_flex()
                                 .gap_2()
@@ -228,10 +268,16 @@ impl Render for PipView {
                                         .child(title),
                                 )
                                 .child(
-                                    control("pip-return", "maximize", "Back to Flick (Esc)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.flick(cx, |flick, cx| flick.close_pip(true, cx))
-                                        })),
+                                    control("pip-return", "maximize", "Back to Flick (Esc)").when(
+                                        live,
+                                        |d| {
+                                            d.on_click(cx.listener(|this, _, _, cx| {
+                                                this.flick(cx, |flick, cx| {
+                                                    flick.close_pip(true, cx)
+                                                })
+                                            }))
+                                        },
+                                    ),
                                 ),
                         )
                         .child(
@@ -245,13 +291,13 @@ impl Render for PipView {
                                         "Play (Space)"
                                     },
                                 )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                .when(live, |d| {
+                                    d.on_click(cx.listener(|this, _, _, cx| {
                                         this.flick(cx, |flick, cx| {
                                             flick.command(&["cycle", "pause"], cx);
                                         })
-                                    },
-                                )),
+                                    }))
+                                }),
                             ),
                         ),
                 )
