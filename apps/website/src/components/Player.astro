@@ -2,79 +2,66 @@
 import SectionHead from "./SectionHead.astro";
 import { onGitHub } from "../consts";
 
-// Rows marked "Have" in docs/IINA_PARITY.md.
-const chips = [
-  "Hardware decoding",
-  "Timeline previews",
-  "Chapters",
-  "A–B loop",
-  "0.25× to 16× speed",
-  "Queue, shuffle, repeat",
-  "Resume positions",
-  "Streaming web links",
-  "Subtitles that load on their own",
-  "OpenSubtitles search",
-  "A second subtitle track",
-  "Subtitle styling",
-  "Audio and subtitle delay",
-  "10-band equalizer",
-  "Volume up to 200%",
-  "Output devices",
-  "Aspect, crop, rotate, flip",
-  "Deinterlacing and color",
-  "Screenshots",
-  { label: "Live Text", note: "macOS" },
-  "Media information",
-  "Picture in picture",
-  "Float on top",
-  "Media keys and Now Playing",
-  "Keeps the display awake",
-  "Phone videos play upright",
-];
-
-// Default keys from the README's shortcut table.
-const keys = [
-  { caps: ["Space"], action: "Play or pause" },
-  { caps: ["←", "→"], action: "Seek 10 seconds" },
-  { caps: ["F"], action: "Fullscreen" },
-  { caps: ["P"], action: "Picture in picture" },
-  { caps: ["S"], action: "Save a screenshot" },
-  { caps: ["B"], action: "A–B loop" },
-  { caps: ["Z", "X"], action: "Subtitle delay" },
-  { caps: ["?"], action: "Every shortcut" },
+// The strongest rows marked "Have" in docs/IINA_PARITY.md, in four groups.
+// `icon` is the inside of a 24×24 stroked SVG.
+const groups = [
+  {
+    title: "Playback",
+    icon: '<circle cx="12" cy="12" r="9"/><path d="m10 8.6 5.4 3.4-5.4 3.4z"/>',
+    items: ["Hardware decoding", "Timeline previews", "Chapters and A–B loops", "0.25× to 16× speed"],
+  },
+  {
+    title: "Subtitles",
+    icon: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 15.5h4m3 0h3M7 12h2m3 0h5"/>',
+    items: ["Load automatically", "OpenSubtitles search", "A second subtitle track", "Styling and delay"],
+  },
+  {
+    title: "Audio",
+    icon: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.2 6.5a8 8 0 0 1 0 11"/>',
+    items: ["10-band equalizer", "Volume up to 200%", "Output devices", "Audio delay"],
+  },
+  {
+    title: "Picture and window",
+    icon: '<rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><rect x="12" y="11.5" width="7" height="5.5" rx="1.2"/>',
+    items: ["Picture in picture", "Float on top", "Aspect ratio, rotate, flip", "Media keys and Now Playing"],
+  },
 ];
 ---
 
 <section class="section player" id="player" aria-labelledby="player-title">
-  <div class="player-grid">
-    <SectionHead id="player-title" eyebrow="The player" title="A full player." quiet="On a par with IINA.">
-      <p class="section-lede">
-        Like IINA, Flick plays through mpv, so it handles nearly anything mpv can, with the platform's hardware decoder when there is one. Most of IINA's player features are here too, on Windows and Linux as well as the Mac.
-      </p>
-      <a class="text-link" href={onGitHub("docs/IINA_PARITY.md")}>Compare with IINA, feature by feature <span aria-hidden="true">→</span></a>
-    </SectionHead>
-    <ul class="chips" aria-label="Player features">
+  <SectionHead id="player-title" eyebrow="The player" title="A full player." quiet="On a par with IINA.">
+    <a class="text-link" href={onGitHub("docs/IINA_PARITY.md")}>Compare with IINA, feature by feature <span aria-hidden="true">→</span></a>
+  </SectionHead>
+
+  <div class="player-layout">
+    <figure class="player-shot">
+      <img
+        src="/images/mac-player-1100.webp"
+        srcset="/images/mac-player-960.webp 960w, /images/mac-player-1100.webp 1100w"
+        sizes="(min-width: 1240px) 640px, (min-width: 1100px) 52vw, 92vw"
+        width="1100"
+        height="720"
+        loading="lazy"
+        alt="Tears of Steel playing in Flick in the macOS style, with the floating controls at the bottom and the Media information panel open, showing the hardware decoder."
+      />
+    </figure>
+
+    <ul class="player-groups">
       {
-        chips.map((chip) =>
-          typeof chip === "string" ? (
-            <li>{chip}</li>
-          ) : (
-            <li>
-              {chip.label} <span class="chip-note">{chip.note}</span>
-            </li>
-          ),
-        )
+        groups.map((group) => (
+          <li class="player-group">
+            <h3>
+              <svg class="group-icon" viewBox="0 0 24 24" aria-hidden="true" set:html={group.icon} />
+              {group.title}
+            </h3>
+            <ul>
+              {group.items.map((item) => (
+                <li>{item}</li>
+              ))}
+            </ul>
+          </li>
+        ))
       }
     </ul>
   </div>
-
-  <ul class="keys" aria-label="A few player shortcuts">
-    {
-      keys.map((key) => (
-        <li>
-          <span class="keycaps">{key.caps.map((cap) => <kbd>{cap}</kbd>)}</span> {key.action}
-        </li>
-      ))
-    }
-  </ul>
 </section>

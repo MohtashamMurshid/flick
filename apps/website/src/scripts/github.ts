@@ -1,5 +1,5 @@
 // Refreshes what the build rendered from GitHub: the star, fork, and commit
-// counts, and the latest release in the download section.
+// counts, and the latest release in the hero and the download section.
 //
 // The page works without this script; it then shows the numbers from the
 // last deploy. A part GitHub doesn't answer (rate limit, network, timeout)
@@ -8,6 +8,7 @@
 
 import { DMG, LATEST_CHECKSUM } from "../consts";
 import { fetchGitHub, formatCount, formatDate, formatSize, versionOf, type Fetched, type Release } from "../lib/github";
+import { setHeroRelease } from "./hero";
 
 const CACHE_KEY = "flick-github-v2";
 const CACHE_MS = 10 * 60 * 1000;
@@ -53,6 +54,7 @@ function setText(id: string, text: string): void {
 }
 
 function showRelease(section: HTMLElement | null, release: Release | null): void {
+  setHeroRelease(release);
   if (!release) {
     if (section) section.dataset.release = "none";
     setHref("[data-release-checksum]", LATEST_CHECKSUM);
