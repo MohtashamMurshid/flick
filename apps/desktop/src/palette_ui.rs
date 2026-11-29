@@ -23,6 +23,9 @@ pub(super) struct Palette {
     scroll: ScrollHandle,
     /// Bring the selection into view on the next render, after arrow keys.
     reveal: Cell<bool>,
+    /// When the searching spinner shows, for the search request it is
+    /// keyed to: after a delay, so a fast answer never flashes it.
+    spinner: RefCell<(u64, crate::motion::Delayed)>,
 }
 
 #[derive(Clone)]
@@ -44,9 +47,9 @@ enum Action {
 }
 
 /// The online section's one state. Each renders differently, and only one
-/// shows at a time.
+/// shows at a time. The search menu under the search field shares it.
 #[derive(Debug)]
-enum Online<'a> {
+pub(super) enum Online<'a> {
     /// Not searched for this text yet: offer to.
     Offer,
     /// Running. Results that have arrived are listed above the spinner.
@@ -63,7 +66,7 @@ enum Online<'a> {
 /// The online section for the typed text, from the search's state. Results
 /// for an older search are never shown: `searched` is false unless the last
 /// search was for exactly this text.
-fn online_state<'a>(
+pub(super) fn online_state<'a>(
     searched: bool,
     searching: bool,
     results: Option<&'a flick::catalog::SearchResults>,
@@ -120,6 +123,7 @@ impl Flick {
             online: None,
             scroll: ScrollHandle::new(),
             reveal: Cell::new(false),
+            spinner: RefCell::default(),
         });
         self.palette_input
             .update(cx, |input, cx| input.set_value("", cx));
@@ -638,6 +642,21 @@ impl Flick {
         let palette = self.palette.as_ref()?;
         let t = cx.theme().clone();
         let query = self.palette_query(cx);
+        let online = self.palette_online(&query);
+        // The spinner waits, keyed to this request, so a fast answer never
+        // flashes it; the words say "Searching online…" from the start.
+        let spinning = {
+            let mut spinner = palette.spinner.borrow_mut();
+            if spinner.0 != self.search_generation {
+                *spinner = (self.search_generation, Default::default());
+            }
+            let busy = matches!(online, Some(Online::Searching(_)));
+            let shown = spinner.1.update(busy);
+            if busy && spinner.1.pending() {
+                window.request_animation_frame();
+            }
+            busy && shown
+        };
         let items = self.palette_items(cx);
         let selected = palette.selected.min(items.len().saturating_sub(1));
         let viewport = window.viewport_size();
@@ -676,16 +695,19 @@ impl Flick {
             .py_1p5();
         // A search running or finished empty is a line in the Online
         // section, between its results and the commands, never a row.
-        let online_note = match self.palette_online(&query) {
+        let online_note = match online {
             Some(Online::Searching(_)) => Some(
                 h_flex()
                     .gap_2()
-                    .child(super::chrome_ui::spinner(
-                        &t,
-                        "palette-searching",
-                        14.,
-                        t.muted,
-                    ))
+                    // Its room is kept while it waits, so the words don't move.
+                    .child(div().flex_none().size(px(14.)).when(spinning, |d| {
+                        d.child(super::chrome_ui::spinner(
+                            &t,
+                            ("palette-searching", self.search_generation),
+                            14.,
+                            t.muted,
+                        ))
+                    }))
                     .child("Searching online…"),
             ),
             Some(Online::NoResults) => Some(h_flex().child(format!(

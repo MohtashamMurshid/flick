@@ -801,15 +801,15 @@ impl Flick {
         let t = cx.theme();
         let mut actions = h_flex().gap_2().justify_end();
         if !view.working {
-            actions = actions.child(self.button(
+            actions = actions.child(self.dialog_button(
                 "library-delete-close",
-                None,
                 if view.confirm || view.checking {
                     "Cancel"
                 } else {
                     "Close"
                 },
                 false,
+                motion,
                 cx,
                 |this, window, cx| {
                     this.library_files_state.dialog = None;
@@ -819,11 +819,11 @@ impl Flick {
             ));
         }
         if view.confirm {
-            actions = actions.child(self.button(
+            actions = actions.child(self.dialog_button(
                 "library-delete-confirm",
-                None,
                 "Move to Trash",
                 true,
+                motion,
                 cx,
                 |this, window, cx| this.confirm_library_delete(window, cx),
             ));

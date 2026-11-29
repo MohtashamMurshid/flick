@@ -842,7 +842,7 @@ impl Flick {
             presented: (0, Instant::now()),
             controls_changes: 0,
             controls_changed_at: Instant::now(),
-            overlays: Default::default(),
+            overlays: overlays_ui::Overlays::new(window, cx),
             transfers_known: false,
             transfer_roots: None,
             transfer_availability: crate::services::TransferAvailability::Checking,
@@ -2145,7 +2145,6 @@ impl Flick {
         if self.source().is_none() || !self.file_loaded || self.pip.is_some() {
             return;
         }
-        self.overlays.keyboard_input = false;
         let delta = event.delta.pixel_delta(px(crate::model::SCROLL_LINE));
         let (x, y) = (f32::from(delta.x), f32::from(delta.y));
         let horizontal = x.abs() > y.abs();
@@ -2503,10 +2502,6 @@ impl Flick {
             .is_some_and(|(_, shown)| shown.elapsed() >= self.status_for)
         {
             self.status = None;
-            cx.notify();
-        }
-        if self.overlays.toast.faded(Instant::now()) {
-            // Remove the toast that just finished fading out.
             cx.notify();
         }
         if !self.controls_shown
@@ -3752,13 +3747,6 @@ impl Render for Flick {
             .font_family(t.font.clone())
             .text_size(t.font(t.text_size))
             .track_focus(&self.focus)
-            // Which input came last decides whether what it opens animates.
-            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, _| {
-                this.overlays.keyboard_input = true;
-            }))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
-                this.overlays.keyboard_input = false;
-            }))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(
                 MouseButton::Left,
@@ -3771,7 +3759,6 @@ impl Render for Flick {
             )
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 this.pointer_moved_at = Instant::now();
-                this.overlays.keyboard_input = false;
                 if !this.controls_shown {
                     this.set_controls_shown(true);
                     cx.notify();
@@ -3800,13 +3787,17 @@ impl Render for Flick {
                 }),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                if this.view == View::Library {
+                if this.drop_adds_to_library() {
                     this.import_paths(paths.paths().to_vec(), window, cx);
                 } else if let Some(path) = paths.paths().first() {
                     this.open(path.clone(), window, cx);
                 }
             }))
+            // First, so nothing sits between the root's hit area and this.
+            .children(self.drop_probe(cx))
             .child(content)
+            // Which input came last decides whether what it opens animates.
+            .child(self.pointer_watch())
             .children(self.toast_host(window, cx))
             .children(self.drop_target(cx))
             .children(self.card_menu_panel(cx))

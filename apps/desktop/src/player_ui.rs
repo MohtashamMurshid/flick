@@ -6,7 +6,7 @@ use super::{
 };
 use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_PRESETS};
 use crate::video_adjust::{ASPECTS, CROPS, Color};
-use gpui::{AnyElement, FontWeight, Rgba, anchored, linear_color_stop, linear_gradient, point};
+use gpui::{AnyElement, FontWeight, Rgba, linear_color_stop, linear_gradient, point};
 
 /// Fraction of the video's duration at `time`, for timeline markers.
 fn timeline_fraction(time: f64, duration: f64) -> f32 {
@@ -181,26 +181,19 @@ impl Flick {
                 .child(panel);
             return self.panel_entrance(mount, SLIDE);
         }
-        let trigger = self.overlays.panel_trigger.get();
-        if trigger.size.width <= px(0.) {
-            // The title bar hasn't been drawn yet: its usual place.
-            let mount = div()
-                .absolute()
-                .right(px(16.))
-                .top(px(t.titlebar_height.max(44.) + 8.))
-                .child(panel);
-            return self.panel_entrance(mount, -SLIDE);
-        }
-        // Window coordinates, so a client-side window frame doesn't shift
-        // it. GPUI snaps only what overflows the window, so keep the margin
-        // here when the buttons reach the window's edge.
-        let right = trigger.right().min(window.viewport_size().width - px(8.));
-        anchored()
-            .anchor(gpui::Corner::TopRight)
-            .position(point(right, trigger.bottom() + px(6.)))
-            .snap_to_window_with_margin(px(8.))
-            .child(self.panel_entrance(div().child(panel), -SLIDE))
-            .into_any_element()
+        // Placed from where the title bar's buttons are laid out in this
+        // same frame (the title bar is drawn before the panel), so a resize
+        // never shows it at the old place first. While the title bar isn't
+        // drawn, its usual place.
+        let fallback = point(
+            window.viewport_size().width - px(16.),
+            px(t.titlebar_height.max(44.) + 8.),
+        );
+        super::overlays_ui::under_trigger(
+            self.overlays.panel_trigger.clone(),
+            fallback,
+            self.panel_entrance(div().child(panel), -SLIDE),
+        )
     }
 
     /// A panel's entrance, keyed on its opening, or the panel as it is when
@@ -488,9 +481,12 @@ impl Flick {
             .relative()
             .gap_1()
             .child(
-                canvas(move |bounds, _, _| trigger.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
+                canvas(
+                    move |bounds, _, _| trigger.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
             )
             .child(queue)
             .child(info)

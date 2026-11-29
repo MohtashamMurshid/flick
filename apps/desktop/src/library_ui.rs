@@ -2,9 +2,10 @@
 
 use super::{
     chrome_ui::{
-        dialog, flat_placeholder, glass_group, group, menu_item, notice, popover, row,
-        section_title, thumbnail,
+        capped_notice, dialog, flat_placeholder, glass_group, group, menu_item, notice, popover,
+        row, section_title, thumbnail,
     },
+    palette_ui::{Online, online_state},
     *,
 };
 use crate::store::Sort;
@@ -659,21 +660,20 @@ impl Flick {
             return;
         }
         // The search menu says how many characters an online search needs.
-        if query.chars().count() < MIN_ONLINE_QUERY {
+        if query.chars().count() < MIN_ONLINE_QUERY || self.quitting {
             return;
         }
         self.search_generation += 1;
-        self.searching = true;
         self.search_results = None;
-        self.search_error = None;
         self.error = None;
-        self.send(
-            ServiceCommand::Search {
-                generation: self.search_generation,
-                query,
-            },
-            cx,
-        );
+        let sent = self.services.send(ServiceCommand::Search {
+            generation: self.search_generation,
+            query,
+        });
+        // A search that never reached the services is over: it shows where
+        // it started, as failed with Try Again, instead of searching forever.
+        (self.searching, self.search_error) = submitted(sent);
+        cx.notify();
     }
 
     /// Resolves a torrent on the Save to choice for torrents: this Mac or
@@ -2016,8 +2016,10 @@ impl Flick {
         let transfers_opacity = overlays
             .transfers_notice
             .opacity(crate::motion::NOTICE_IN, now);
+        // Its words scroll past a few lines, so long details (many files
+        // that couldn't be added) never push the page or Dismiss away.
         let error = self.error.clone().map(|error| {
-            notice(&t, true, error)
+            capped_notice(&t, true, "error-details", error, t.font(ERROR_DETAILS_MAX))
                 .opacity(error_opacity)
                 .child(
                     self.icon_button("dismiss-error", "x", "Dismiss", cx, |this, w, cx| {
@@ -2557,47 +2559,60 @@ impl Flick {
                     );
                 }
                 entries.push(heading("Online"));
-                match &self.search_results {
-                    None if self.searching => {
-                        entries.push(note("Searching for videos online…".into(), t.muted))
-                    }
-                    None if query.chars().count() < MIN_ONLINE_QUERY => entries.push(note(
+                // One state at a time, as in the command center.
+                let online = search_menu_online(
+                    query,
+                    self.searching,
+                    self.search_results.as_ref(),
+                    self.search_error.as_deref(),
+                );
+                match online {
+                    None => entries.push(note(
                         "Type at least 3 characters to search online.".into(),
                         t.muted,
                     )),
-                    None => {
-                        if let Some(error) = &self.search_error {
-                            entries.push(note(error.clone().into(), t.danger));
-                        }
+                    Some(Online::Offer) => item(
+                        &mut entries,
+                        tile("search"),
+                        format!("Search online for “{query}”").into(),
+                        None,
+                        "Search",
+                        Rc::new(|this, _, cx| this.search(cx)),
+                    ),
+                    Some(Online::Failed(reason)) => {
+                        entries.push(note(reason.into(), t.danger));
                         item(
                             &mut entries,
                             tile("search"),
-                            if self.search_error.is_some() {
-                                "Try again".into()
-                            } else {
-                                format!("Search online for “{query}”").into()
-                            },
+                            "Try again".into(),
                             None,
                             "Search",
                             Rc::new(|this, _, cx| this.search(cx)),
                         );
                     }
-                    Some(results) => {
-                        if !results.unavailable.is_empty() {
+                    Some(Online::NoResults) => {
+                        entries.push(note("No videos found. Try another title.".into(), t.muted))
+                    }
+                    Some(Online::Searching(results) | Online::Found(results)) => {
+                        let searching = matches!(online, Some(Online::Searching(_)));
+                        // Found with some sources down: say which, beside
+                        // what the others found.
+                        let unavailable = self
+                            .search_results
+                            .as_ref()
+                            .map(|results| results.unavailable.as_slice())
+                            .unwrap_or_default();
+                        if !searching && !unavailable.is_empty() {
                             entries.push(note(
                                 format!(
                                     "Unavailable sources: {}. Try again or paste a magnet link.",
-                                    results.unavailable.join(", ")
+                                    unavailable.join(", ")
                                 )
                                 .into(),
                                 t.muted,
                             ));
                         }
-                        if results.items.is_empty() && results.unavailable.is_empty() {
-                            entries
-                                .push(note("No videos found. Try another title.".into(), t.muted));
-                        }
-                        for result in &results.items {
+                        for result in results {
                             let source = result.clone();
                             item(
                                 &mut entries,
@@ -2611,8 +2626,15 @@ impl Flick {
                                 }),
                             );
                         }
-                        if self.searching {
-                            entries.push(note("Still searching…".into(), t.muted));
+                        if searching {
+                            entries.push(note(
+                                if results.is_empty() {
+                                    "Searching for videos online…".into()
+                                } else {
+                                    "Still searching…".into()
+                                },
+                                t.muted,
+                            ));
                         }
                     }
                 }
@@ -4659,10 +4681,18 @@ impl Flick {
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = cx.theme().clone();
+        // A closed copy fading out only draws, so its list doesn't scroll.
+        let closing = matches!(motion, super::overlays_ui::DialogMotion::Closing(_));
         let mut files = v_flex()
             .id("transfer-delete-files")
             .max_h(px(180.))
-            .overflow_y_scroll()
+            .map(|files| {
+                if closing {
+                    files.overflow_hidden()
+                } else {
+                    files.overflow_y_scroll()
+                }
+            })
             .overflow_x_hidden()
             .gap_1()
             .p_2()
@@ -4703,25 +4733,25 @@ impl Flick {
         let actions = h_flex()
             .gap_2()
             .justify_end()
-            .child(self.button(
+            .child(self.dialog_button(
                 TRANSFER_DELETE_CANCEL,
-                None,
                 if pending.sending { "Close" } else { "Cancel" },
                 false,
+                motion,
                 cx,
                 |this, window, cx| this.cancel_transfer_delete(window, cx),
             ))
             // Red, not the accent: the safe choice is the one that looks chosen.
             .child(
-                self.button(
+                self.dialog_button(
                     TRANSFER_DELETE_CONFIRM,
-                    None,
                     if pending.sending {
                         "Deleting…"
                     } else {
                         "Delete Files"
                     },
                     false,
+                    motion,
                     cx,
                     |this, window, cx| this.confirm_transfer_delete(window, cx),
                 )
@@ -4888,6 +4918,34 @@ pub(super) struct PendingDelete {
 
 /// Online search needs this many characters.
 const MIN_ONLINE_QUERY: usize = 3;
+/// The pinned error's words scroll past this height, about five lines.
+const ERROR_DETAILS_MAX: f32 = 100.;
+
+/// Whether a search is running once it was handed to the services, and
+/// its failure when it never got there: a request that can't be sent ends
+/// at once, failed, rather than searching forever.
+fn submitted(sent: Result<(), String>) -> (bool, Option<String>) {
+    match sent {
+        Ok(()) => (true, None),
+        Err(error) => (false, Some(error)),
+    }
+}
+
+/// The search menu's online section for the typed text, or `None` while
+/// it is too short to search. Editing the text clears the last search, so
+/// what is left always belongs to this text.
+fn search_menu_online<'a>(
+    query: &str,
+    searching: bool,
+    results: Option<&'a flick::catalog::SearchResults>,
+    error: Option<&str>,
+) -> Option<Online<'a>> {
+    if query.chars().count() < MIN_ONLINE_QUERY {
+        return None;
+    }
+    let searched = searching || results.is_some() || error.is_some();
+    Some(online_state(searched, searching, results, error))
+}
 /// Library matches listed under the search field.
 const SEARCH_MENU_MATCHES: usize = 5;
 
@@ -5196,10 +5254,69 @@ mod tests {
     }
 
     use super::{
-        FocusSlot, GridStep, LibraryUiState, POSTER_CACHE_CAPACITY, PosterLru, VideoFilter,
-        action_id, card_tab_target, first_visible_row, grid_row_range, scroll_key_offset,
-        search_menu_step, tab_target, validate_library_files, video_id,
+        FocusSlot, GridStep, LibraryUiState, Online, POSTER_CACHE_CAPACITY, PosterLru, VideoFilter,
+        action_id, card_tab_target, first_visible_row, grid_row_range, online_state,
+        scroll_key_offset, search_menu_online, search_menu_step, submitted, tab_target,
+        validate_library_files, video_id,
     };
+
+    #[test]
+    fn the_search_menu_shows_one_online_state_at_a_time() {
+        use flick::catalog::SearchResults;
+        let empty = SearchResults {
+            items: Vec::new(),
+            unavailable: Vec::new(),
+        };
+        // Too short to search: says so.
+        assert!(search_menu_online("ab", false, None, None).is_none());
+        // Not searched yet: offers to.
+        assert!(matches!(
+            search_menu_online("abc", false, None, None),
+            Some(Online::Offer)
+        ));
+        // Running with an empty partial answer: searching only, never
+        // "No videos found" beside "Still searching…".
+        assert!(matches!(
+            search_menu_online("abc", true, Some(&empty), None),
+            Some(Online::Searching([]))
+        ));
+        // Finished empty: nothing found, and no longer searching.
+        assert!(matches!(
+            search_menu_online("abc", false, Some(&empty), None),
+            Some(Online::NoResults)
+        ));
+        // Failed: the reason, with Try Again.
+        assert!(matches!(
+            search_menu_online("abc", false, None, Some("offline")),
+            Some(Online::Failed(reason)) if reason == "offline"
+        ));
+    }
+
+    #[test]
+    fn a_failed_search_submit_ends_searching() {
+        let (searching, error) = submitted(Err(
+            "Downloads are unavailable. Restart Flick to try again.".into(),
+        ));
+        assert!(!searching);
+        // The command center, which searched for this text, shows the
+        // failure with Try Again instead of "Searching online…".
+        assert!(matches!(
+            online_state(true, searching, None, error.as_deref()),
+            Online::Failed(reason) if reason.contains("unavailable")
+        ));
+        // So does the menu under the search field.
+        assert!(matches!(
+            search_menu_online("big buck", searching, None, error.as_deref()),
+            Some(Online::Failed(_))
+        ));
+        // A request that got there is searching until its answer.
+        let (searching, error) = submitted(Ok(()));
+        assert!(searching && error.is_none());
+        assert!(matches!(
+            online_state(true, searching, None, None),
+            Online::Searching([])
+        ));
+    }
 
     #[test]
     fn search_menu_arrows_enter_move_and_leave_through_the_field() {

@@ -264,6 +264,22 @@ pub(super) fn button_frame(t: &Theme, el: Stateful<Div>, look: &ButtonLook) -> S
         })
 }
 
+/// A text button's look with nothing behind it: no focus, click, hover, or
+/// cursor, and no hit area. It takes [`button_frame`]'s base style and
+/// leaves out its hover style, which would give it a hit area.
+pub(super) fn inert_button(
+    t: &Theme,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    primary: bool,
+) -> Stateful<Div> {
+    let look = button_look(t, primary);
+    let mut framed = button_frame(t, div().id("inert-button"), &look);
+    let mut face = div().id(id);
+    *face.style() = framed.style().clone();
+    face.child(t.case(label))
+}
+
 /// The corner radius of one segment, for its focus ring.
 pub(super) fn segment_radius(t: &Theme) -> f32 {
     match t.style {
@@ -840,6 +856,27 @@ impl Flick {
             .when_some(icon_name, |d, name| d.child(icon(name, 16., fg)))
             .child(t.case(label));
         self.focusable(el, &id, None, t.radius, (0., 0.), cx)
+    }
+
+    /// A dialog's action: a button while the dialog is open, and the same
+    /// look with nothing behind it while a closed copy fades out, so the
+    /// copy has no tab stop, click, hover, or cursor. GPUI clicks a focused
+    /// control on key-up, so a live button there could still act.
+    pub(super) fn dialog_button(
+        &self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        primary: bool,
+        motion: DialogMotion,
+        cx: &Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        match motion {
+            DialogMotion::Closing(_) => inert_button(cx.theme(), id, label, primary),
+            DialogMotion::Enter(_) | DialogMotion::Static => {
+                self.button(id, None, label, primary, cx, on_click)
+            }
+        }
     }
 
     /// A borderless icon button with a tooltip.
@@ -1644,9 +1681,11 @@ impl Flick {
 /// A modal dialog: a dimmed backdrop that takes every click and scroll,
 /// and a panel with a title, body, and right-aligned actions.
 ///
-/// With [`DialogMotion::Enter`], the dimmer and panel fade in and the panel
-/// rises a few pixels into place. With [`DialogMotion::Closing`], it is a
-/// closed dialog fading out: inert, with clicks passing to the window.
+/// With [`DialogMotion::Enter`], the dimmer and panel fade in where they
+/// rest: dialogs stay centered. With [`DialogMotion::Closing`], it is a
+/// closed dialog fading out. It only draws: no cover, handlers, or focus, so
+/// clicks, scrolls, and keys reach the window beneath. Its caller draws the
+/// actions with [`Flick::dialog_button`] and the body without hit areas.
 pub(super) fn dialog(
     t: &Theme,
     id: &'static str,
@@ -1655,7 +1694,6 @@ pub(super) fn dialog(
     actions: Div,
     motion: DialogMotion,
 ) -> AnyElement {
-    use gpui::{Animation, AnimationExt};
     let title = t.case(title);
     // Kumo dims with its recessed color and places dialogs near the top;
     // the others center them over black.
@@ -1769,22 +1807,6 @@ pub(super) fn dialog(
             .children(body)
             .child(actions),
     };
-    let closing = matches!(motion, DialogMotion::Closing(_));
-    let panel = match motion {
-        DialogMotion::Enter => crate::motion::Shift::new(panel)
-            .with_animation(
-                ElementId::NamedInteger(id.into(), 1),
-                Animation::new(crate::motion::DIALOG_IN).with_easing(crate::motion::ease_out()),
-                |panel, v| panel.offset(0., crate::motion::SLIDE * (1. - v)),
-            )
-            .into_any_element(),
-        // On its way out a cover takes the pointer from the buttons.
-        DialogMotion::Closing(_) => panel
-            .relative()
-            .child(div().absolute().inset_0().occlude())
-            .into_any_element(),
-        DialogMotion::Static => panel.into_any_element(),
-    };
     let overlay = div()
         .id(id)
         .absolute()
@@ -1795,21 +1817,19 @@ pub(super) fn dialog(
         .justify_center()
         .when(t.style == Style::Cloudflare, |d| d.items_start().pt_16())
         .bg(backdrop);
-    let overlay = if closing {
-        // Focus has already left; keys that find it anyway do nothing.
-        overlay.capture_key_down(|_, _, cx| cx.stop_propagation())
-    } else {
-        overlay
+    let overlay = match motion {
+        DialogMotion::Closing(_) => overlay,
+        DialogMotion::Enter(_) | DialogMotion::Static => overlay
             .occlude()
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
     }
     .child(panel);
     let overlay = match motion {
-        DialogMotion::Enter => crate::motion::enter(
+        DialogMotion::Enter(generation) => crate::motion::enter(
             overlay,
-            ElementId::NamedInteger(id.into(), 0),
+            ElementId::NamedInteger(format!("{id}-in").into(), generation),
             crate::motion::DIALOG_IN,
             0.,
             false,
@@ -1988,6 +2008,38 @@ pub(super) fn spinner(
 /// An inline message: an InfoBar on Windows, Kumo's Banner, Geist's Note,
 /// Lemon UI's LemonBanner, or a banner elsewhere.
 pub(super) fn notice(t: &Theme, error: bool, text: impl Into<SharedString>) -> Div {
+    notice_frame(t, error, notice_text(t).child(text.into()))
+}
+
+/// A notice whose words scroll past `max_height`, so a long message (many
+/// files that couldn't be added) never pushes what follows, or the
+/// notice's own buttons, out of reach.
+pub(super) fn capped_notice(
+    t: &Theme,
+    error: bool,
+    id: &'static str,
+    text: impl Into<SharedString>,
+    max_height: Pixels,
+) -> Div {
+    notice_frame(
+        t,
+        error,
+        notice_text(t)
+            .id(id)
+            .max_h(max_height)
+            .overflow_y_scroll()
+            .child(text.into()),
+    )
+}
+
+fn notice_text(t: &Theme) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .text_size(t.font(t.text_size - 1.))
+}
+
+fn notice_frame(t: &Theme, error: bool, text: impl IntoElement) -> Div {
     let tone = if error { t.danger } else { t.accent };
     let tint = |alpha: f32| Rgba { a: alpha, ..tone };
     let (tint, border, radius, icon_color) = match t.style {
@@ -2027,13 +2079,7 @@ pub(super) fn notice(t: &Theme, error: bool, text: impl Into<SharedString>) -> D
             16.,
             icon_color,
         ))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .text_size(t.font(t.text_size - 1.))
-                .child(text.into()),
-        )
+        .child(text)
 }
 
 /// A keyboard shortcut hint, such as ⌘K.
