@@ -24,8 +24,64 @@ pub(super) struct Palette {
     /// Bring the selection into view on the next render, after arrow keys.
     reveal: Cell<bool>,
     /// When the searching spinner shows, for the search request it is
-    /// keyed to: after a delay, so a fast answer never flashes it.
-    spinner: RefCell<(u64, crate::motion::Delayed)>,
+    /// keyed to.
+    spinner: RefCell<SearchSpinner>,
+}
+
+/// The searching spinner for one search request. It shows after
+/// [`crate::motion::LOADING_DELAY`], so a fast answer never flashes it, and
+/// once shown stays at least [`crate::motion::LOADING_MIN`], beside the
+/// results if they arrive sooner, so it never flashes for a frame either.
+/// The results themselves are never held back.
+#[derive(Debug, Default)]
+struct SearchSpinner {
+    generation: u64,
+    started: Option<Instant>,
+    shown: Option<Instant>,
+    /// When the timer already scheduled wakes the palette.
+    wake: Option<Instant>,
+}
+
+impl SearchSpinner {
+    /// Follows search `generation` for this frame: whether the spinner
+    /// shows, and when that could next change by time alone.
+    fn follow(&mut self, generation: u64, busy: bool, now: Instant) -> (bool, Option<Instant>) {
+        use crate::motion::{LOADING_DELAY, LOADING_MIN};
+        if generation != self.generation {
+            *self = Self {
+                generation,
+                ..Self::default()
+            };
+        }
+        if busy {
+            let started = *self.started.get_or_insert(now);
+            if self.shown.is_none() && now.saturating_duration_since(started) >= LOADING_DELAY {
+                self.shown = Some(now);
+            }
+        } else {
+            self.started = None;
+            if self
+                .shown
+                .is_some_and(|shown| now.saturating_duration_since(shown) >= LOADING_MIN)
+            {
+                self.shown = None;
+            }
+        }
+        let next = match (self.started, self.shown) {
+            (Some(started), None) => Some(started + LOADING_DELAY),
+            (None, Some(shown)) => Some(shown + LOADING_MIN),
+            _ => None,
+        };
+        (self.shown.is_some(), next)
+    }
+
+    /// Whether a wake at `at` still has to be scheduled. Notes it as
+    /// scheduled, so each wait sets one timer.
+    fn schedule(&mut self, at: Instant) -> bool {
+        let new = self.wake != Some(at);
+        self.wake = Some(at);
+        new
+    }
 }
 
 #[derive(Clone)]
@@ -646,16 +702,26 @@ impl Flick {
         // The spinner waits, keyed to this request, so a fast answer never
         // flashes it; the words say "Searching online…" from the start.
         let spinning = {
-            let mut spinner = palette.spinner.borrow_mut();
-            if spinner.0 != self.search_generation {
-                *spinner = (self.search_generation, Default::default());
-            }
             let busy = matches!(online, Some(Online::Searching(_)));
-            let shown = spinner.1.update(busy);
-            if busy && spinner.1.pending() {
-                window.request_animation_frame();
+            let mut spinner = palette.spinner.borrow_mut();
+            let (shown, next) = spinner.follow(self.search_generation, busy, Instant::now());
+            // One wake for when it could next change, not a frame each frame.
+            if let Some(at) = next
+                && spinner.schedule(at)
+            {
+                let generation = self.search_generation;
+                cx.spawn(async move |this, cx| {
+                    let wait = at.saturating_duration_since(Instant::now());
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.search_generation == generation && this.palette.is_some() {
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
             }
-            busy && shown
+            shown
         };
         let items = self.palette_items(cx);
         let selected = palette.selected.min(items.len().saturating_sub(1));
@@ -694,25 +760,29 @@ impl Flick {
             .px_2()
             .py_1p5();
         // A search running or finished empty is a line in the Online
-        // section, between its results and the commands, never a row.
+        // section, between its results and the commands, never a row. The
+        // spinner's room is kept on it, so its words never move.
+        let slot = || {
+            div().flex_none().size(px(14.)).when(spinning, |d| {
+                d.child(super::chrome_ui::spinner(
+                    &t,
+                    ("palette-searching", self.search_generation),
+                    14.,
+                    t.muted,
+                ))
+            })
+        };
         let online_note = match online {
-            Some(Online::Searching(_)) => Some(
-                h_flex()
-                    .gap_2()
-                    // Its room is kept while it waits, so the words don't move.
-                    .child(div().flex_none().size(px(14.)).when(spinning, |d| {
-                        d.child(super::chrome_ui::spinner(
-                            &t,
-                            ("palette-searching", self.search_generation),
-                            14.,
-                            t.muted,
-                        ))
-                    }))
-                    .child("Searching online…"),
-            ),
-            Some(Online::NoResults) => Some(h_flex().child(format!(
+            Some(Online::Searching(_)) => {
+                Some(h_flex().gap_2().child(slot()).child("Searching online…"))
+            }
+            Some(Online::NoResults) => Some(h_flex().gap_2().child(slot()).child(format!(
                 "Nothing found online for “{query}”. Try another title, or paste a YouTube, X, or magnet link."
             ))),
+            // The search ended just after the spinner appeared: the results
+            // show, and the spinner stays beside them, alone in its room,
+            // for the rest of its minimum.
+            Some(Online::Found(_) | Online::Failed(_)) if spinning => Some(h_flex().child(slot())),
             _ => None,
         }
         .map(|note| {
@@ -913,7 +983,50 @@ impl Flick {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::motion::{LOADING_DELAY, LOADING_MIN};
     use flick::catalog::{SearchResult, SearchResults};
+
+    #[test]
+    fn the_search_spinner_waits_then_stays_its_minimum_beside_results() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut spinner = SearchSpinner::default();
+        // A search starts: nothing yet, and one wake for when the wait ends.
+        assert_eq!(
+            spinner.follow(1, true, t0),
+            (false, Some(t0 + LOADING_DELAY))
+        );
+        assert!(spinner.schedule(t0 + LOADING_DELAY));
+        // Frames during the wait schedule nothing more.
+        let (shown, next) = spinner.follow(1, true, t0 + ms(100));
+        assert!(!shown);
+        assert!(!spinner.schedule(next.expect("still waiting")));
+        // It appears when the wait ends.
+        let appeared = t0 + LOADING_DELAY;
+        assert_eq!(spinner.follow(1, true, appeared), (true, None));
+        // The results arrive a frame later: they show at once (the search
+        // isn't busy any more), and the spinner stays its minimum.
+        assert_eq!(
+            spinner.follow(1, false, appeared + ms(16)),
+            (true, Some(appeared + LOADING_MIN))
+        );
+        assert!(spinner.schedule(appeared + LOADING_MIN));
+        assert!(spinner.follow(1, false, appeared + LOADING_MIN - ms(1)).0);
+        assert_eq!(
+            spinner.follow(1, false, appeared + LOADING_MIN),
+            (false, None)
+        );
+        // A fast answer never shows it.
+        let mut fast = SearchSpinner::default();
+        fast.follow(2, true, t0);
+        assert_eq!(fast.follow(2, false, t0 + ms(120)), (false, None));
+        // Each search request waits from its own start.
+        let later = t0 + ms(2000);
+        assert_eq!(
+            spinner.follow(3, true, later),
+            (false, Some(later + LOADING_DELAY))
+        );
+    }
 
     fn result(name: &str) -> SearchResult {
         SearchResult {

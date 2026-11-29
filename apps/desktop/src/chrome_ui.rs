@@ -849,7 +849,8 @@ impl Flick {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.control_pressed = true),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.overlays.clicked(event);
                 cx.stop_propagation();
                 on_click(this, window, cx);
             }))
@@ -873,9 +874,7 @@ impl Flick {
     ) -> Stateful<Div> {
         match motion {
             DialogMotion::Closing(_) => inert_button(cx.theme(), id, label, primary),
-            DialogMotion::Enter(_) | DialogMotion::Static => {
-                self.button(id, None, label, primary, cx, on_click)
-            }
+            DialogMotion::Open(_) => self.button(id, None, label, primary, cx, on_click),
         }
     }
 
@@ -972,7 +971,8 @@ impl Flick {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.control_pressed = true),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.overlays.clicked(event);
                 cx.stop_propagation();
                 on_click(this, window, cx);
             }))
@@ -1022,7 +1022,8 @@ impl Flick {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.control_pressed = true),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.overlays.clicked(event);
                 cx.stop_propagation();
                 on_click(this, window, cx);
             }))
@@ -1681,11 +1682,12 @@ impl Flick {
 /// A modal dialog: a dimmed backdrop that takes every click and scroll,
 /// and a panel with a title, body, and right-aligned actions.
 ///
-/// With [`DialogMotion::Enter`], the dimmer and panel fade in where they
-/// rest: dialogs stay centered. With [`DialogMotion::Closing`], it is a
-/// closed dialog fading out. It only draws: no cover, handlers, or focus, so
-/// clicks, scrolls, and keys reach the window beneath. Its caller draws the
-/// actions with [`Flick::dialog_button`] and the body without hit areas.
+/// The dimmer and panel fade together where they rest, at the opacity
+/// `motion` carries: dialogs stay centered. With [`DialogMotion::Closing`],
+/// it is a closed dialog fading out. It only draws: no cover, handlers, or
+/// focus, so clicks, scrolls, and keys reach the window beneath. Its caller
+/// draws the actions with [`Flick::dialog_button`] and the body without hit
+/// areas.
 pub(super) fn dialog(
     t: &Theme,
     id: &'static str,
@@ -1817,32 +1819,20 @@ pub(super) fn dialog(
         .justify_center()
         .when(t.style == Style::Cloudflare, |d| d.items_start().pt_16())
         .bg(backdrop);
-    let overlay = match motion {
-        DialogMotion::Closing(_) => overlay,
-        DialogMotion::Enter(_) | DialogMotion::Static => overlay
-            .occlude()
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
-    }
-    .child(panel);
-    let overlay = match motion {
-        DialogMotion::Enter(generation) => crate::motion::enter(
-            overlay,
-            ElementId::NamedInteger(format!("{id}-in").into(), generation),
-            crate::motion::DIALOG_IN,
-            0.,
-            false,
+    let (overlay, opacity) = match motion {
+        DialogMotion::Closing(opacity) => (overlay, opacity),
+        DialogMotion::Open(opacity) => (
+            overlay
+                .occlude()
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
+            opacity,
         ),
-        DialogMotion::Closing(generation) => crate::motion::exit(
-            overlay,
-            ElementId::NamedInteger(format!("{id}-out").into(), generation),
-            crate::motion::DIALOG_OUT,
-            0.,
-            false,
-        ),
-        DialogMotion::Static => overlay.into_any_element(),
     };
+    let overlay = overlay
+        .child(panel)
+        .when(opacity < 1., |d| d.opacity(opacity));
     // Deferred above menus, tooltips, and the command center, which are
     // deferred too, so nothing can be clicked over a dialog.
     deferred(overlay).with_priority(5).into_any_element()
@@ -2018,6 +2008,7 @@ pub(super) fn capped_notice(
     t: &Theme,
     error: bool,
     id: &'static str,
+    scroll: &gpui::ScrollHandle,
     text: impl Into<SharedString>,
     max_height: Pixels,
 ) -> Div {
@@ -2028,6 +2019,7 @@ pub(super) fn capped_notice(
             .id(id)
             .max_h(max_height)
             .overflow_y_scroll()
+            .track_scroll(scroll)
             .child(text.into()),
     )
 }

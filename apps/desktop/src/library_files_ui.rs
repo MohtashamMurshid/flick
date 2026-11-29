@@ -792,6 +792,12 @@ impl Flick {
         })
     }
 
+    /// The deletion dialog's buttons, where focus is while it is open.
+    pub(super) fn library_delete_buttons(&self, cx: &App) -> [FocusHandle; 2] {
+        ["library-delete-close", "library-delete-confirm"]
+            .map(|id| self.control_handle(&ElementId::from(id), cx))
+    }
+
     pub(super) fn library_delete_dialog(
         &self,
         view: &LibraryDeleteView,

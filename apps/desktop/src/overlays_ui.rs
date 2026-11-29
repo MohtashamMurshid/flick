@@ -13,8 +13,8 @@ use super::{chrome_ui::popover, *};
 use crate::motion;
 use gpui::{
     AnyElement, DispatchPhase, Element, FileDropEvent, FontWeight, GlobalElementId, HitboxBehavior,
-    HitboxId, InspectorElementId, LayoutId, MouseDownEvent, MouseMoveEvent, Rgba, ScrollWheelEvent,
-    Subscription, anchored, point,
+    HitboxId, InspectorElementId, LayoutId, MouseDownEvent, MouseMoveEvent, Rgba, ScrollHandle,
+    ScrollWheelEvent, Subscription, anchored, point,
 };
 
 /// An opacity heading somewhere, timed from explicit instants so its
@@ -230,13 +230,12 @@ impl Presence {
 /// How a dialog is drawn this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum DialogMotion {
-    /// No entrance: reduce motion, opened from the keyboard, or already in.
-    Static,
-    /// Fading in, in place. The number keys this opening's entrance.
-    Enter(u64),
-    /// A closed dialog fading out. It draws only, and takes no input. The
-    /// number keys this exit.
-    Closing(u64),
+    /// Open, at this opacity: fading in, in place, or 1 once in or when it
+    /// has no entrance (Reduce Motion, or opened from the keyboard).
+    Open(f32),
+    /// A closed dialog fading out, at this opacity. It draws only, and
+    /// takes no input.
+    Closing(f32),
 }
 
 /// How a dialog that was open this frame went away.
@@ -255,10 +254,13 @@ pub(super) enum DialogClosed {
 #[derive(Debug)]
 pub(super) struct Dialog<V> {
     current: Option<V>,
-    /// The open dialog's entrance, while it has one.
-    entrance: Option<u64>,
     closing: Option<(V, u64)>,
-    /// Counts openings and closings, so each keys its own animation.
+    /// The opacity of whichever is drawn, the open dialog or its fading
+    /// copy. It is kept here rather than in an animation ID, so a close
+    /// during the entrance, or a reopen during the fade-out, turns around
+    /// from where it is instead of jumping.
+    level: Level,
+    /// Counts closings, so each fading copy is ended by its own timer.
     generation: u64,
 }
 
@@ -266,8 +268,8 @@ impl<V> Default for Dialog<V> {
     fn default() -> Self {
         Self {
             current: None,
-            entrance: None,
             closing: None,
+            level: Level::at(0., Instant::now()),
             generation: 0,
         }
     }
@@ -282,31 +284,40 @@ impl<V: Clone> Dialog<V> {
         open: Option<&V>,
         animate: bool,
         reduce_motion: bool,
+        now: Instant,
     ) -> Option<DialogClosed> {
+        let animate = animate && !reduce_motion;
         if reduce_motion {
             // Motion already running stops too.
-            self.entrance = None;
             self.closing = None;
+            let level = if self.current.is_some() { 1. } else { 0. };
+            self.level = Level::at(level, now);
         }
         match open {
             Some(view) => {
                 if self.current.is_none() {
-                    // Opened again while fading out: the new one replaces it.
+                    // Opened, or opened again while its copy fades out: the
+                    // new one replaces the copy and turns its fade around.
                     self.closing = None;
-                    self.generation += 1;
-                    self.entrance = (animate && !reduce_motion).then_some(self.generation);
+                    if animate {
+                        self.level.retarget(1., motion::DIALOG_IN, now);
+                    } else {
+                        self.level = Level::at(1., now);
+                    }
                 }
                 self.current = Some(view.clone());
                 None
             }
             None => {
                 let last = self.current.take()?;
-                self.entrance = None;
-                if !animate || reduce_motion {
+                if !animate {
+                    self.level = Level::at(0., now);
                     return Some(DialogClosed::AtOnce);
                 }
                 self.generation += 1;
                 self.closing = Some((last, self.generation));
+                // From wherever its entrance had got to.
+                self.level.retarget(0., motion::DIALOG_OUT, now);
                 Some(DialogClosed::Fading(self.generation))
             }
         }
@@ -317,18 +328,21 @@ impl<V: Clone> Dialog<V> {
         self.current.as_ref()
     }
 
-    pub(super) fn motion(&self) -> DialogMotion {
-        match self.entrance {
-            Some(generation) => DialogMotion::Enter(generation),
-            None => DialogMotion::Static,
-        }
+    /// How the open dialog is drawn.
+    pub(super) fn motion(&self, now: Instant) -> DialogMotion {
+        DialogMotion::Open(self.level.value(now))
     }
 
-    /// The closed dialog still fading out.
-    pub(super) fn closing(&self) -> Option<(&V, u64)> {
+    /// The closed dialog still fading out, and how it is drawn.
+    pub(super) fn closing(&self, now: Instant) -> Option<(&V, DialogMotion)> {
         self.closing
             .as_ref()
-            .map(|(view, generation)| (view, *generation))
+            .map(|(view, _)| (view, DialogMotion::Closing(self.level.value(now))))
+    }
+
+    /// Still fading in or out: ask for another frame.
+    pub(super) fn needs_frame(&self, now: Instant) -> bool {
+        self.level.running(now)
     }
 
     /// Ends the closing phase `generation` started. True when it was still
@@ -379,6 +393,76 @@ fn modifier_only(key: &str) -> bool {
 const PANEL_GAP: f32 = 6.;
 const PANEL_MARGIN: f32 = 8.;
 
+/// Where the last input came from, so what it opens animates only when the
+/// pointer opened it.
+#[derive(Debug, Default)]
+struct InputSource {
+    /// The last input was a key press. Set by a keystroke interceptor,
+    /// which sees keys bound to actions too, and cleared by window-level
+    /// pointer listeners, which overlays covering the root can't block.
+    keyboard: Cell<bool>,
+    /// The source of a click since the last frame, from the click event
+    /// itself. GPUI activates a focused button with Space or Enter on
+    /// key-up, so a pointer move while the key was held has already
+    /// cleared `keyboard`.
+    click: Cell<Option<bool>>,
+}
+
+impl InputSource {
+    fn key_pressed(&self) {
+        self.keyboard.set(true);
+        self.click.set(None);
+    }
+
+    fn pointer_pressed(&self) {
+        self.keyboard.set(false);
+        self.click.set(None);
+    }
+
+    /// A move or scroll. It doesn't undo a click's own source: the frame
+    /// showing what a keyboard click opened still counts it as the keyboard.
+    fn pointer_moved(&self) {
+        self.keyboard.set(false);
+    }
+
+    fn clicked(&self, keyboard: bool) {
+        self.keyboard.set(keyboard);
+        self.click.set(Some(keyboard));
+    }
+
+    /// For the frame being built: the source of a click that ran since the
+    /// last frame, otherwise the last input's.
+    fn take_keyboard(&self) -> bool {
+        self.click.take().unwrap_or(self.keyboard.get())
+    }
+}
+
+/// A scroll position that belongs to one text, such as the pinned error's
+/// details: other words start at their first line.
+#[derive(Default)]
+pub(super) struct TextScroll {
+    key: Option<u64>,
+    pub(super) handle: ScrollHandle,
+}
+
+impl TextScroll {
+    fn follow(&mut self, key: Option<u64>) {
+        if key != self.key {
+            self.key = key;
+            self.handle.set_offset(Default::default());
+        }
+    }
+}
+
+/// Whether a dialog's close takes focus back to the window: only while focus
+/// is still in the dialog (`inside`: its buttons, and the window, where a
+/// running deletion parks it) or nowhere. Whatever took focus since, such as
+/// the command center opened from the menu bar while a deletion ran, keeps
+/// it.
+fn focus_returns<H: PartialEq>(focused: Option<&H>, inside: &[&H]) -> bool {
+    focused.is_none_or(|focused| inside.contains(&focused))
+}
+
 /// The motion state of everything in this module.
 #[derive(Default)]
 pub(super) struct Overlays {
@@ -398,11 +482,16 @@ pub(super) struct Overlays {
     pub(super) transfers_notice: Presence,
     pub(super) library_dialog: Dialog<library_files_ui::LibraryDeleteView>,
     pub(super) transfer_dialog: Dialog<library_ui::PendingDelete>,
-    /// The last input was a key press, so anything it opens appears at once.
-    /// Set by a keystroke interceptor, which sees keys bound to actions
-    /// too, and cleared by window-level pointer listeners, which overlays
-    /// covering the root can't block.
-    keyboard: Rc<Cell<bool>>,
+    /// The transfer deletion dialog's file list, so its closing copy is
+    /// drawn where the list was scrolled. Back at the top for each opening.
+    pub(super) transfer_files: ScrollHandle,
+    /// The pinned error's details.
+    pub(super) error_details: TextScroll,
+    /// The controls change a title-bar panel made by showing hidden
+    /// controls. That change shows them at once, with no fade.
+    pub(super) controls_at_once: Option<usize>,
+    /// Anything the keyboard opens appears at once.
+    input: Rc<InputSource>,
     /// During a file drag: a hit area right above the root's, so it is
     /// hovered exactly where the root accepts the drop.
     drop_probe: Rc<Cell<Option<HitboxId>>>,
@@ -412,21 +501,27 @@ pub(super) struct Overlays {
 impl Overlays {
     /// Starts watching this window's key presses.
     pub(super) fn new(window: &Window, cx: &mut App) -> Self {
-        let keyboard = Rc::new(Cell::new(false));
+        let input = Rc::new(InputSource::default());
         let handle = window.window_handle();
-        let watch = keyboard.clone();
+        let watch = input.clone();
         // Interceptors run before GPUI dispatches a key's action, so ⌘V
         // into a field counts as the keyboard.
         let keystrokes = cx.intercept_keystrokes(move |event, window, _| {
             if window.window_handle() == handle && !modifier_only(&event.keystroke.key) {
-                watch.set(true);
+                watch.key_pressed();
             }
         });
         Self {
-            keyboard,
+            input,
             _keystrokes: Some(keystrokes),
             ..Self::default()
         }
+    }
+
+    /// Takes the input source from a click itself. Call it where a click
+    /// opens or closes a panel, menu, or dialog.
+    pub(super) fn clicked(&self, event: &ClickEvent) {
+        self.input.clicked(event.is_keyboard());
     }
 }
 
@@ -441,7 +536,7 @@ impl Flick {
         self.overlays.panel_trigger.set(None);
         self.overlays.drop_probe.set(None);
         // Pointer-started overlays may animate; keyboard-started ones never do.
-        let pointer = !self.overlays.keyboard.get() && !reduce_motion;
+        let pointer = !self.overlays.input.take_keyboard() && !reduce_motion;
         let status = self.status.as_ref().map(|(text, _)| text);
         // Over a video, feedback appears at once and only fades out.
         let toast_enters = pointer && self.view != View::Player;
@@ -449,6 +544,17 @@ impl Flick {
             .toast
             .follow(status, toast_enters, reduce_motion, now);
 
+        // A title-bar panel opened while the controls are hidden (by a key,
+        // or from the menu bar): its title bar shows in this same frame, at
+        // once, so the panel hangs under its buttons from its first frame
+        // instead of jumping there. The open panel then keeps them shown.
+        if self.view == View::Player
+            && !self.controls_shown
+            && self.menu.is_some_and(panel_from_titlebar)
+        {
+            self.set_controls_shown(true);
+            self.overlays.controls_at_once = Some(self.controls_changes);
+        }
         let panel = self
             .menu
             .filter(|_| self.view == View::Player)
@@ -478,6 +584,7 @@ impl Flick {
         // They come from the system as often as from input, so they fade in
         // unless motion is reduced. Only the library draws their fade.
         let error = self.error.as_deref().map(text_key);
+        self.overlays.error_details.follow(error);
         self.overlays.error.follow(error, true, reduce_motion, now);
         let update = self.announced_update().is_some().then_some(0);
         self.overlays
@@ -492,39 +599,56 @@ impl Flick {
             .follow(unavailable.then_some(0), true, reduce_motion, now);
 
         let library_dialog = self.library_delete_view();
-        if let Some(closed) =
-            self.overlays
-                .library_dialog
-                .follow(library_dialog.as_ref(), pointer, reduce_motion)
-        {
-            self.dialog_closed(closed, window, cx, |this, generation| {
+        if let Some(closed) = self.overlays.library_dialog.follow(
+            library_dialog.as_ref(),
+            pointer,
+            reduce_motion,
+            now,
+        ) {
+            let inside = self.library_delete_buttons(cx);
+            self.dialog_closed(closed, inside, window, cx, |this, generation| {
                 this.overlays.library_dialog.finish(generation)
             });
         }
         let transfer_dialog = self.pending_transfer_delete();
-        if let Some(closed) =
-            self.overlays
-                .transfer_dialog
-                .follow(transfer_dialog.as_ref(), pointer, reduce_motion)
-        {
-            self.dialog_closed(closed, window, cx, |this, generation| {
+        if transfer_dialog.is_some() && self.overlays.transfer_dialog.current().is_none() {
+            self.overlays.transfer_files.set_offset(Default::default());
+        }
+        if let Some(closed) = self.overlays.transfer_dialog.follow(
+            transfer_dialog.as_ref(),
+            pointer,
+            reduce_motion,
+            now,
+        ) {
+            let inside = self.transfer_delete_buttons(cx);
+            self.dialog_closed(closed, inside, window, cx, |this, generation| {
                 this.overlays.transfer_dialog.finish(generation)
             });
+        }
+        if self.overlays.library_dialog.needs_frame(now)
+            || self.overlays.transfer_dialog.needs_frame(now)
+        {
+            window.request_animation_frame();
         }
     }
 
     /// A dialog closed, however it closed: a button, a key, its transfer
-    /// going away, or with Reduce Motion on. Focus returns to the window on
-    /// this frame, so it never stays on a control that is no longer drawn,
-    /// and a fading copy goes after [`motion::DIALOG_OUT`].
+    /// going away, or with Reduce Motion on. While focus is still in the
+    /// dialog (`inside` are its buttons), it returns to the window on this
+    /// frame, so it never stays on a control that is no longer drawn. A
+    /// fading copy goes after [`motion::DIALOG_OUT`].
     fn dialog_closed(
         &mut self,
         closed: DialogClosed,
+        inside: [FocusHandle; 2],
         window: &mut Window,
         cx: &mut Context<Self>,
         finish: impl FnOnce(&mut Self, u64) -> bool + 'static,
     ) {
-        self.focus.focus(window);
+        let focused = window.focused(cx);
+        if focus_returns(focused.as_ref(), &[&inside[0], &inside[1], &self.focus]) {
+            self.focus.focus(window);
+        }
         let DialogClosed::Fading(generation) = closed else {
             return;
         };
@@ -541,25 +665,22 @@ impl Flick {
 
     /// The open dialogs, and any still fading out beneath them.
     pub(super) fn dialog_layers(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let now = Instant::now();
         let overlays = &self.overlays;
         let mut layers = Vec::new();
-        if let Some((view, generation)) = overlays.library_dialog.closing() {
-            layers.push(self.library_delete_dialog(view, DialogMotion::Closing(generation), cx));
+        if let Some((view, motion)) = overlays.library_dialog.closing(now) {
+            layers.push(self.library_delete_dialog(view, motion, cx));
         }
-        if let Some((pending, generation)) = overlays.transfer_dialog.closing() {
-            layers.push(self.transfer_delete_dialog(
-                pending,
-                DialogMotion::Closing(generation),
-                cx,
-            ));
+        if let Some((pending, motion)) = overlays.transfer_dialog.closing(now) {
+            layers.push(self.transfer_delete_dialog(pending, motion, cx));
         }
         if let Some(view) = overlays.library_dialog.current() {
-            layers.push(self.library_delete_dialog(view, overlays.library_dialog.motion(), cx));
+            layers.push(self.library_delete_dialog(view, overlays.library_dialog.motion(now), cx));
         }
         if let Some(pending) = overlays.transfer_dialog.current() {
             layers.push(self.transfer_delete_dialog(
                 pending,
-                overlays.transfer_dialog.motion(),
+                overlays.transfer_dialog.motion(now),
                 cx,
             ));
         }
@@ -570,21 +691,25 @@ impl Flick {
     /// the window. Window-level listeners run whatever is under the
     /// pointer, so a click inside a menu, the palette, or a dialog counts.
     pub(super) fn pointer_watch(&self) -> AnyElement {
-        fn watch<E: gpui::MouseEvent>(window: &mut Window, keyboard: &Rc<Cell<bool>>) {
-            let keyboard = keyboard.clone();
+        fn watch<E: gpui::MouseEvent>(
+            window: &mut Window,
+            input: &Rc<InputSource>,
+            seen: fn(&InputSource),
+        ) {
+            let input = input.clone();
             window.on_mouse_event(move |_: &E, phase, _, _| {
                 if phase == DispatchPhase::Capture {
-                    keyboard.set(false);
+                    seen(&input);
                 }
             });
         }
-        let keyboard = self.overlays.keyboard.clone();
+        let input = self.overlays.input.clone();
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
-                watch::<MouseDownEvent>(window, &keyboard);
-                watch::<MouseMoveEvent>(window, &keyboard);
-                watch::<ScrollWheelEvent>(window, &keyboard);
+                watch::<MouseDownEvent>(window, &input, InputSource::pointer_pressed);
+                watch::<MouseMoveEvent>(window, &input, InputSource::pointer_moved);
+                watch::<ScrollWheelEvent>(window, &input, InputSource::pointer_moved);
             },
         )
         .absolute()
@@ -1113,66 +1238,117 @@ mod tests {
         assert!(!still.fading(motion::NOTICE_IN, t0));
     }
 
+    fn open_opacity<V: Clone>(dialog: &Dialog<V>, now: Instant) -> f32 {
+        match dialog.motion(now) {
+            DialogMotion::Open(opacity) => opacity,
+            other => panic!("open: {other:?}"),
+        }
+    }
+
+    fn closing_opacity<V: Clone>(dialog: &Dialog<V>, now: Instant) -> f32 {
+        match dialog.closing(now) {
+            Some((_, DialogMotion::Closing(opacity))) => opacity,
+            other => panic!("closing: {:?}", other.map(|(_, motion)| motion)),
+        }
+    }
+
     #[test]
     fn a_dialog_fades_out_with_its_last_contents_and_only_its_own_timer_ends_it() {
+        let t0 = Instant::now();
         let mut dialog = Dialog::<&str>::default();
-        assert_eq!(dialog.follow(None, true, false), None);
-        assert_eq!(dialog.follow(Some(&"Checking…"), true, false), None);
-        let DialogMotion::Enter(first_entrance) = dialog.motion() else {
-            panic!("the pointer opened it: {:?}", dialog.motion());
-        };
-        assert_eq!(dialog.follow(Some(&"Move to Trash?"), true, false), None);
-        assert_eq!(dialog.motion(), DialogMotion::Enter(first_entrance));
+        assert_eq!(dialog.follow(None, true, false, t0), None);
+        assert_eq!(dialog.follow(Some(&"Checking…"), true, false, t0), None);
+        // The pointer opened it: it fades in.
+        assert_eq!(open_opacity(&dialog, t0), 0.);
+        assert!(dialog.needs_frame(t0 + ms(40)));
+        assert_eq!(
+            dialog.follow(Some(&"Move to Trash?"), true, false, t0),
+            None
+        );
+        let opened = t0 + motion::DIALOG_IN;
+        assert_eq!(open_opacity(&dialog, opened), 1.);
+        assert!(!dialog.needs_frame(opened));
         // Closing from the pointer keeps the last contents for the fade.
-        let Some(DialogClosed::Fading(first)) = dialog.follow(None, true, false) else {
+        let Some(DialogClosed::Fading(first)) = dialog.follow(None, true, false, opened) else {
             panic!("closing begins");
         };
-        assert_eq!(dialog.closing(), Some((&"Move to Trash?", first)));
+        assert_eq!(
+            dialog.closing(opened).map(|(view, _)| *view),
+            Some("Move to Trash?")
+        );
+        assert_eq!(closing_opacity(&dialog, opened), 1.);
         assert_eq!(dialog.current(), None);
         // Reopened from the keyboard during the fade: the fading copy goes,
-        // and the new one has no entrance.
-        assert_eq!(dialog.follow(Some(&"Checking…"), false, false), None);
-        assert_eq!(dialog.closing(), None);
-        assert_eq!(dialog.motion(), DialogMotion::Static);
+        // and the new one is simply there.
+        let reopened = opened + ms(30);
+        assert_eq!(
+            dialog.follow(Some(&"Checking…"), false, false, reopened),
+            None
+        );
+        assert!(dialog.closing(reopened).is_none());
+        assert_eq!(open_opacity(&dialog, reopened), 1.);
         // The first close's timer finds nothing of its own to end.
         assert!(!dialog.finish(first));
-        let Some(DialogClosed::Fading(second)) = dialog.follow(None, true, false) else {
+        let Some(DialogClosed::Fading(second)) = dialog.follow(None, true, false, reopened) else {
             panic!("closing begins");
         };
         assert_ne!(first, second);
         assert!(!dialog.finish(first));
         assert!(dialog.finish(second));
-        assert_eq!(dialog.closing(), None);
-        // Each pointer opening keys its own entrance.
-        dialog.follow(Some(&"Checking…"), true, false);
-        assert!(
-            matches!(dialog.motion(), DialogMotion::Enter(g) if g != first_entrance),
-            "{:?}",
-            dialog.motion()
-        );
+        assert!(dialog.closing(reopened).is_none());
+    }
+
+    #[test]
+    fn a_dialog_reverses_from_its_current_opacity() {
+        let t0 = Instant::now();
+        let mut dialog = Dialog::<&str>::default();
+        dialog.follow(Some(&"Delete File"), true, false, t0);
+        // Closed with the pointer halfway through its entrance: the copy
+        // fades out from where the entrance got to, not from full.
+        let turn = t0 + motion::DIALOG_IN / 3;
+        let entering = open_opacity(&dialog, turn);
+        assert!(entering > 0. && entering < 1., "{entering}");
+        let Some(DialogClosed::Fading(_)) = dialog.follow(None, true, false, turn) else {
+            panic!("closing begins");
+        };
+        assert!((closing_opacity(&dialog, turn) - entering).abs() < 1e-4);
+        assert!(closing_opacity(&dialog, turn + ms(20)) < entering);
+        // Reopened with the pointer during that fade: the new dialog turns
+        // the fade around from there, not from nothing.
+        let back = turn + ms(40);
+        let leaving = closing_opacity(&dialog, back);
+        assert!(leaving > 0. && leaving < entering, "{leaving}");
+        dialog.follow(Some(&"Delete File"), true, false, back);
+        assert!((open_opacity(&dialog, back) - leaving).abs() < 1e-4);
+        assert!(open_opacity(&dialog, back + ms(20)) > leaving);
+        assert_eq!(open_opacity(&dialog, back + motion::DIALOG_IN), 1.);
     }
 
     #[test]
     fn a_dialog_closed_from_the_keyboard_has_no_closing_phase() {
+        let t0 = Instant::now();
         let mut dialog = Dialog::<&str>::default();
-        dialog.follow(Some(&"Delete Files?"), true, false);
-        // Escape, or Enter or Space on Cancel: gone at once.
+        dialog.follow(Some(&"Delete Files?"), true, false, t0);
+        // Escape, or Enter or Space on Cancel: gone at once, even mid-entrance.
         assert_eq!(
-            dialog.follow(None, false, false),
+            dialog.follow(None, false, false, t0 + ms(40)),
             Some(DialogClosed::AtOnce)
         );
-        assert_eq!(dialog.closing(), None);
+        assert!(dialog.closing(t0 + ms(40)).is_none());
         assert_eq!(dialog.current(), None);
+        assert!(!dialog.needs_frame(t0 + ms(40)));
     }
 
     #[test]
     fn every_dialog_close_is_reported_so_focus_returns() {
         // Each way a dialog goes away reports a close, and the caller moves
-        // focus to the window for every report (`Flick::dialog_closed`).
+        // focus to the window for every report while focus is still in the
+        // dialog (`Flick::dialog_closed`).
+        let t0 = Instant::now();
         let close = |animate: bool, reduce_motion: bool| {
             let mut dialog = Dialog::<&str>::default();
-            dialog.follow(Some(&"Delete File"), true, false);
-            dialog.follow(None, animate, reduce_motion)
+            dialog.follow(Some(&"Delete File"), true, false, t0);
+            dialog.follow(None, animate, reduce_motion, t0)
         };
         // A button clicked: a fading copy.
         assert!(matches!(close(true, false), Some(DialogClosed::Fading(_))));
@@ -1182,29 +1358,91 @@ mod tests {
         assert_eq!(close(true, true), Some(DialogClosed::AtOnce));
         // Its transfer went away with no input: still a close.
         let mut dialog = Dialog::<&str>::default();
-        dialog.follow(Some(&"Delete Files?"), true, false);
-        assert!(dialog.follow(None, true, false).is_some());
+        dialog.follow(Some(&"Delete Files?"), true, false, t0);
+        assert!(dialog.follow(None, true, false, t0).is_some());
         // Nothing open: nothing to report, so focus is left alone.
-        assert_eq!(dialog.follow(None, true, false), None);
+        assert_eq!(dialog.follow(None, true, false, t0), None);
+    }
+
+    #[test]
+    fn a_dialog_closing_on_its_own_leaves_focus_the_palette_took() {
+        // Focus handles stand in as numbers: the dialog's two buttons, the
+        // window, and the command center's field.
+        let (cancel, confirm, window, palette) = (1, 2, 3, 4);
+        let inside = [&cancel, &confirm, &window];
+        // Still on a button, or parked on the window while a deletion runs:
+        // focus returns to the window.
+        assert!(focus_returns(Some(&cancel), &inside));
+        assert!(focus_returns(Some(&confirm), &inside));
+        assert!(focus_returns(Some(&window), &inside));
+        assert!(focus_returns(None, &inside));
+        // File → Open URL… opened the command center while another machine
+        // was answering: the reply closing the dialog leaves it there.
+        assert!(!focus_returns(Some(&palette), &inside));
     }
 
     #[test]
     fn reduce_motion_stops_a_dialog_already_moving() {
+        let t0 = Instant::now();
         let mut dialog = Dialog::<&str>::default();
-        dialog.follow(Some(&"Delete File"), true, false);
-        assert!(matches!(dialog.motion(), DialogMotion::Enter(_)));
+        dialog.follow(Some(&"Delete File"), true, false, t0);
+        assert!(open_opacity(&dialog, t0 + ms(20)) < 1.);
         // Turned on during the entrance: drawn as it is.
-        dialog.follow(Some(&"Delete File"), true, true);
-        assert_eq!(dialog.motion(), DialogMotion::Static);
+        dialog.follow(Some(&"Delete File"), true, true, t0 + ms(20));
+        assert_eq!(open_opacity(&dialog, t0 + ms(20)), 1.);
+        assert!(!dialog.needs_frame(t0 + ms(20)));
         // Turned on during a fade-out: the copy goes.
         let mut dialog = Dialog::<&str>::default();
-        dialog.follow(Some(&"Delete File"), true, false);
-        let Some(DialogClosed::Fading(generation)) = dialog.follow(None, true, false) else {
+        dialog.follow(Some(&"Delete File"), true, false, t0);
+        let Some(DialogClosed::Fading(generation)) = dialog.follow(None, true, false, t0) else {
             panic!("closing begins");
         };
-        dialog.follow(None, true, true);
-        assert_eq!(dialog.closing(), None);
+        dialog.follow(None, true, true, t0 + ms(20));
+        assert!(dialog.closing(t0 + ms(20)).is_none());
         assert!(!dialog.finish(generation));
+    }
+
+    #[test]
+    fn a_keyboard_click_counts_as_the_keyboard_after_the_pointer_moved() {
+        let input = InputSource::default();
+        // Space goes down on a focused button, the pointer moves while it
+        // is held, and GPUI activates the button on key-up.
+        input.key_pressed();
+        input.pointer_moved();
+        input.clicked(ClickEvent::Keyboard(Default::default()).is_keyboard());
+        // Another move before the frame doesn't undo the click's source.
+        input.pointer_moved();
+        assert!(input.take_keyboard(), "the frame showing the panel");
+        // Later frames follow the last input again.
+        assert!(!input.take_keyboard());
+        // A pointer click is the pointer, however the last key went.
+        input.key_pressed();
+        input.pointer_pressed();
+        input.clicked(ClickEvent::Mouse(Default::default()).is_keyboard());
+        assert!(!input.take_keyboard());
+        // A key press after a click wins for the next frame.
+        input.clicked(false);
+        input.key_pressed();
+        assert!(input.take_keyboard());
+    }
+
+    #[test]
+    fn the_error_details_start_at_the_top_for_other_words() {
+        let mut details = TextScroll::default();
+        let first = Some(text_key("Couldn't add 40 files: …"));
+        details.follow(first);
+        details.handle.set_offset(point(px(0.), px(-60.)));
+        // The same words, a frame later: still scrolled.
+        details.follow(first);
+        assert_eq!(details.handle.offset().y, px(-60.));
+        // Other words replace them: back at their first line.
+        details.follow(Some(text_key("The download folder is missing.")));
+        assert_eq!(details.handle.offset(), Default::default());
+        // Dismissed, then the same error again: from the top too.
+        details.handle.set_offset(point(px(0.), px(-24.)));
+        details.follow(None);
+        details.follow(first);
+        assert_eq!(details.handle.offset(), Default::default());
     }
 
     #[test]

@@ -2019,13 +2019,22 @@ impl Flick {
         // Its words scroll past a few lines, so long details (many files
         // that couldn't be added) never push the page or Dismiss away.
         let error = self.error.clone().map(|error| {
-            capped_notice(&t, true, "error-details", error, t.font(ERROR_DETAILS_MAX))
-                .opacity(error_opacity)
-                .child(
-                    self.icon_button("dismiss-error", "x", "Dismiss", cx, |this, w, cx| {
-                        this.handle(Control::DismissError, w, cx)
-                    }),
-                )
+            capped_notice(
+                &t,
+                true,
+                "error-details",
+                &self.overlays.error_details.handle,
+                error,
+                t.font(ERROR_DETAILS_MAX),
+            )
+            .opacity(error_opacity)
+            .child(self.icon_button(
+                "dismiss-error",
+                "x",
+                "Dismiss",
+                cx,
+                |this, w, cx| this.handle(Control::DismissError, w, cx),
+            ))
         });
         let announcement = self
             .update_notice(&t, cx)
@@ -3017,7 +3026,9 @@ impl Flick {
         for (index, (name, label, action)) in items.into_iter().enumerate() {
             let id = ElementId::from(("card-menu", index));
             let item = menu_item(&t, h_flex().id(id.clone()).relative())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    // An item can open a dialog.
+                    this.overlays.clicked(event);
                     this.close_menus();
                     this.focus.focus(window);
                     action(this, window, cx);
@@ -4578,6 +4589,12 @@ impl Flick {
         })
     }
 
+    /// The deletion dialog's buttons, where focus is while it is open.
+    pub(super) fn transfer_delete_buttons(&self, cx: &App) -> [FocusHandle; 2] {
+        [TRANSFER_DELETE_CANCEL, TRANSFER_DELETE_CONFIRM]
+            .map(|id| self.control_handle(&ElementId::from(id), cx))
+    }
+
     /// Opens the deletion dialog with Cancel focused, so Enter is safe.
     pub(super) fn focus_transfer_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menus();
@@ -4681,27 +4698,38 @@ impl Flick {
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = cx.theme().clone();
-        // A closed copy fading out only draws, so its list doesn't scroll.
-        let closing = matches!(motion, super::overlays_ui::DialogMotion::Closing(_));
-        let mut files = v_flex()
+        let rows = pending
+            .files
+            .iter()
+            .map(|file| div().min_w(px(0.)).child(file.clone()));
+        let scroll = &self.overlays.transfer_files;
+        let files = v_flex()
             .id("transfer-delete-files")
             .max_h(px(180.))
             .map(|files| {
-                if closing {
-                    files.overflow_hidden()
+                if matches!(motion, super::overlays_ui::DialogMotion::Closing(_)) {
+                    // A closed copy fading out only draws: no scrolling and
+                    // no hit area, with its rows where the list left them.
+                    files.overflow_hidden().child(
+                        v_flex()
+                            .relative()
+                            .top(scroll.offset().y)
+                            .gap_1()
+                            .children(rows),
+                    )
                 } else {
-                    files.overflow_y_scroll()
+                    files
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .gap_1()
+                        .children(rows)
                 }
             })
             .overflow_x_hidden()
-            .gap_1()
             .p_2()
             .rounded(px(t.radius))
             .bg(t.control)
             .text_size(t.font(12.));
-        for file in &pending.files {
-            files = files.child(div().min_w(px(0.)).child(file.clone()));
-        }
         let mut body = vec![
             div()
                 .text_color(t.muted)

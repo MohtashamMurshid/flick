@@ -224,7 +224,9 @@ impl Flick {
         slide: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
-        if cx.theme().reduce_motion {
+        // A title-bar panel opened while they were hidden shows them at once.
+        if cx.theme().reduce_motion || self.overlays.controls_at_once == Some(self.controls_changes)
+        {
             return element.into_any_element();
         }
         let shown = self.controls_shown;
@@ -426,7 +428,8 @@ impl Flick {
             .text_color(rgb(ON_VIDEO))
             .cursor_pointer()
             .hover(|s| s.bg(rgba(ON_VIDEO_HOVER)))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.overlays.clicked(event);
                 cx.stop_propagation();
                 this.handle(control, window, cx);
             }))
@@ -973,7 +976,10 @@ impl Flick {
             .hover(move |s| s.bg(hover))
             .tooltip(|_, cx| cx.new(|_| Hint("Playback speed".into())).into())
             .child(format!("{}×", self.snapshot.speed))
-            .on_click(cx.listener(|this, _, window, cx| this.handle(Control::Speed, window, cx)));
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                this.overlays.clicked(event);
+                this.handle(Control::Speed, window, cx)
+            }));
         self.focusable(
             el,
             &"speed".into(),
