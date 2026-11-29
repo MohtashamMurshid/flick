@@ -6,6 +6,21 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Shorter README with a dark macOS screenshot on 2026-11-29
+
+Requested by the user: show the new macOS look in dark mode and cut the README's text.
+- **The README:** cut from 181 lines to 67. It is now a tagline, links, six one-line features, install, build from source, a line of docs links, and the license. The shortcut table, platform status, and the 15-row docs table now live only in the linked documents.
+- **The screenshot:** `docs/screenshots/release/mac-dark-home.png` is the new hero image. The earlier `mac-home.png`, `windows-player.png`, and `gnome-home.png` stay, because the website builds its images from them.
+
+The capture:
+
+- **Build:** the `runtime-shaders` debug build of `main` at `d8c0df8`, which includes #23's Liquid Glass macOS style. It ran on the Mac mini with IINA's libmpv and an isolated profile: macOS style, dark scheme, update checks off.
+- **Films:** four Blender open movies from download.blender.org: Big Buck Bunny 640×360, Sintel 720p, Elephants Dream 480p, and Tears of Steel 720p. The Internet Archive copies came down at about 8 KB/s and were abandoned.
+- **Profile:** the library listed all four films. Sintel, Tears of Steel, and Elephants Dream had saved positions, and Big Buck Bunny was marked watched.
+- **What the capture shows:** the thumbnail worker made all four posters. Home showed Continue Watching with progress and time left, Recently Added, and the 720p and SD badges. The capture is at 1040×640, at 1×.
+- **How it was driven:** the screen was locked, so a temporary, uncommitted driver in `ui.rs` resized the window, switched pages, and forced frames. One capture right after a resize showed the previous layout stretched, so the final capture follows a page switch that forces a fresh layout.
+- **Not done:** no input was sent and nothing was played. The films and the profile were deleted afterward.
+
 ### Shared motion foundation on 2026-11-29
 
 `apps/desktop/src/motion.rs` adds what the three motion batches (player, overlays, library states) build on, so they don't each make their own:
