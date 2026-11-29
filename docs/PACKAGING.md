@@ -2,7 +2,7 @@
 
 `scripts/package-macos.sh` builds `Flick.app` with libmpv and every non-system library it needs inside the bundle. It then signs the app with the hardened runtime, can notarize and staple it, and wraps it in a compressed DMG. The result should run on a Mac without `brew install mpv`.
 
-**Status: unverified on macOS.** The script, entitlements, and CI job were written on Linux. There they passed only syntax checks, ShellCheck, a dry run, and a run against stand-ins for the macOS tools (see [validation](VALIDATION.md#macos-packaging-script-on-2026-10-24)). A real bundle, its signatures, notarization, the DMG, and playback from the bundle are unproven until the `macos-package` CI job or a Mac runs them. Backlog item 25 stays open until then.
+**Status: the ad-hoc path works on macOS; Developer ID signing and notarization are untested.** The script, entitlements, and CI job were written on Linux (see [validation](VALIDATION.md#macos-packaging-script-on-2026-10-24)). Since 2026-11-29 the `macos-package` job has built, verified, and smoke-tested an ad-hoc app and DMG on `macos-latest`, with Homebrew's libraries hidden, and `release.yml` did the same for the published 0.1.0. No Developer ID was available, so signing with one, notarization, and stapling have never run.
 
 ## Requirements
 
@@ -163,7 +163,7 @@ With a Developer ID later, set the `MACOS_*` secrets below. CI and the release w
 
 `.github/workflows/release.yml` packages each release the same way, from the merged release pull request, and attaches the DMG to the GitHub release. [Releasing](RELEASING.md) describes it.
 
-The `macos-package` job in `.github/workflows/ci.yml` runs on `macos-latest`:
+The `macos-package` job in `.github/workflows/package-macos.yml` runs on `macos-latest`. It takes about 11 minutes, most of it the release build, so it runs only for pull requests and merges that change the packaging (`scripts/package-macos.sh`, `scripts/make-test-video.sh`, `packaging/macos/`, `src/playback.rs`, `src/smoke.rs`, or the workflow), and when started by hand from the Actions tab:
 
 1. Installs mpv, FFmpeg, and ShellCheck with Homebrew. It lints the scripts, checks them with macOS's `/bin/bash` 3.2, and runs a dry run.
 2. Packages ad hoc with `/bin/bash`. It runs `--verify`, `codesign --verify --deep --strict`, and an `otool -L` check for Homebrew paths, then prints the entitlements, Info.plist, Frameworks, and license manifest.
@@ -179,7 +179,7 @@ The `macos-package` job in `.github/workflows/ci.yml` runs on `macos-latest`:
 | `MACOS_CODESIGN_IDENTITY` | For example `Developer ID Application: Your Name (TEAMID1234)`. |
 | `MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_TEAM_ID`, `MACOS_NOTARY_PASSWORD` | Apple ID, team, and app-specific password for notarization. |
 
-Without secrets, including on pull requests from forks, only the ad-hoc path runs. The job adds a release build and a full Homebrew mpv installation to each push, which uses a considerable share of macOS runner minutes.
+Without secrets, including on pull requests from forks, only the ad-hoc path runs.
 
 ## Checking the script without a Mac
 
