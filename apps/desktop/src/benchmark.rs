@@ -334,7 +334,9 @@ fn poll(player: &Player) -> Result<()> {
                 result: OperationResult::Failed(error),
                 ..
             } => bail!(error),
-            PlayerEvent::FileLoaded | PlayerEvent::OperationCompleted { .. } => {}
+            PlayerEvent::FileLoaded
+            | PlayerEvent::Advanced(_)
+            | PlayerEvent::OperationCompleted { .. } => {}
         }
     }
     Ok(())

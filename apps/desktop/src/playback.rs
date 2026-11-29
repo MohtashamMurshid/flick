@@ -119,6 +119,10 @@ pub struct Track {
 #[derive(Clone, Debug)]
 pub enum PlayerEvent {
     FileLoaded,
+    /// libmpv went on from the loaded file to the next one queued with
+    /// [`Player::set_next`], without stopping the sound. Loading this
+    /// source next takes it over instead of opening it again.
+    Advanced(String),
     /// libmpv ended the loaded file, for this reason.
     EndFile(EndReason),
     /// Something went wrong that playback survives, such as a command
@@ -1069,6 +1073,17 @@ pub struct Player {
     playback_restarts: Cell<u64>,
     started_files: Cell<u64>,
     ended_files: Cell<u64>,
+    /// The file queued after the loaded one for gapless playback: its
+    /// playlist entry and source.
+    next_entry: RefCell<Option<(i64, String)>>,
+    /// The loaded file reached its end with a next file queued, which
+    /// libmpv starts next.
+    handing_off: Cell<bool>,
+    /// The source libmpv went on to, until `load` takes it over, and
+    /// whether it has loaded.
+    advanced: RefCell<Option<(String, bool)>>,
+    /// A queued entry withdrawn too late to stop libmpv starting it.
+    withdrawn_entry: Cell<Option<i64>>,
     events_drained: Cell<bool>,
     cached: RefCell<PlaybackSnapshot>,
     metadata_dirty: Cell<bool>,
@@ -1136,6 +1151,10 @@ impl Player {
             playback_restarts: Cell::new(0),
             started_files: Cell::new(0),
             ended_files: Cell::new(0),
+            next_entry: RefCell::new(None),
+            handing_off: Cell::new(false),
+            advanced: RefCell::new(None),
+            withdrawn_entry: Cell::new(None),
             events_drained: Cell::new(false),
             cached: RefCell::new(PlaybackSnapshot::default()),
             metadata_dirty: Cell::new(true),
@@ -1169,6 +1188,9 @@ impl Player {
             ("hwdec", hwdec.as_str()),
             ("vd-lavc-dr", "no"),
             ("keep-open", "yes"),
+            // The next song, when one is queued for gapless playback, opens
+            // before the current one ends.
+            ("prefetch-playlist", "yes"),
             ("idle", "yes"),
             ("osd-level", "0"),
             ("video-timing-offset", "0"),
@@ -1281,6 +1303,26 @@ impl Player {
     }
 
     pub fn load(&self, path: &str) -> Result<()> {
+        let advanced = self.advanced.borrow_mut().take();
+        if let Some((source, loaded)) = advanced
+            && source == path
+            && self.ended_files.get() == 0
+        {
+            // libmpv is already playing it: take it over. The file that
+            // ended stays in libmpv's playlist; drop it.
+            if let Some(index) = self.playlist_index_before_current() {
+                let _ = self.command(&["playlist-remove", &index.to_string()]);
+            }
+            if loaded {
+                self.operations
+                    .borrow_mut()
+                    .completed
+                    .push_back(PlayerEvent::FileLoaded);
+            }
+            return self.set_property("pause", "no");
+        }
+        *self.next_entry.borrow_mut() = None;
+        self.handing_off.set(false);
         // Forget already queued events for the previous file. IDs below also
         // filter events emitted concurrently while the new command executes.
         let completions = self
@@ -1294,6 +1336,13 @@ impl Player {
             .and_then(|value| value.parse().ok())
             .context("libmpv did not identify the requested playlist entry")?;
         self.requested_entry.set(Some(entry));
+        self.reset_for_file();
+        // A previous file may have been paused or held at EOF.
+        self.set_property("pause", "no")
+    }
+
+    /// Forgets the previous file's state as a new one starts.
+    fn reset_for_file(&self) {
         // The new file has decoded nothing yet; its watch starts with it.
         self.stop_picture_watch();
         self.decoded_at.set(None);
@@ -1320,8 +1369,71 @@ impl Player {
                 false
             });
         }
-        // A previous file may have been paused or held at EOF.
-        self.set_property("pause", "no")
+    }
+
+    /// Queues `source` to play after the loaded file without a gap, as
+    /// albums should, or withdraws the queued one with None. libmpv keeps
+    /// its audio output open from one to the other; see
+    /// [`PlayerEvent::Advanced`].
+    pub fn set_next(&self, source: Option<&str>) -> Result<()> {
+        let queued = self.next_entry.borrow().clone();
+        if queued.as_ref().map(|(_, queued)| queued.as_str()) == source {
+            return Ok(());
+        }
+        if let Some((entry, _)) = queued {
+            *self.next_entry.borrow_mut() = None;
+            if self.handing_off.replace(false) {
+                // The loaded file already ended for it: say so now, and
+                // keep libmpv from playing it unseen.
+                self.withdrawn_entry.set(Some(entry));
+                self.ended_files.set(self.ended_files.get().wrapping_add(1));
+                self.operations
+                    .borrow_mut()
+                    .completed
+                    .push_back(PlayerEvent::EndFile(EndReason::Eof));
+            }
+            if let Some(index) = self.playlist_index(entry) {
+                self.command(&["playlist-remove", &index.to_string()])?;
+            }
+        }
+        let Some(source) = source else {
+            return Ok(());
+        };
+        // Held at its end, the loaded file would go on to it paused; the
+        // queue opens the next song then instead.
+        if self.requested_entry.get().is_none()
+            || self.handing_off.get()
+            || self.advanced.borrow().is_some()
+            || self.property("eof-reached").as_deref() == Some("yes")
+        {
+            return Ok(());
+        }
+        self.command(&["loadfile", source, "append"])?;
+        let count: usize = self
+            .property("playlist-count")
+            .and_then(|count| count.parse().ok())
+            .context("libmpv did not report its playlist")?;
+        let entry = self
+            .property(&format!("playlist/{}/id", count.saturating_sub(1)))
+            .and_then(|id| id.parse().ok())
+            .context("libmpv did not identify the queued file")?;
+        *self.next_entry.borrow_mut() = Some((entry, source.to_owned()));
+        Ok(())
+    }
+
+    fn playlist_index(&self, entry: i64) -> Option<usize> {
+        let count: usize = self.property("playlist-count")?.parse().ok()?;
+        (0..count).find(|index| {
+            self.property(&format!("playlist/{index}/id"))
+                .and_then(|id| id.parse::<i64>().ok())
+                == Some(entry)
+        })
+    }
+
+    /// The entry before the one playing, which a gapless handoff leaves.
+    fn playlist_index_before_current(&self) -> Option<usize> {
+        let current: usize = self.property("playlist-pos")?.parse().ok()?;
+        current.checked_sub(1)
     }
 
     pub fn set_property(&self, name: &str, value: &str) -> Result<()> {
@@ -1637,6 +1749,27 @@ impl Player {
                     // which themselves carry no file or request identifier.
                     if let Some(start) = unsafe { event.data.cast::<StartFile>().as_ref() } {
                         self.event_entry.set(Some(start.playlist_entry_id));
+                        let queued = self.next_entry.borrow().clone();
+                        if let Some((entry, source)) = queued
+                            && entry == start.playlist_entry_id
+                            && self.handing_off.replace(false)
+                        {
+                            // The gapless handoff: this file is now the one
+                            // Flick follows.
+                            *self.next_entry.borrow_mut() = None;
+                            self.requested_entry.set(Some(entry));
+                            self.started_files.set(0);
+                            self.ended_files.set(0);
+                            self.reset_for_file();
+                            *self.advanced.borrow_mut() = Some((source.clone(), false));
+                            events.push(PlayerEvent::Advanced(source));
+                        } else if self.withdrawn_entry.get() == Some(start.playlist_entry_id) {
+                            // Withdrawn after the last file ended: libmpv
+                            // must not play it unseen.
+                            self.withdrawn_entry.set(None);
+                            let _ = self.command(&["stop"]);
+                            continue;
+                        }
                         if self.requested_entry.get() == Some(start.playlist_entry_id) {
                             self.started_files
                                 .set(self.started_files.get().wrapping_add(1));
@@ -1651,9 +1784,19 @@ impl Player {
                         if self.requested_entry.get() != Some(end.playlist_entry_id) {
                             continue;
                         }
-                        self.ended_files.set(self.ended_files.get().wrapping_add(1));
                         self.file_loaded.set(false);
                         reason = EndReason::from_native(end.reason);
+                        if self.next_entry.borrow().is_some() {
+                            if reason == EndReason::Eof {
+                                // libmpv goes on to the queued file; its
+                                // START_FILE takes over.
+                                self.handing_off.set(true);
+                                continue;
+                            }
+                            // Ended any other way: libmpv must not go on.
+                            let _ = self.set_next(None);
+                        }
+                        self.ended_files.set(self.ended_files.get().wrapping_add(1));
                         if reason == EndReason::Error {
                             events.push(PlayerEvent::Failed(format!(
                                 "Playback failed: {}",
@@ -1666,6 +1809,9 @@ impl Player {
                 8 if self.event_entry.get() == self.requested_entry.get() => {
                     self.file_loaded.set(true);
                     self.metadata_dirty.set(true);
+                    if let Some((_, loaded)) = self.advanced.borrow_mut().as_mut() {
+                        *loaded = true;
+                    }
                     events.push(PlayerEvent::FileLoaded);
                 }
                 4 | 5 => {
@@ -3332,6 +3478,166 @@ mod tests {
         }
     }
 
+    /// Writes `seconds` of a 440 Hz tone as 16-bit stereo WAV, continuing
+    /// the phase from `offset` seconds, so two files join seamlessly.
+    fn write_tone(path: &std::path::Path, offset: f64, seconds: f64) -> Result<()> {
+        const RATE: u32 = 44_100;
+        let frames = (seconds * f64::from(RATE)) as u32;
+        let mut wav = Vec::with_capacity(44 + frames as usize * 4);
+        let data = frames * 4;
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&RATE.to_le_bytes());
+        wav.extend_from_slice(&(RATE * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data.to_le_bytes());
+        for frame in 0..frames {
+            let time = offset + f64::from(frame) / f64::from(RATE);
+            let value = (12_000. * (std::f64::consts::TAU * 440. * time).sin()) as i16;
+            wav.extend_from_slice(&value.to_le_bytes());
+            wav.extend_from_slice(&value.to_le_bytes());
+        }
+        std::fs::write(path, wav)?;
+        Ok(())
+    }
+
+    /// Where a recorded 440 Hz tone breaks: the samples where it jumps
+    /// further than the tone can move in one sample, as a cut or a silence
+    /// does, and the seconds of sound in all.
+    fn tone_breaks(raw: &[u8]) -> (Vec<usize>, f64) {
+        let left: Vec<i16> = raw
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|frame| i16::from_le_bytes([frame[0], frame[1]]))
+            .collect();
+        let first = left.iter().position(|v| v.abs() > 600).unwrap_or(0);
+        let last = left.iter().rposition(|v| v.abs() > 600).unwrap_or(0);
+        // 12000 × 2π × 440 / 44100 ≈ 752 at most between samples.
+        let breaks = (first + 1..=last)
+            .filter(|&i| (i32::from(left[i]) - i32::from(left[i - 1])).abs() > 900)
+            .collect();
+        (breaks, (last - first) as f64 / 44_100.)
+    }
+
+    /// Two songs queued with `set_next` play as one: libmpv goes on to the
+    /// second without an end-of-file, loading it takes over instead of
+    /// reloading, the audio output starts once and never stops between
+    /// them, and the recorded sound is one unbroken tone. Opening the second
+    /// at the end of the first, as Flick did before, starts the output
+    /// again after it has drained.
+    #[test]
+    #[ignore = "requires native libmpv"]
+    fn real_gapless_songs_join_without_a_break() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let first = folder.path().join("a.wav");
+        let second = folder.path().join("b.wav");
+        write_tone(&first, 0., 1.5)?;
+        write_tone(&second, 1.5, 1.5)?;
+        let (first, second) = (
+            first.to_str().context("path")?.to_owned(),
+            second.to_str().context("path")?.to_owned(),
+        );
+        // Plays both songs, gaplessly or by opening the second at the end
+        // of the first, into a raw file (written as fast as it decodes) or
+        // in real time. Returns the recording and how many times libmpv
+        // started its audio output.
+        let play = |gapless: bool, record: bool| -> Result<(Vec<u8>, usize)> {
+            let output = folder.path().join(format!("out-{gapless}-{record}.raw"));
+            let log = folder.path().join(format!("mpv-{gapless}-{record}.log"));
+            let player = Player::new()?;
+            player.set_property("log-file", log.to_str().context("path")?)?;
+            player.set_property("msg-level", "all=v")?;
+            if record {
+                for (name, value) in [
+                    ("ao", "pcm"),
+                    ("ao-pcm-file", output.to_str().context("path")?),
+                    ("ao-pcm-waveheader", "no"),
+                    ("audio-format", "s16"),
+                    ("audio-samplerate", "44100"),
+                    ("audio-channels", "stereo"),
+                ] {
+                    player.set_property(name, value)?;
+                }
+            } else {
+                player.set_property("ao", "null")?;
+            }
+            player.load(&first)?;
+            if gapless {
+                player.set_next(Some(&second))?;
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut advanced = false;
+            let mut loaded_second = false;
+            loop {
+                ensure!(Instant::now() < deadline, "Timed out (gapless {gapless})");
+                for event in player.poll_events() {
+                    match event {
+                        PlayerEvent::Error(error) | PlayerEvent::Failed(error) => bail!(error),
+                        PlayerEvent::FileLoaded if advanced => loaded_second = true,
+                        PlayerEvent::Advanced(source) => {
+                            ensure!(source == second, "Advanced to {source}");
+                            advanced = true;
+                            // As the UI does: open it, which takes it over.
+                            player.load(&second)?;
+                            ensure!(
+                                player.property("playlist-count").as_deref() == Some("1"),
+                                "The finished song stayed in libmpv's playlist"
+                            );
+                        }
+                        PlayerEvent::EndFile(reason) => {
+                            ensure!(!gapless || advanced, "The first song ended: {reason:?}");
+                        }
+                        _ => {}
+                    }
+                }
+                let snapshot = player.snapshot();
+                if !gapless && !advanced && snapshot.eof {
+                    player.load(&second)?;
+                    advanced = true;
+                    loaded_second = true;
+                    continue;
+                }
+                if advanced && loaded_second && snapshot.eof && snapshot.duration > 0. {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            drop(player);
+            let starts = std::fs::read_to_string(&log)?
+                .lines()
+                .filter(|line| line.contains("starting AO"))
+                .count();
+            let recorded = if record {
+                std::fs::read(&output)?
+            } else {
+                Vec::new()
+            };
+            Ok((recorded, starts))
+        };
+        let (recorded, _) = play(true, true)?;
+        let (_, starts) = play(true, false)?;
+        let (_, reload_starts) = play(false, false)?;
+        let (breaks, sound) = tone_breaks(&recorded);
+        ensure!(breaks.is_empty(), "The tone broke at samples {breaks:?}");
+        ensure!(
+            (sound - 3.).abs() < 0.01,
+            "{sound} s of sound for 3 s of songs"
+        );
+        ensure!(starts == 1, "The audio output started {starts} times");
+        ensure!(
+            reload_starts == 2,
+            "Reloading started the audio output {reload_starts} times"
+        );
+        Ok(())
+    }
+
     /// Every audio effect, stereo mode, output channel choice, and pitch
     /// change is accepted by libmpv while a clip plays, with no error, and
     /// each visualization draws a picture for a file that has only sound.
@@ -4245,7 +4551,7 @@ mod tests {
                                 bail!("{error}")
                             }
                             PlayerEvent::EndFile(_) => bail!("Replaced file's end event leaked"),
-                            PlayerEvent::OperationCompleted { .. } => {}
+                            PlayerEvent::Advanced(_) | PlayerEvent::OperationCompleted { .. } => {}
                         }
                     }
                     if player.render(323, 183)?.is_some() && player.snapshot().position >= 0.45 {
@@ -4340,7 +4646,9 @@ mod tests {
                 match event {
                     PlayerEvent::FileLoaded => loaded = true,
                     PlayerEvent::Error(error) | PlayerEvent::Failed(error) => bail!("{error}"),
-                    PlayerEvent::EndFile(_) | PlayerEvent::OperationCompleted { .. } => {}
+                    PlayerEvent::EndFile(_)
+                    | PlayerEvent::Advanced(_)
+                    | PlayerEvent::OperationCompleted { .. } => {}
                 }
             }
             if let Some(frame) = player.render(321, 181)? {
@@ -4409,6 +4717,7 @@ mod tests {
                     PlayerEvent::EndFile(_) => ended = true,
                     PlayerEvent::Error(_)
                     | PlayerEvent::FileLoaded
+                    | PlayerEvent::Advanced(_)
                     | PlayerEvent::OperationCompleted { .. } => {}
                 }
             }

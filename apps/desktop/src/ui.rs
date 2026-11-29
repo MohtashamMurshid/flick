@@ -575,6 +575,11 @@ pub struct Flick {
     sleep_action: player_extras::SleepAction,
     /// The marquee and logo last sent to libmpv.
     video_overlays: overlay_ui::Overlays,
+    /// The song queued in libmpv to follow this one without a gap: its
+    /// path in the queue, and the source libmpv got.
+    gapless_next: Option<(PathBuf, String)>,
+    /// libmpv went on to the queued song, which is opening.
+    gapless_adopting: bool,
     /// The browser and VLC-app remote control, while it is on.
     web_remote: Option<crate::web_remote::WebRemote>,
     /// Why the remote control could not start.
@@ -956,6 +961,8 @@ impl Flick {
             sleep: None,
             sleep_action: Default::default(),
             video_overlays: Default::default(),
+            gapless_next: None,
+            gapless_adopting: false,
             web_remote: None,
             web_remote_error: None,
             web_remote_library_dirty: true,
@@ -2188,6 +2195,9 @@ impl Flick {
         }
         self.pending_resume = start.resume;
         self.file_loaded = false;
+        // Loading replaced libmpv's playlist, or took over the queued song.
+        self.gapless_next = None;
+        self.gapless_adopting = false;
         self.streaming = start.streaming;
         self.remote_ui.reset_player();
         if !matches!(source, Source::Remote(_)) {
@@ -3396,6 +3406,7 @@ impl Flick {
         let mut changed = cast_changed;
         let mut errors = Vec::new();
         let mut ended = None;
+        let mut advanced = None;
         // Once a remote file has loaded or failed, libmpv no longer needs
         // the token for new requests.
         for event in player.poll_events() {
@@ -3415,6 +3426,7 @@ impl Flick {
                     }
                 }
                 PlayerEvent::EndFile(reason) => ended = Some(reason),
+                PlayerEvent::Advanced(source) => advanced = Some(source),
                 PlayerEvent::OperationCompleted { .. } => {}
                 PlayerEvent::Error(error) => errors.push((error, false)),
                 PlayerEvent::Failed(error) => errors.push((error, true)),
@@ -3503,6 +3515,10 @@ impl Flick {
             }
         }
         self.follow_web_remote(window, cx);
+        if let Some(source) = advanced {
+            self.gapless_advanced(source, window, cx);
+        }
+        self.follow_gapless();
         changed |= self.follow_convert();
         changed |= self.follow_messages();
         for (reason, fatal) in errors {

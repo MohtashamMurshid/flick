@@ -90,7 +90,7 @@ Where VLC still wins: plain H.264 playback costs Flick more CPU. Nearly all of t
 | Channels and downmix; S/PDIF and HDMI passthrough | Have | Settings › Audio. |
 | ReplayGain | Have | |
 | Visualizations | Partial | Spectrum, waveform, frequencies, vectorscope, and a meter. No Goom or projectM. |
-| Gapless playback | Missing | Albums play track after track with a short gap; libmpv's gapless mode needs its own playlist. |
+| Gapless playback | Better | The next song waits in libmpv's own playlist, so the audio output plays straight on: it starts once for a whole album, and a recorded tone across two files has no break. VLC 3.0.24 closes and reopens its audio output for each file; its file output started over at the second song. |
 | Spatial Audio | Better | VLC has none. |
 
 ## Subtitles
@@ -150,5 +150,5 @@ Gaps that would take Flick past VLC everywhere, roughly by size:
 1. CPU for plain H.264: a Metal path past libmpv's OpenGL renderer.
 2. Translations and screen-reader support (a string catalog; AccessKit in GPUI).
 3. Packaged Windows and Linux releases, and GPU presentation there.
-4. DVD menus (libdvdnav in the bundled libmpv), gapless audio, EDR output for HDR.
+4. DVD menus (libdvdnav in the bundled libmpv), EDR output for HDR.
 5. Teletext, novelty filters, mobile apps.

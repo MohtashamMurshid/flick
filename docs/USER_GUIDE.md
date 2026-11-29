@@ -44,7 +44,7 @@ Choose **Add Files…** or **Add Folder…**, or drop audio files into the libra
 - **Artists** lists credited album artists. Choose one to see their albums.
 - **Songs** lists title, artist, album, and duration. Click a column heading to sort by it, and click it again to reverse the order. Choose a song to start there in its album queue.
 
-Search on the Music page by title, artist, or album. Albums play in disc and track order and advance as soon as each track ends. A short gap can occur while the player opens the next track.
+Search on the Music page by title, artist, or album. Albums play in disc and track order without a gap: the next song in the queue, when it is a song on this computer, opens before the current one ends, and the sound plays straight on from one to the other, as live albums and DJ mixes need. Repeat one, an A–B loop, recording, and a sleep timer set for the end of the song keep the gap, since playback stops or turns back there.
 
 Right-click a song or a video and choose **Edit Tags…**. Edit the title, artist, album, album artist, year, genre, track number, or comment and choose **Save**. Clear a field to remove its tag. Tag writing depends on the format and the file's permissions. Copy a torrent file outside its download folder before editing its tags.
 

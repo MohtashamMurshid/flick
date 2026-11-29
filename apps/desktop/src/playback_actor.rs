@@ -26,6 +26,8 @@ pub type FramesReady = oneshot::Receiver<std::result::Result<RenderedFrames, Str
 
 enum Work {
     Load(String),
+    /// The file to play after the loaded one without a gap, or none.
+    Next(Option<String>),
     Command(Vec<String>),
     Property(String, String, bool),
     Seek(f64, bool),
@@ -51,7 +53,7 @@ impl Queue {
             match (&old.work, &job.work) {
                 // Only adjacent loads may supersede one another. Never remove
                 // a load across a property, command, seek or stop barrier.
-                (Work::Load(_), Work::Load(_)) => true,
+                (Work::Load(_), Work::Load(_)) | (Work::Next(_), Work::Next(_)) => true,
                 (Work::Seek(..), Work::Seek(..)) => old.request == job.request,
                 (
                     Work::Property(old_name, _, old_optional),
@@ -323,6 +325,16 @@ impl PlayerProxy {
             .transition(Work::Load(source.to_owned()))?;
         self.shared.wake.notify_one();
         Ok(())
+    }
+
+    /// Queues `source` to follow the loaded file gaplessly, or withdraws
+    /// it; see [`crate::playback::Player::set_next`].
+    pub fn set_next(&self, source: Option<&str>) -> Result<()> {
+        ensure!(
+            source.is_none_or(|source| !source.is_empty() && !source.contains('\0')),
+            "Invalid audio source"
+        );
+        self.send(Work::Next(source.map(str::to_owned)))
     }
 
     pub fn command(&self, args: &[&str]) -> Result<()> {
@@ -813,6 +825,7 @@ fn run(
                     }
                     result
                 }
+                Work::Next(source) => player.set_next(source.as_deref()),
                 Work::Command(args) => {
                     if command_changes_position(&args) {
                         seek_fence = None;

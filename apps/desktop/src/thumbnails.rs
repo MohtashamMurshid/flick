@@ -657,7 +657,9 @@ fn capture(
                 PlayerEvent::EndFile(_) if loaded_at.is_none() => {
                     bail!("The video ended before it loaded")
                 }
-                PlayerEvent::EndFile(_) | PlayerEvent::OperationCompleted { .. } => {}
+                PlayerEvent::EndFile(_)
+                | PlayerEvent::Advanced(_)
+                | PlayerEvent::OperationCompleted { .. } => {}
             }
         }
         if loaded_at.is_some() && !turned {

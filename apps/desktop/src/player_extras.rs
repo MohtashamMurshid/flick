@@ -7,6 +7,10 @@
 //! - **Sleep timer** pauses playback, or quits Flick, after some minutes, at
 //!   the end of this video, or at the end of the queue.
 //! - **Bookmarks** are named times in a video, kept with the settings.
+//! - **Gapless playback**: the next song in the queue waits in libmpv's
+//!   own playlist, so its audio output plays straight on from one to the
+//!   other, as an album was mastered. VLC 3 closes and reopens its audio
+//!   output between files.
 
 use super::*;
 
@@ -418,6 +422,99 @@ impl Flick {
                 cx.notify();
             },
         )))
+    }
+}
+
+impl Flick {
+    /// The song libmpv should play straight after this one: the next in the
+    /// queue, when both are whole songs on this computer and nothing is set
+    /// to stop or repeat at the end of this one.
+    fn gapless_candidate(&self) -> Option<&std::path::Path> {
+        if !self.file_loaded
+            || self.cast_holds_player()
+            || !(self.view == View::Player || self.pip.is_some())
+            || self.snapshot.loop_file
+            || self.snapshot.loop_start.is_some()
+            || self.snapshot.eof
+            || self.recording.is_some()
+            || matches!(self.sleep, Some(Sleep::EndOfVideo))
+        {
+            return None;
+        }
+        let Some(Source::Local(path)) = self.source() else {
+            return None;
+        };
+        let playing = self.queue.playing()?;
+        if !flick_tags::is_audio(path) || playing.entry.end.is_some() {
+            return None;
+        }
+        let next = self.queue.items().get(self.queue.next()?)?;
+        let next_path = next.path()?;
+        if next.entry.start.is_some()
+            || next_path == path.as_path()
+            || !flick_tags::is_audio(next_path)
+            || playlist_ui::is_playlist(next_path)
+            || !next_path.is_file()
+            || self.incomplete_files.contains(next_path)
+            || self.incomplete_torrent_file(next_path).is_some()
+            || self.store.data.unverified_torrent_file(next_path).is_some()
+        {
+            return None;
+        }
+        Some(next_path)
+    }
+
+    /// Keeps libmpv's queued song in step with the queue. libmpv gets the
+    /// path as opening it would load it, canonical.
+    pub(super) fn follow_gapless(&mut self) {
+        if self.gapless_adopting {
+            // Until the song libmpv went on to is open, the queue still
+            // names the one before it.
+            return;
+        }
+        let wanted = self.gapless_candidate().map(std::path::Path::to_path_buf);
+        if wanted.as_ref() == self.gapless_next.as_ref().map(|(path, _)| path) {
+            return;
+        }
+        let wanted = wanted.and_then(|path| {
+            let source = path.canonicalize().ok()?.to_str()?.to_owned();
+            Some((path, source))
+        });
+        if let Some(player) = &self.player
+            && player
+                .set_next(wanted.as_ref().map(|(_, source)| source.as_str()))
+                .is_ok()
+        {
+            self.gapless_next = wanted;
+        }
+    }
+
+    /// libmpv went on to the queued song: open it as the queue would, which
+    /// takes over what libmpv already plays instead of loading it again.
+    pub(super) fn gapless_advanced(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let queued = self.gapless_next.take();
+        self.gapless_adopting = true;
+        tracing::info!("Went on to the next song without a gap");
+        match (self.queue.next(), queued) {
+            (Some(index), Some((path, queued_source)))
+                if queued_source == source
+                    && self.queue.items().get(index).and_then(|item| item.path())
+                        == Some(path.as_path()) =>
+            {
+                self.open_queue_item(index, player_ui::Origin::Pointer, window, cx)
+            }
+            _ => self.open(
+                PathBuf::from(source),
+                player_ui::Origin::Pointer,
+                window,
+                cx,
+            ),
+        }
     }
 }
 
