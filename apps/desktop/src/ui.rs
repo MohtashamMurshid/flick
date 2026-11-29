@@ -189,6 +189,8 @@ enum Menu {
     Keys,
     /// OpenSubtitles search, reached from Tracks.
     FindSubtitles,
+    /// Audio effects, stereo mode, and visualizations, reached from Tracks.
+    AudioEffects,
 }
 
 /// The state of an OpenSubtitles search in the player.
@@ -486,6 +488,13 @@ pub struct Flick {
     shuttle_base: Option<f64>,
     /// Picture adjustments for the playing video.
     video_adjust: crate::video_adjust::VideoAdjust,
+    /// The subtitle file's frame rate, libmpv's `sub-fps`; 0 is the video's.
+    sub_fps: f64,
+    /// Subtitle sync by marking, as in VLC: when a line was heard, and when
+    /// it was shown, in seconds of playback.
+    sub_sync: (Option<f64>, Option<f64>),
+    /// The `lavfi-complex` sent for a visualization; empty for none.
+    visualization_sent: String,
     /// Clockwise rotation in the playing video's metadata, applied as a
     /// filter because every player runs with `video-rotate=no`.
     file_rotation: u16,
@@ -835,6 +844,9 @@ impl Flick {
             remote_audio: RemoteAudio::default(),
             shuttle_base: None,
             video_adjust: Default::default(),
+            sub_fps: 0.,
+            sub_sync: (None, None),
+            visualization_sent: String::new(),
             file_rotation: 0,
             // Nothing sent yet: the first video sends every property.
             picture_sent: Vec::new(),
@@ -1749,11 +1761,18 @@ impl Flick {
     fn reset_video_settings(&mut self, cx: &mut Context<Self>) {
         self.video_adjust = Default::default();
         self.file_rotation = 0;
+        self.sub_fps = 0.;
+        self.sub_sync = (None, None);
+        // A visualization drawn for the last file would hide the next
+        // file's own picture.
+        self.visualization_sent.clear();
         if let Some(player) = &self.player {
             for (name, value) in [
                 ("loop-file", "no"),
                 ("sub-delay", "0"),
+                ("sub-fps", "0"),
                 ("secondary-sid", "no"),
+                ("lavfi-complex", ""),
             ] {
                 if let Err(error) = player.set_optional_property(name, value) {
                     tracing::debug!(%error, name, "Could not reset a playback setting");
@@ -2063,6 +2082,32 @@ impl Flick {
             })
             .chain([("af", preferences.audio_filter_chain())])
             .collect()
+    }
+
+    /// Draws the chosen visualization for a file with sound but no
+    /// picture of its own, cover art aside, as VLC does; the cover art
+    /// otherwise. Sent only when it changes, since libmpv rebuilds its
+    /// decoders for a new `lavfi-complex`.
+    fn apply_visualization(&mut self, cx: &mut Context<Self>) {
+        let tracks = &self.snapshot.tracks;
+        let has_audio = tracks.iter().any(|track| track.kind == "audio");
+        let has_picture = tracks
+            .iter()
+            .any(|track| track.kind == "video" && !track.albumart);
+        let wanted = if has_audio && !has_picture {
+            self.store
+                .data
+                .player
+                .visualization
+                .graph()
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if wanted != self.visualization_sent {
+            self.visualization_sent = wanted.clone();
+            self.property("lavfi-complex", &wanted, cx);
+        }
     }
 
     /// Sends mpv the picture and filter properties that changed.
@@ -2785,6 +2830,9 @@ impl Flick {
         if self.file_loaded && rotation != self.file_rotation {
             self.file_rotation = rotation;
             self.apply_picture(cx);
+        }
+        if self.file_loaded {
+            self.apply_visualization(cx);
         }
         for (reason, fatal) in errors {
             self.playback_error(reason, fatal);
@@ -3755,6 +3803,37 @@ impl Flick {
             Shortcut::Rotate => {
                 self.adjust_video(|v| v.rotate(), cx);
                 self.show_status(format!("Rotation: {}°", self.video_adjust.rotation));
+            }
+            Shortcut::SubSyncMarkAudio => {
+                self.sub_sync.0 = Some(self.snapshot.position);
+                self.show_status("Heard the line. Now press when it is shown.");
+            }
+            Shortcut::SubSyncMarkSubtitle => {
+                self.sub_sync.1 = Some(self.snapshot.position);
+                self.show_status("Saw the line. Line them up to apply.");
+            }
+            Shortcut::SubSyncApply => match self.sub_sync {
+                (Some(heard), Some(shown)) => {
+                    // A line shown after it was heard needs an earlier delay.
+                    let delay = self.snapshot.sub_delay + heard - shown;
+                    self.property("sub-delay", &format!("{delay:.3}"), cx);
+                    self.sub_sync = (None, None);
+                    self.show_status(format!("Subtitle delay {:+.0} ms", delay * 1000.));
+                }
+                _ => self.show_status("Mark when a line is heard, and when it is shown, first."),
+            },
+            Shortcut::SubSyncReset => {
+                self.sub_sync = (None, None);
+                self.property("sub-delay", "0", cx);
+                self.show_status("Subtitle delay reset");
+            }
+            Shortcut::PitchDown | Shortcut::PitchUp => {
+                let step = if shortcut == Shortcut::PitchUp { 1 } else { -1 };
+                self.set_player(|p| p.pitch = (p.pitch + step).clamp(-12, 12), cx);
+                self.show_status(format!(
+                    "Pitch {:+} semitones",
+                    self.store.data.player.pitch
+                ));
             }
         }
         cx.notify();

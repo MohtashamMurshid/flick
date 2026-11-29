@@ -60,11 +60,17 @@ pub enum Shortcut {
     CycleCrop,
     CycleDeinterlace,
     Rotate,
+    SubSyncMarkAudio,
+    SubSyncMarkSubtitle,
+    SubSyncApply,
+    SubSyncReset,
+    PitchDown,
+    PitchUp,
 }
 
 impl Shortcut {
     /// Every shortcut, in the order the shortcuts page lists them.
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 55] = [
         Self::PlayPause,
         Self::SeekBack,
         Self::SeekForward,
@@ -114,6 +120,12 @@ impl Shortcut {
         Self::CycleCrop,
         Self::CycleDeinterlace,
         Self::Rotate,
+        Self::SubSyncMarkAudio,
+        Self::SubSyncMarkSubtitle,
+        Self::SubSyncApply,
+        Self::SubSyncReset,
+        Self::PitchDown,
+        Self::PitchUp,
     ];
 
     pub fn label(self) -> &'static str {
@@ -167,6 +179,12 @@ impl Shortcut {
             Self::CycleCrop => "Next crop",
             Self::CycleDeinterlace => "Next deinterlace mode",
             Self::Rotate => "Rotate 90°",
+            Self::SubSyncMarkAudio => "Subtitle sync: mark when a line is heard",
+            Self::SubSyncMarkSubtitle => "Subtitle sync: mark when it is shown",
+            Self::SubSyncApply => "Subtitle sync: line them up",
+            Self::SubSyncReset => "Subtitle sync: reset",
+            Self::PitchDown => "Pitch down a semitone",
+            Self::PitchUp => "Pitch up a semitone",
         }
     }
 
@@ -221,13 +239,19 @@ impl Shortcut {
             Self::CycleCrop => "c",
             Self::CycleDeinterlace => "d",
             Self::Rotate => "r",
+            Self::SubSyncMarkAudio => "shift-h",
+            Self::SubSyncMarkSubtitle => "shift-j",
+            Self::SubSyncApply => "shift-k",
+            Self::SubSyncReset => "alt-shift-k",
+            Self::PitchDown => "alt-[",
+            Self::PitchUp => "alt-]",
         }
     }
 }
 
 /// Shortcuts added after rebindable keys shipped, whose default keys someone
 /// may already use for something else.
-const ADDED_LATER: [Shortcut; 28] = [
+const ADDED_LATER: [Shortcut; 34] = [
     Shortcut::SubtitleDelayDown,
     Shortcut::SubtitleDelayUp,
     Shortcut::LoopFile,
@@ -256,6 +280,12 @@ const ADDED_LATER: [Shortcut; 28] = [
     Shortcut::CycleCrop,
     Shortcut::CycleDeinterlace,
     Shortcut::Rotate,
+    Shortcut::SubSyncMarkAudio,
+    Shortcut::SubSyncMarkSubtitle,
+    Shortcut::SubSyncApply,
+    Shortcut::SubSyncReset,
+    Shortcut::PitchDown,
+    Shortcut::PitchUp,
 ];
 
 /// Whether Flick handles `binding` itself before looking up shortcuts, so a

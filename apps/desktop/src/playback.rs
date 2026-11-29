@@ -108,6 +108,8 @@ pub struct Track {
     /// A video track's stored size, before rotation; 0 when unknown.
     pub width: u32,
     pub height: u32,
+    /// A still picture attached to an audio file: cover art, not video.
+    pub albumart: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -848,6 +850,7 @@ fn parse_tracks(json: &str) -> Vec<Track> {
                 .map_or(0, |degrees| (degrees % 360) as u16),
             width: track["demux-w"].as_u64().unwrap_or_default() as u32,
             height: track["demux-h"].as_u64().unwrap_or_default() as u32,
+            albumart: track["albumart"].as_bool().unwrap_or(false),
         })
         .collect()
 }
@@ -3195,6 +3198,72 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Every audio effect, stereo mode, output channel choice, and pitch
+    /// change is accepted by libmpv while a clip plays, with no error, and
+    /// each visualization draws a picture for a file that has only sound.
+    #[test]
+    #[ignore = "requires native libmpv, FLICK_TEST_VIDEO (with sound), and FLICK_TEST_AUDIO"]
+    fn real_audio_effects_and_visualizations() -> Result<()> {
+        use crate::player_prefs::{Channels, PlayerPreferences, StereoMode, Visualization};
+        let clip = std::env::var("FLICK_TEST_VIDEO")?;
+        let audio = std::env::var("FLICK_TEST_AUDIO")?;
+        let player = Player::new()?;
+        player.load(&clip)?;
+        wait_for(&player, |player| player.snapshot().duration > 0.)?;
+        let settle = |player: &Player| -> Result<()> {
+            let until = Instant::now() + Duration::from_millis(300);
+            wait_for(player, |_| Instant::now() >= until)
+        };
+        let mut preferences = PlayerPreferences {
+            compressor: true,
+            normalize: true,
+            stereo_widen: true,
+            headphones: true,
+            spatializer: true,
+            eq_preamp: 4,
+            pitch: 3,
+            pitch_correction: false,
+            channels: Channels::Stereo,
+            passthrough: true,
+            ..Default::default()
+        };
+        preferences.step_band(0, 2);
+        for mode in StereoMode::ALL {
+            preferences.stereo_mode = mode;
+            player.set_property("af", &preferences.audio_filter_chain())?;
+            for (name, value) in preferences.properties() {
+                player
+                    .set_property(name, &value)
+                    .with_context(|| format!("{name}={value}"))?;
+            }
+            settle(&player)
+                .with_context(|| format!("{mode:?}: {}", preferences.audio_filter_chain()))?;
+        }
+        ensure!(
+            !player.snapshot().paused,
+            "Playback stopped with the effects on"
+        );
+        player.load(&audio)?;
+        wait_for(&player, |player| player.snapshot().duration > 0.)?;
+        for visualization in Visualization::ALL.into_iter().skip(1) {
+            let graph = visualization.graph().context("No graph")?;
+            player.set_property("lavfi-complex", &graph)?;
+            let mut pictured = false;
+            let until = Instant::now() + Duration::from_secs(4);
+            wait_for(&player, |player| {
+                pictured |= player
+                    .render(320, 180)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|frame| frame.picture);
+                pictured || Instant::now() >= until
+            })
+            .with_context(|| format!("{visualization:?}"))?;
+            ensure!(pictured, "{visualization:?} drew no picture");
+        }
+        Ok(())
     }
 
     struct SubtitleFixture(PathBuf);

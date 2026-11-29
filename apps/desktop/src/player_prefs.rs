@@ -62,6 +62,151 @@ pub enum ControlsChoice {
     Compact,
 }
 
+/// How the two stereo channels reach the speakers, as in VLC's Stereo
+/// audio mode, plus its karaoke (vocal remover) effect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StereoMode {
+    #[default]
+    Stereo,
+    Mono,
+    Left,
+    Right,
+    Reverse,
+    /// The center, where vocals usually are, removed.
+    Karaoke,
+}
+
+impl StereoMode {
+    pub const ALL: [Self; 6] = [
+        Self::Stereo,
+        Self::Mono,
+        Self::Left,
+        Self::Right,
+        Self::Reverse,
+        Self::Karaoke,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stereo => "Stereo",
+            Self::Mono => "Mono",
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Reverse => "Reverse",
+            Self::Karaoke => "Karaoke",
+        }
+    }
+
+    /// FFmpeg's `pan`, wrapped in `lavfi=[…]` because libmpv's own filter
+    /// syntax can't carry its `|` separators.
+    fn filter(self) -> Option<&'static str> {
+        match self {
+            Self::Stereo => None,
+            Self::Mono => Some("lavfi=[pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1]"),
+            Self::Left => Some("lavfi=[pan=stereo|c0=c0|c1=c0]"),
+            Self::Right => Some("lavfi=[pan=stereo|c0=c1|c1=c1]"),
+            Self::Reverse => Some("lavfi=[pan=stereo|c0=c1|c1=c0]"),
+            Self::Karaoke => Some("lavfi=[pan=stereo|c0=c0-c1|c1=c1-c0]"),
+        }
+    }
+}
+
+/// Channels sent to the audio device: libmpv's `audio-channels`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Channels {
+    /// What the device supports, up to the file's own.
+    #[default]
+    Auto,
+    Stereo,
+    Surround51,
+    Surround71,
+    Mono,
+}
+
+impl Channels {
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Stereo,
+        Self::Surround51,
+        Self::Surround71,
+        Self::Mono,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Stereo => "Stereo",
+            Self::Surround51 => "5.1",
+            Self::Surround71 => "7.1",
+            Self::Mono => "Mono",
+        }
+    }
+
+    pub fn mpv(self) -> &'static str {
+        match self {
+            Self::Auto => "auto-safe",
+            Self::Stereo => "stereo",
+            Self::Surround51 => "5.1",
+            Self::Surround71 => "7.1",
+            Self::Mono => "mono",
+        }
+    }
+}
+
+/// What a file with sound but no picture shows, as VLC's visualizations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Visualization {
+    /// The cover art, if any.
+    #[default]
+    None,
+    Spectrum,
+    Waveform,
+    Frequencies,
+    Scope,
+    Meter,
+}
+
+impl Visualization {
+    pub const ALL: [Self; 6] = [
+        Self::None,
+        Self::Spectrum,
+        Self::Waveform,
+        Self::Frequencies,
+        Self::Scope,
+        Self::Meter,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Cover art",
+            Self::Spectrum => "Spectrum",
+            Self::Waveform => "Waveform",
+            Self::Frequencies => "Frequencies",
+            Self::Scope => "Vectorscope",
+            Self::Meter => "Meter",
+        }
+    }
+
+    /// libmpv's `lavfi-complex` for this visualization: the first audio
+    /// track split between the speakers and an FFmpeg visualizer.
+    pub fn graph(self) -> Option<String> {
+        let visualizer = match self {
+            Self::None => return None,
+            Self::Spectrum => {
+                "showspectrum=s=1280x720:slide=scroll:mode=combined:color=intensity:scale=log"
+            }
+            Self::Waveform => "showwaves=s=1280x720:mode=cline:rate=30:colors=0x4a9eff|0xff6b9e",
+            Self::Frequencies => "showcqt=s=1280x720:fps=30:bar_g=2:sono_g=4",
+            Self::Scope => "avectorscope=s=720x720:zoom=1.5:draw=line:rate=30",
+            Self::Meter => "showvolume=w=1200:h=80:f=0.9:r=30",
+        };
+        Some(format!("[aid1] asplit [ao] [viz]; [viz] {visualizer} [vo]"))
+    }
+}
+
 /// Equalizer band centers in Hz, an octave apart.
 pub const EQ_BANDS: [u32; 10] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 /// Band gain limits and step, in dB.
@@ -111,6 +256,31 @@ pub struct PlayerPreferences {
     /// bilinear pass, as other players do, which costs a fraction of the
     /// GPU time and about half the CPU time per frame.
     pub high_quality_video: bool,
+    /// Level before the equalizer, in dB, as VLC's preamp.
+    pub eq_preamp: i32,
+    /// Equalizer settings saved by name, beside [`EQ_PRESETS`].
+    pub eq_presets: std::collections::BTreeMap<String, [i32; 10]>,
+    /// Evens out loud and quiet passages: FFmpeg's `acompressor`.
+    pub compressor: bool,
+    /// Keeps the level steady across scenes and files: `dynaudnorm`.
+    pub normalize: bool,
+    /// Widens the stereo image: `extrastereo`.
+    pub stereo_widen: bool,
+    /// Blends the channels a little, as speakers do, for headphones:
+    /// `crossfeed`, VLC's headphone virtualization.
+    pub headphones: bool,
+    /// Adds the echo of a room, VLC's spatializer: `aecho`.
+    pub spatializer: bool,
+    pub stereo_mode: StereoMode,
+    pub channels: Channels,
+    /// Send AC-3, E-AC-3, DTS, DTS-HD, and TrueHD to the receiver as they
+    /// are (S/PDIF or HDMI passthrough).
+    pub passthrough: bool,
+    /// Semitones up (positive) or down, within an octave.
+    pub pitch: i32,
+    /// Keep the pitch when the speed changes.
+    pub pitch_correction: bool,
+    pub visualization: Visualization,
     /// Added to mpv's `vf` after Flick's own picture adjustments.
     pub video_filters: String,
     /// Added to mpv's `af` after the equalizer.
@@ -137,6 +307,19 @@ impl Default for PlayerPreferences {
             float_while_playing: false,
             queue_folder: true,
             high_quality_video: false,
+            eq_preamp: 0,
+            eq_presets: Default::default(),
+            compressor: false,
+            normalize: false,
+            stereo_widen: false,
+            headphones: false,
+            spatializer: false,
+            stereo_mode: StereoMode::Stereo,
+            channels: Channels::Auto,
+            passthrough: false,
+            pitch: 0,
+            pitch_correction: true,
+            visualization: Visualization::None,
             video_filters: String::new(),
             audio_filters: String::new(),
             mpv_options: String::new(),
@@ -158,6 +341,13 @@ impl PlayerPreferences {
         for gain in &mut self.equalizer {
             *gain = (*gain).clamp(-EQ_LIMIT, EQ_LIMIT);
         }
+        self.eq_preamp = self.eq_preamp.clamp(-EQ_LIMIT, EQ_LIMIT);
+        self.pitch = self.pitch.clamp(-12, 12);
+        for gains in self.eq_presets.values_mut() {
+            for gain in gains {
+                *gain = (*gain).clamp(-EQ_LIMIT, EQ_LIMIT);
+            }
+        }
     }
 
     /// The seek flags for the arrow keys.
@@ -169,12 +359,52 @@ impl PlayerPreferences {
         }
     }
 
-    /// The named preset these gains match, if any.
-    pub fn equalizer_preset(&self) -> Option<&'static str> {
+    /// The named preset these gains match, if any: built in, then saved.
+    pub fn equalizer_preset(&self) -> Option<&str> {
         EQ_PRESETS
             .iter()
             .find(|(_, gains)| *gains == self.equalizer)
             .map(|(name, _)| *name)
+            .or_else(|| {
+                self.eq_presets
+                    .iter()
+                    .find(|(_, gains)| **gains == self.equalizer)
+                    .map(|(name, _)| name.as_str())
+            })
+    }
+
+    /// Saves the current gains under `name`, replacing a saved preset of
+    /// that name. Built-in names and blank names are refused.
+    pub fn save_equalizer_preset(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Name the preset.".into());
+        }
+        if EQ_PRESETS
+            .iter()
+            .any(|(builtin, _)| builtin.eq_ignore_ascii_case(name))
+        {
+            return Err(format!("{name} is a built-in preset. Choose another name."));
+        }
+        self.eq_presets.insert(name.to_owned(), self.equalizer);
+        Ok(())
+    }
+
+    /// libmpv's `pitch`: a factor of 2 per octave.
+    pub fn pitch_factor(&self) -> f64 {
+        2f64.powf(f64::from(self.pitch) / 12.)
+    }
+
+    /// Whether any audio effect beyond the equalizer is on.
+    pub fn audio_effects_on(&self) -> bool {
+        self.compressor
+            || self.normalize
+            || self.stereo_widen
+            || self.headphones
+            || self.spatializer
+            || self.stereo_mode != StereoMode::Stereo
+            || self.eq_preamp != 0
+            || self.pitch != 0
     }
 
     /// Moves one band by `steps` of [`EQ_STEP`], within ±[`EQ_LIMIT`].
@@ -190,13 +420,33 @@ impl PlayerPreferences {
     pub fn audio_filter_chain(&self) -> String {
         let mut filters = Vec::new();
         let boost = self.equalizer.iter().copied().max().unwrap_or(0).max(0);
-        if boost > 0 {
-            filters.push(format!("volume=-{boost}dB"));
+        let level = self.eq_preamp - boost;
+        if level != 0 {
+            filters.push(format!("volume={level}dB"));
         }
         for (frequency, gain) in EQ_BANDS.iter().zip(self.equalizer) {
             if gain != 0 {
                 filters.push(format!("equalizer=f={frequency}:t=o:w=1:g={gain}"));
             }
+        }
+        if self.compressor {
+            filters
+                .push("acompressor=threshold=-20dB:ratio=4:attack=20:release=250:makeup=2".into());
+        }
+        if self.normalize {
+            filters.push("dynaudnorm=f=250:g=15:p=0.9".into());
+        }
+        if let Some(filter) = self.stereo_mode.filter() {
+            filters.push(filter.into());
+        }
+        if self.stereo_widen {
+            filters.push("extrastereo=m=1.8".into());
+        }
+        if self.headphones {
+            filters.push("crossfeed=strength=0.3".into());
+        }
+        if self.spatializer {
+            filters.push("aecho=0.8:0.6:45:0.25".into());
         }
         let custom = self.audio_filters.trim();
         if !custom.is_empty() {
@@ -221,6 +471,21 @@ impl PlayerPreferences {
         let mut properties = vec![
             ("volume-max", self.max_volume.to_string()),
             ("replaygain", self.replaygain.mpv().to_owned()),
+            ("audio-channels", self.channels.mpv().to_owned()),
+            (
+                "audio-spdif",
+                if self.passthrough {
+                    "ac3,eac3,dts,dts-hd,truehd"
+                } else {
+                    ""
+                }
+                .to_owned(),
+            ),
+            ("pitch", format!("{:.6}", self.pitch_factor())),
+            (
+                "audio-pitch-correction",
+                if self.pitch_correction { "yes" } else { "no" }.to_owned(),
+            ),
         ];
         properties.extend(
             self.scaling()

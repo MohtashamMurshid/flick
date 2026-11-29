@@ -6,7 +6,7 @@ use super::{
 };
 use crate::motion;
 use crate::playback::{EndReason, Track};
-use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_PRESETS};
+use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_LIMIT, EQ_PRESETS, EQ_STEP};
 use crate::video_adjust::{ASPECTS, CROPS, Color, Deinterlace, Effect, Zoom};
 use gpui::{AnyElement, FontWeight, Point, Rgba, linear_color_stop, linear_gradient, point};
 
@@ -2518,6 +2518,7 @@ impl Flick {
             Menu::Video => "Video",
             Menu::Keys => "Keyboard shortcuts",
             Menu::FindSubtitles => "Find subtitles",
+            Menu::AudioEffects => "Audio effects",
         };
         let option = |id: SharedString, label: String, selected: bool| {
             let id = ElementId::from(id);
@@ -2698,6 +2699,43 @@ impl Flick {
                             cx.listener(|this, _, _, cx| this.property("sid", "no", cx)),
                         ));
                         panel = panel.child(self.delay_row(true, cx));
+                        // The subtitle file's own frame rate, for files
+                        // timed for another release of the video.
+                        let mut rates = div().px_1().pb_1().flex().flex_wrap().gap_1();
+                        for (index, (label, fps)) in [
+                            ("As video", 0.),
+                            ("23.976", 23.976),
+                            ("24", 24.),
+                            ("25", 25.),
+                            ("29.97", 29.97),
+                            ("30", 30.),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            rates = rates.child(self.button(
+                                ("sub-fps", index),
+                                None,
+                                label,
+                                (self.sub_fps - fps).abs() < 0.001,
+                                cx,
+                                move |this, _, cx| {
+                                    this.sub_fps = fps;
+                                    this.property("sub-fps", &fps.to_string(), cx)
+                                },
+                            ));
+                        }
+                        panel = panel
+                            .child(
+                                div()
+                                    .px_2()
+                                    .pt_2()
+                                    .pb_1()
+                                    .text_size(t.font(11.))
+                                    .text_color(t.muted)
+                                    .child("Subtitle frame rate"),
+                            )
+                            .child(rates);
                         // A second track shown with the first, as IINA does.
                         let subs: Vec<_> = self
                             .snapshot
@@ -2782,6 +2820,17 @@ impl Flick {
                             false,
                             cx,
                             |this, w, cx| this.handle(Control::Equalizer, w, cx),
+                        ))
+                        .child(self.button(
+                            "open-audio-effects",
+                            Some("audio-lines"),
+                            "Effects…",
+                            self.store.data.player.audio_effects_on(),
+                            cx,
+                            |this, _, cx| {
+                                this.menu = Some(Menu::AudioEffects);
+                                cx.notify();
+                            },
                         )),
                 );
             }
@@ -2963,7 +3012,91 @@ impl Flick {
                         move |this, _, cx| this.set_player(|p| p.equalizer = gains, cx),
                     ));
                 }
-                panel = panel.child(presets);
+                // Presets saved by name, and saving the current gains.
+                let mut saved = div().px_1().pb_1().flex().flex_wrap().gap_1();
+                for (index, (name, gains)) in preferences.eq_presets.clone().into_iter().enumerate()
+                {
+                    let selected = preferences.equalizer == gains;
+                    saved = saved.child(self.button(
+                        ("eq-saved", index),
+                        None,
+                        name.clone(),
+                        selected,
+                        cx,
+                        move |this, _, cx| this.set_player(|p| p.equalizer = gains, cx),
+                    ));
+                    if selected {
+                        saved = saved.child(self.icon_button(
+                            ("eq-delete", index),
+                            "x",
+                            format!("Delete {name}"),
+                            cx,
+                            move |this, _, cx| {
+                                let name = name.clone();
+                                this.set_player(
+                                    move |p| {
+                                        p.eq_presets.remove(&name);
+                                    },
+                                    cx,
+                                )
+                            },
+                        ));
+                    }
+                }
+                if preferences.equalizer_preset().is_none() {
+                    saved = saved.child(self.button(
+                        "eq-save",
+                        Some("plus"),
+                        "Save as Preset",
+                        false,
+                        cx,
+                        |this, _, cx| {
+                            let taken = &this.store.data.player.eq_presets;
+                            let name = (1..)
+                                .map(|n| format!("My Preset {n}"))
+                                .find(|name| !taken.contains_key(name))
+                                .unwrap_or_default();
+                            let mut error = None;
+                            this.set_player(|p| error = p.save_equalizer_preset(&name).err(), cx);
+                            match error {
+                                Some(error) => this.error = Some(error),
+                                None => this.show_status(format!("Saved as {name}")),
+                            }
+                        },
+                    ));
+                }
+                let preamp = preferences.eq_preamp;
+                panel = panel.child(presets).child(saved).child(
+                    h_flex()
+                        .gap_1()
+                        .px_2()
+                        .py_0p5()
+                        .child(div().flex_1().child(format!("Preamp  {preamp:+} dB")))
+                        .child(self.icon_button(
+                            "eq-preamp-less",
+                            "minus",
+                            "Lower the preamp",
+                            cx,
+                            |this, _, cx| {
+                                this.set_player(
+                                    |p| p.eq_preamp = (p.eq_preamp - EQ_STEP).max(-EQ_LIMIT),
+                                    cx,
+                                )
+                            },
+                        ))
+                        .child(self.icon_button(
+                            "eq-preamp-more",
+                            "plus",
+                            "Raise the preamp",
+                            cx,
+                            |this, _, cx| {
+                                this.set_player(
+                                    |p| p.eq_preamp = (p.eq_preamp + EQ_STEP).min(EQ_LIMIT),
+                                    cx,
+                                )
+                            },
+                        )),
+                );
                 for (band, frequency) in EQ_BANDS.into_iter().enumerate() {
                     let gain = preferences.equalizer[band];
                     let label = if frequency >= 1000 {
@@ -3005,7 +3138,137 @@ impl Flick {
                     },
                 )));
             }
+            Menu::AudioEffects => {
+                let preferences = self.store.data.player.clone();
+                let heading = |text: &'static str| {
+                    div()
+                        .px_2()
+                        .pt_2()
+                        .pb_1()
+                        .text_size(t.font(11.))
+                        .text_color(t.muted)
+                        .child(text)
+                };
+                type Toggle = fn(&mut crate::player_prefs::PlayerPreferences) -> &mut bool;
+                let toggles: [(&'static str, &'static str, bool, Toggle); 5] = [
+                    ("fx-compressor", "Compressor", preferences.compressor, |p| {
+                        &mut p.compressor
+                    }),
+                    (
+                        "fx-normalize",
+                        "Volume normalizer",
+                        preferences.normalize,
+                        |p| &mut p.normalize,
+                    ),
+                    (
+                        "fx-widen",
+                        "Stereo widener",
+                        preferences.stereo_widen,
+                        |p| &mut p.stereo_widen,
+                    ),
+                    (
+                        "fx-headphones",
+                        "Headphone crossfeed",
+                        preferences.headphones,
+                        |p| &mut p.headphones,
+                    ),
+                    (
+                        "fx-spatializer",
+                        "Spatializer (room)",
+                        preferences.spatializer,
+                        |p| &mut p.spatializer,
+                    ),
+                ];
+                for (id, label, on, field) in toggles {
+                    panel = panel.child(option(id.into(), label.into(), on).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.set_player(
+                                |p| {
+                                    let value = field(p);
+                                    *value = !*value;
+                                },
+                                cx,
+                            )
+                        },
+                    )));
+                }
+                let mut modes = div().px_1().pb_1().flex().flex_wrap().gap_1();
+                for mode in crate::player_prefs::StereoMode::ALL {
+                    modes = modes.child(self.button(
+                        ("stereo-mode", mode as usize),
+                        None,
+                        mode.label(),
+                        preferences.stereo_mode == mode,
+                        cx,
+                        move |this, _, cx| this.set_player(|p| p.stereo_mode = mode, cx),
+                    ));
+                }
+                let mut visuals = div().px_1().pb_1().flex().flex_wrap().gap_1();
+                for visual in crate::player_prefs::Visualization::ALL {
+                    visuals = visuals.child(self.button(
+                        ("visualization", visual as usize),
+                        None,
+                        visual.label(),
+                        preferences.visualization == visual,
+                        cx,
+                        move |this, _, cx| {
+                            this.set_player(|p| p.visualization = visual, cx);
+                            this.apply_visualization(cx);
+                        },
+                    ));
+                }
+                panel = panel
+                    .child(heading("Stereo"))
+                    .child(modes)
+                    .child(heading("Sound without a picture shows"))
+                    .child(visuals)
+                    .child(h_flex().pt_1().child(self.button(
+                        "audio-effects-back",
+                        Some("arrow-left"),
+                        "Back",
+                        false,
+                        cx,
+                        |this, _, cx| {
+                            this.menu = Some(Menu::Tracks);
+                            cx.notify();
+                        },
+                    )));
+            }
             Menu::Speed => {
+                let pitch = self.store.data.player.pitch;
+                let keep = self.store.data.player.pitch_correction;
+                panel = panel
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .child(div().flex_1().child(format!("Pitch {pitch:+} semitones")))
+                            .child(self.icon_button(
+                                "pitch-down",
+                                "minus",
+                                Shortcut::PitchDown.label(),
+                                cx,
+                                |this, w, cx| this.shortcut(Shortcut::PitchDown, w, cx),
+                            ))
+                            .child(self.icon_button(
+                                "pitch-up",
+                                "plus",
+                                Shortcut::PitchUp.label(),
+                                cx,
+                                |this, w, cx| this.shortcut(Shortcut::PitchUp, w, cx),
+                            )),
+                    )
+                    .child(
+                        option(
+                            "keep-pitch".into(),
+                            "Keep pitch at other speeds".into(),
+                            keep,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_player(|p| p.pitch_correction = !p.pitch_correction, cx)
+                        })),
+                    );
                 let current = self.snapshot.speed;
                 for (index, speed) in super::SPEEDS.into_iter().enumerate() {
                     panel = panel.child(

@@ -689,6 +689,44 @@ impl Flick {
             )
             .into_any_element(),
         ];
+        let channels: Vec<(crate::player_prefs::Channels, &'static str)> =
+            crate::player_prefs::Channels::ALL
+                .into_iter()
+                .map(|choice| (choice, choice.label()))
+                .collect();
+        let channels = self.segmented(
+            "audio-channels",
+            &channels,
+            player.channels,
+            cx,
+            |this, channels, _, cx| this.set_player(|p| p.channels = channels, cx),
+        );
+        let passthrough = self.switch("passthrough", player.passthrough, cx, |this, _, cx| {
+            this.set_player(|p| p.passthrough = !p.passthrough, cx)
+        });
+        rows.push(
+            row(
+                &t,
+                Some("volume-2"),
+                "Output channels",
+                Some("Stereo or Mono mixes surround sound down; Auto follows the device".into()),
+                channels,
+            )
+            .into_any_element(),
+        );
+        rows.push(
+            row(
+                &t,
+                Some("audio-lines"),
+                "Pass surround sound through",
+                Some(
+                    "Sends Dolby and DTS untouched to a receiver over HDMI or optical, which decodes them"
+                        .into(),
+                ),
+                passthrough,
+            )
+            .into_any_element(),
+        );
         if cfg!(target_os = "macos") {
             let spatial = self.switch("spatial-audio", player.spatial_audio, cx, |this, _, cx| {
                 this.set_player(|p| p.spatial_audio = !p.spatial_audio, cx)
