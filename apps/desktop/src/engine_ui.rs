@@ -75,6 +75,8 @@ impl Flick {
             && preferences.channels == Channels::Auto
             && preferences.pitch == 0
             && !has_sidecar_subtitles(path)
+            && !(crate::teletext::is_recording(path)
+                && crate::teletext::has_broadcast_subtitles(path))
             && player.native_can_play(path)
     }
 

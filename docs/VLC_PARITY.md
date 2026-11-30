@@ -109,7 +109,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | Style: font, size, color, outline, background, position | Have | |
 | A second subtitle track | Better | VLC 3 has one. |
 | Online search | Have | OpenSubtitles, with a personal API key, as VLC's VLsub needs an account. |
-| Teletext and DVB subtitles from a tuner | Missing | This FFmpeg has no libzvbi; DVB tuning is Linux only in libmpv. |
+| Teletext and DVB subtitles | Partial | Teletext subtitle pages in recordings (`.ts`, `.m2ts`, `.rec`) become subtitle tracks, named by page and language, with national characters; Flick reads them itself, since this FFmpeg has no libzvbi. DVB bitmap subtitles play through libmpv. No browsing of other teletext pages, which VLC has. Neither tunes DVB on a Mac. |
 
 ## Interface
 
@@ -151,10 +151,10 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 ## What is left
 
-Of 79 rows, Flick has or betters VLC in 69, has a smaller version of 8, and lacks 2. What would take it past VLC everywhere, by what each needs:
+Of 79 rows, Flick has or betters VLC in 69, has a smaller version of 9, and lacks 1. What would take it past VLC everywhere, by what each needs:
 
 1. **CPU for files only libmpv plays** (MKV, subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation.
-2. **A libmpv built with more of FFmpeg:** libdvdnav for DVD menus and libzvbi for teletext. The bundled libmpv is Homebrew's.
+2. **DVD menus**, which need libdvdnav (missing from the bundled Homebrew libmpv) and a menu interface, since mpv itself has none, and browsing teletext pages beyond subtitles.
 3. **More languages** (eleven now, VLC about 100), and a full accessibility tree for screen readers (AccessKit in GPUI).
 4. **Packaged releases for Intel Macs, Windows, and Linux,** and GPU presentation on Windows and Linux. The release workflow, install script, and download links name one Apple-silicon DMG today.
 5. The puzzle and video-wall filters, and mobile apps.

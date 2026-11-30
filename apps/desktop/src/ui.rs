@@ -1832,6 +1832,9 @@ impl Flick {
         };
         match loaded {
             Ok(()) => {
+                let recording =
+                    (!native && stream.is_none() && crate::teletext::is_recording(path))
+                        .then(|| path.clone());
                 self.begin_playback(
                     Source::Local(file.path),
                     playlist_ui::PlaybackStart {
@@ -1843,6 +1846,9 @@ impl Flick {
                     window,
                     cx,
                 );
+                if let Some(recording) = recording {
+                    self.load_teletext(recording, cx);
+                }
             }
             Err(error) => self.open_refused(
                 &requested,

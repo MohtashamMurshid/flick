@@ -522,6 +522,54 @@ impl Flick {
     }
 }
 
+impl Flick {
+    /// Adds a recording's teletext subtitle pages to libmpv as subtitle
+    /// tracks, once read in the background; see `teletext`.
+    pub(super) fn load_teletext(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let generation = self.open_generation;
+        cx.spawn(async move |this, cx| {
+            let scanned = path.clone();
+            let pages = cx
+                .background_executor()
+                .spawn(async move { crate::teletext::scan(&scanned) })
+                .await;
+            let pages = match pages {
+                Ok(pages) => pages,
+                Err(error) => {
+                    tracing::debug!(error = %format!("{error:#}"), "No teletext read");
+                    return;
+                }
+            };
+            let folder = std::env::temp_dir().join("flick-teletext");
+            let _ = std::fs::create_dir_all(&folder);
+            let _ = this.update(cx, |this, cx| {
+                if this.open_generation != generation {
+                    return;
+                }
+                let stem = path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                for (page, cues) in pages.into_iter().filter(|(_, cues)| !cues.is_empty()) {
+                    let file = folder.join(format!("{stem}.{:x}.{}.srt", page.number, page.language));
+                    if std::fs::write(&file, crate::teletext::srt(&cues)).is_err() {
+                        continue;
+                    }
+                    let Some(file) = file.to_str() else {
+                        continue;
+                    };
+                    tracing::info!(page = %format!("{:x}", page.number), cues = cues.len(), "Teletext subtitles");
+                    this.command(
+                        &["sub-add", file, "auto", &crate::teletext::title(&page), &page.language],
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

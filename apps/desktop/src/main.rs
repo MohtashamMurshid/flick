@@ -41,6 +41,7 @@ mod srt_relay;
 mod store;
 mod stream_out;
 mod streams;
+mod teletext;
 mod theme;
 mod thumbnails;
 mod ui;
