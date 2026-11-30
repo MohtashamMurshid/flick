@@ -1,7 +1,8 @@
 // AVPlayer's HTTP loading requires a running main event loop. This test
-// executable runs on the main thread and never creates an AVPlayerLayer.
+// executable runs on the main thread with an offscreen AVPlayerLayer.
 import AVFoundation
 import Foundation
+import VideoToolbox
 
 func wait(_ label: String, _ player: AVPlayer, _ test: () -> Bool) throws {
     let deadline = Date().addingTimeInterval(10)
@@ -21,13 +22,26 @@ func wait(_ label: String, _ player: AVPlayer, _ test: () -> Bool) throws {
 
 func check(url: URL) throws {
     let item = AVPlayerItem(url: url)
+    let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+    item.add(output)
     let player = AVPlayer(playerItem: item)
+    let layer = AVPlayerLayer(player: player)
+    func hasPicture() -> Bool {
+        let time = output.itemTime(forHostTime: CACurrentMediaTime())
+        return output.hasNewPixelBuffer(forItemTime: time)
+            && output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) != nil
+    }
     player.isMuted = true
     player.play()
     try wait("ready", player) { item.status == .readyToPlay }
-    try wait("playing", player) { player.currentTime().seconds > 2 }
+    try wait("playing", player) {
+        player.currentTime().seconds > 2 && layer.isReadyForDisplay && hasPicture()
+    }
+    try wait("audio enabled", player) {
+        item.tracks.contains { $0.isEnabled && $0.assetTrack?.mediaType == .audio }
+    }
     player.pause()
-    let target = item.duration.seconds / 2
+    let target = item.duration.seconds * 0.7
     var completed = false
     let time = CMTime(seconds: target, preferredTimescale: 600)
     player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
@@ -37,9 +51,12 @@ func check(url: URL) throws {
         completed && abs(player.currentTime().seconds - target) < 0.5
     }
     player.play()
-    try wait("playing after seek", player) { player.currentTime().seconds > target + 1 }
+    try wait("playing after seek", player) {
+        player.currentTime().seconds > target + 1 && hasPicture()
+    }
 }
 
+VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)
 do {
     for argument in CommandLine.arguments.dropFirst() {
         try check(url: URL(string: argument)!)

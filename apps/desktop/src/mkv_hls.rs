@@ -1,5 +1,8 @@
-//! Remux an indexed local MKV on demand for AVPlayer. The server's file
-//! descriptor, random URL, and cache live only as long as the player item.
+//! Remux indexed local MKV and WebM files into loopback fMP4 HLS for AVPlayer.
+//! AVPlayer renders VP9 and AV1 with Opus or AAC through this server, including
+//! after seeking across segments. Reusing HLS keeps cue-based seeks and limits
+//! remuxing to the requested segments. The file descriptor, random URL and
+//! cache live only as long as the player item.
 
 mod codecs;
 mod matroska;
@@ -93,15 +96,27 @@ impl Mkv {
             codecs::supported_audio(source_audio.codec_id()),
             "Unsupported MKV audio codec"
         );
-        let mut video = video(source_video)?;
-        let hevc = (video.codec == *b"hvc1")
-            .then(|| codecs::HevcHeaders::new(&mut video.config))
-            .transpose()?;
         let video_track = source_video.track_number().get();
         let audio_track = source_audio.track_number().get();
         let mut reader = Reader::new(file)?;
         let index = Index::open(&mut reader, video_track, scale, duration_ns)?;
-        let (mut first, _) = index.blocks(&mut reader, 0)?;
+        let (mut first, first_video) = index.blocks(&mut reader, 0)?;
+        let mut vp9_keyframe = Vec::new();
+        if source_video.codec_id() == "V_VP9" {
+            while let Some(block) = first.next()? {
+                if block.start == first_video {
+                    let mut frames = first.frames(&block)?;
+                    ensure!(frames.len() == 1, "Laced video is unsupported");
+                    vp9_keyframe = frames.pop().context("Missing VP9 frame")?;
+                    break;
+                }
+            }
+            (first, _) = index.blocks(&mut reader, 0)?;
+        }
+        let mut video = video(source_video, &vp9_keyframe)?;
+        let hevc = (video.codec == *b"hvc1")
+            .then(|| codecs::HevcHeaders::new(&mut video.config))
+            .transpose()?;
         let (audio_ns, audio) = loop {
             let block = first.next()?.context("First MKV fragment has no audio")?;
             if block.track == audio_track {
@@ -294,10 +309,15 @@ impl Mkv {
                 let pts = ticks(ns, self.audio.rate)?;
                 // MKV commonly stores milliseconds. Align timestamps with
                 // codec frames to remove rounding jitter across fragments.
+                // Opus packets can span varying multiples of 2.5 ms.
                 let mut pts = audio_time(
                     pts,
                     self.audio_start,
-                    self.audio.samples,
+                    if self.audio.codec == *b"Opus" {
+                        120
+                    } else {
+                        self.audio.samples
+                    },
                     self.index.nanos(1)?,
                     self.audio.rate,
                 )?;
@@ -307,6 +327,8 @@ impl Mkv {
                         let header = codecs::eac3(&data)?;
                         ensure!(header.rate == self.audio.rate, "E-AC-3 rate changed");
                         audio_samples = header.samples;
+                    } else if self.audio.codec == *b"Opus" {
+                        audio_samples = codecs::opus_samples(&data)?;
                     }
                     audio.push(Sample {
                         data,
@@ -331,6 +353,7 @@ impl Mkv {
             end,
             &audio,
             audio_samples,
+            self.audio.seek_preroll,
         )
     }
 }
@@ -346,16 +369,24 @@ fn audio_time(pts: i64, start: i64, samples: u32, scale: i64, rate: u32) -> Resu
     }
 }
 
-fn video(track: &TrackEntry) -> Result<Video> {
+fn video(track: &TrackEntry, first: &[u8]) -> Result<Video> {
     let (codec, min_config) = match track.codec_id() {
         "V_MPEG4/ISO/AVC" => (*b"avc1", 7),
         "V_MPEGH/ISO/HEVC" => (*b"hvc1", 23),
+        "V_VP9" => (*b"vp09", 0),
+        "V_AV1" => (*b"av01", 4),
         _ => anyhow::bail!("Unsupported MKV video codec"),
     };
-    let config = track
-        .codec_private()
-        .filter(|config| config.len() >= min_config && config[0] == 1)
-        .context("Missing or invalid video codec configuration")?;
+    let config = if codec == *b"vp09" {
+        codecs::vp9_config(track, first)?
+    } else {
+        let version = if codec == *b"av01" { 0x81 } else { 1 };
+        track
+            .codec_private()
+            .filter(|config| config.len() >= min_config && config[0] == version)
+            .context("Missing or invalid video codec configuration")?
+            .to_vec()
+    };
     let info = track.video().context("Missing video settings")?;
     let width = u16::try_from(info.pixel_width().get())?;
     let height = u16::try_from(info.pixel_height().get())?;
@@ -385,7 +416,7 @@ fn video(track: &TrackEntry) -> Result<Video> {
         .context("Video aspect overflow")?;
     Ok(Video {
         codec,
-        config: config.to_vec(),
+        config,
         width,
         height,
         pixel_aspect: (horizontal != vertical).then_some((horizontal, vertical)),
@@ -397,6 +428,8 @@ fn track_codec(track: &TrackEntry) -> &str {
     match track.codec_id() {
         "V_MPEG4/ISO/AVC" => "h264",
         "V_MPEGH/ISO/HEVC" => "hevc",
+        "V_VP9" => "vp9",
+        "V_AV1" => "av1",
         "A_AC3" => "ac3",
         "A_EAC3" => "eac3",
         "A_DTS" => "dts",
@@ -444,7 +477,7 @@ impl Server {
         }
         let state = StateData {
             playlist: Bytes::from(mkv.playlist()),
-            init: Bytes::from(mp4::init(&mkv.video, &mkv.audio)),
+            init: Bytes::from(mp4::init(&mkv.video, &mkv.audio, mkv.audio_start)),
             stream: Arc::new(Mutex::new(Stream { mkv, cached: None })),
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()

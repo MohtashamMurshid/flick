@@ -1,6 +1,9 @@
 use super::mp4::Audio;
 use anyhow::{Context, Result, bail, ensure};
-use matroska_demuxer::TrackEntry;
+use matroska_demuxer::{
+    ChromaSitingHorz, ChromaSitingVert, MatrixCoefficients, Primaries, Range, TrackEntry,
+    TransferCharacteristics,
+};
 
 pub fn audio(track: &TrackEntry, first: &[u8]) -> Result<Audio> {
     let info = track.audio().context("Missing audio settings")?;
@@ -18,6 +21,14 @@ pub fn audio(track: &TrackEntry, first: &[u8]) -> Result<Audio> {
             let header = eac3(first)?;
             (*b"ec-3", header.config, header.rate, header.samples)
         }
+        "A_OPUS" => {
+            let config = opus_config(track.codec_private().context("Missing OpusHead")?)?;
+            ensure!(
+                u16::from(config[1]) == channels,
+                "Opus channel count differs"
+            );
+            (*b"Opus", config, 48_000, opus_samples(first)?)
+        }
         _ => {
             let config = match track.codec_private().filter(|data| !data.is_empty()) {
                 Some(config) => config.to_vec(),
@@ -27,18 +38,239 @@ pub fn audio(track: &TrackEntry, first: &[u8]) -> Result<Audio> {
             (*b"mp4a", config, rate, samples)
         }
     };
+    let seek_preroll = (codec == *b"Opus")
+        .then(|| {
+            let ns = i64::try_from(track.seek_pre_roll().unwrap_or(80_000_000))?;
+            Ok::<_, anyhow::Error>(u32::try_from(super::mp4::ticks(ns, rate)?)?)
+        })
+        .transpose()?;
     Ok(Audio {
         codec,
         config,
         channels,
         rate,
         samples,
+        seek_preroll,
         delay: i64::try_from(track.codec_delay().unwrap_or(0))?,
     })
 }
 
 pub fn supported_audio(id: &str) -> bool {
-    matches!(id, "A_AC3" | "A_EAC3" | "A_AAC") || id.starts_with("A_AAC/MPEG")
+    matches!(id, "A_AC3" | "A_EAC3" | "A_AAC" | "A_OPUS") || id.starts_with("A_AAC/MPEG")
+}
+
+// OpusSpecificBox version 0. OpusHead stores pre-skip, input rate and
+// signed output gain in little-endian order.
+fn opus_config(head: &[u8]) -> Result<Vec<u8>> {
+    ensure!(
+        head.len() >= 19 && head.starts_with(b"OpusHead") && head[8] == 1 && head[9] > 0,
+        "Invalid OpusHead"
+    );
+    let channels = usize::from(head[9]);
+    let len = if head[18] == 0 {
+        ensure!(channels <= 2, "Invalid Opus mono/stereo channel count");
+        19
+    } else {
+        21 + channels
+    };
+    let head = head.get(..len).context("Truncated Opus channel mapping")?;
+    let mut config = head[8..].to_vec();
+    config[0] = 0;
+    config[2..4].reverse();
+    config[4..8].reverse();
+    config[8..10].reverse();
+    Ok(config)
+}
+
+pub fn opus_samples(packet: &[u8]) -> Result<u32> {
+    let (&toc, rest) = packet.split_first().context("Empty Opus packet")?;
+    let config = toc >> 3;
+    let frame = match config {
+        0..=11 => [480, 960, 1920, 2880][usize::from(config & 3)],
+        12..=15 => [480, 960][usize::from(config & 1)],
+        _ => 120 << (config & 3),
+    };
+    let count = match toc & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => u32::from(rest.first().context("Missing Opus frame count")? & 63),
+    };
+    let samples = count * frame;
+    ensure!(
+        (120..=5760).contains(&samples),
+        "Invalid Opus packet duration"
+    );
+    Ok(samples)
+}
+
+pub fn vp9_config(track: &TrackEntry, first: &[u8]) -> Result<Vec<u8>> {
+    // VP9 uncompressed keyframe header, section 6.2 of the bitstream spec.
+    let mut bits = Bits::new(first);
+    ensure!(bits.get(2)? == 2, "Invalid VP9 frame marker");
+    let mut profile = bits.get(1)? as u8 | (bits.get(1)? as u8) << 1;
+    if profile == 3 {
+        ensure!(bits.get(1)? == 0, "Reserved VP9 profile");
+    }
+    ensure!(bits.get(2)? == 0, "Expected a VP9 keyframe");
+    bits.get(2)?; // show_frame, error_resilient_mode
+    ensure!(bits.get(24)? == 0x49_83_42, "Invalid VP9 sync code");
+    let mut depth = if profile < 2 {
+        8
+    } else {
+        10 + 2 * bits.get(1)? as u8
+    };
+    let space = bits.get(3)? as usize;
+    let mut full = space == 7 || bits.get(1)? == 1;
+    let (mut x, mut y) = if space == 7 {
+        ensure!(
+            profile & 1 == 1 && bits.get(1)? == 0,
+            "Invalid VP9 RGB frame"
+        );
+        (0, 0)
+    } else if profile & 1 == 1 {
+        let subsampling = (bits.get(1)?, bits.get(1)?);
+        ensure!(bits.get(1)? == 0, "Invalid VP9 chroma header");
+        subsampling
+    } else {
+        (1, 1)
+    };
+
+    let video = track.video().context("Missing VP9 video settings")?;
+    let mut primaries = [2, 6, 1, 6, 7, 9, 2, 1][space];
+    let mut transfer = [2, 6, 1, 6, 7, if depth == 12 { 15 } else { 14 }, 2, 13][space];
+    let mut matrix = [2, 5, 1, 6, 7, 9, 2, 0][space];
+    let mut left = false;
+    if let Some(colour) = video.colour() {
+        use MatrixCoefficients as M;
+        use Primaries as P;
+        use TransferCharacteristics as T;
+        if let Some(value) = colour.matrix_coefficients() {
+            matrix = match value {
+                M::Unknown => 2,
+                M::Identity => 0,
+                M::Bt709 => 1,
+                M::Fcc73682 => 4,
+                M::Bt470bg => 5,
+                M::Smpte170 => 6,
+                M::Smpte240 => 7,
+                M::YCoCg => 8,
+                M::Bt2020Ncl => 9,
+                M::Bt2020Cl => 10,
+                M::SmpteSt2085 => 11,
+                M::ChromaDerivedNcl => 12,
+                M::ChromaDerivedCl => 13,
+                M::Bt2100 => 14,
+            };
+        }
+        if let Some(value) = colour.primaries() {
+            primaries = match value {
+                P::Unknown => 2,
+                P::Bt709 => 1,
+                P::Bt470m => 4,
+                P::Bt601 => 5,
+                P::Smpte170 => 6,
+                P::Smpte240 => 7,
+                P::Film => 8,
+                P::Bt2020 => 9,
+                P::SmpteSt428_1 => 10,
+                P::SmpteRp432_2 => 11,
+                P::SmpteEg432_2 => 12,
+                P::JedecP22 => 22,
+            };
+        }
+        if let Some(value) = colour.transfer_characteristics() {
+            transfer = match value {
+                T::Unknown => 2,
+                T::Bt709 => 1,
+                T::Bt407m => 4,
+                T::Bt407bg => 5,
+                T::Smpte170 => 6,
+                T::Smpte240 => 7,
+                T::Linear => 8,
+                T::Log => 9,
+                T::LogSqrt => 10,
+                T::Iec61966_2_4 => 11,
+                T::Bt1361 => 12,
+                T::Iec61966_2_1 => 13,
+                T::Bt220_10 => 14,
+                T::Bt220_12 => 15,
+                T::Bt2100 => 16,
+                T::SmpteSt428_1 => 17,
+                T::Hlg => 18,
+            };
+        }
+        match colour.range() {
+            Some(Range::Broadcast) => full = false,
+            Some(Range::Full) => full = true,
+            _ => {}
+        }
+        if let Some(value @ (8 | 10 | 12)) = colour.bits_per_channel() {
+            depth = value as u8;
+        }
+        if let Some(value) = colour.chroma_subsampling_horz() {
+            x = u32::try_from(value)?;
+        }
+        if let Some(value) = colour.chroma_subsampling_vert() {
+            y = u32::try_from(value)?;
+        }
+        left = colour.chroma_sitting_horz() == Some(ChromaSitingHorz::LeftCollated)
+            && colour.chroma_sitting_vert() == Some(ChromaSitingVert::Half);
+    }
+    let mut chroma = match (x, y) {
+        (1, 1) => u8::from(!left),
+        (1, 0) => 2,
+        (0, 0) => 3,
+        _ => bail!("Unsupported VP9 chroma sampling"),
+    };
+    // WebM VP9 CodecPrivate consists of (feature ID, length, value) records.
+    let pixels = video
+        .pixel_width()
+        .get()
+        .saturating_mul(video.pixel_height().get());
+    // With no declared level, use a picture-size estimate, as FFmpeg's
+    // MP4 muxer does. The configuration does not constrain the decoder.
+    let mut level = [
+        (36_864, 10),
+        (73_728, 11),
+        (122_880, 20),
+        (245_760, 21),
+        (552_960, 30),
+        (983_040, 31),
+        (2_228_224, 40),
+        (8_912_896, 50),
+        (35_651_584, 60),
+    ]
+    .into_iter()
+    .find_map(|(limit, level)| (pixels <= limit).then_some(level))
+    .unwrap_or(0);
+    let mut private = track.codec_private().unwrap_or_default();
+    while !private.is_empty() {
+        let [id, len, rest @ ..] = private else {
+            bail!("Truncated VP9 CodecPrivate")
+        };
+        let (value, tail) = rest
+            .split_at_checked(usize::from(*len))
+            .context("Truncated VP9 feature")?;
+        match (*id, value) {
+            (1, [p @ 0..=3]) => profile = *p,
+            (2, [l]) => level = *l,
+            (3, [d @ (8 | 10 | 12)]) => depth = *d,
+            (4, [c @ 0..=3]) => chroma = *c,
+            (1..=4, _) => bail!("Invalid VP9 feature"),
+            _ => {}
+        }
+        private = tail;
+    }
+    Ok(vec![
+        profile,
+        level,
+        depth << 4 | chroma << 1 | u8::from(full),
+        primaries,
+        transfer,
+        matrix,
+        0,
+        0,
+    ])
 }
 
 const AAC_RATES: [u32; 13] = [
@@ -58,7 +290,7 @@ impl<'a> Bits<'a> {
     fn get(&mut self, count: usize) -> Result<u32> {
         let mut n = 0;
         for bit in self.offset..self.offset + count {
-            let byte = *self.data.get(bit / 8).context("Truncated audio header")?;
+            let byte = *self.data.get(bit / 8).context("Truncated codec header")?;
             n = (n << 1) | u32::from((byte >> (7 - bit % 8)) & 1);
         }
         self.offset += count;
@@ -289,6 +521,30 @@ fn read_length(data: &[u8], cursor: &mut usize, width: usize) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opus_config_converts_gain_and_keeps_the_channel_mapping() {
+        let mut head = b"OpusHead".to_vec();
+        head.extend_from_slice(&[1, 6, 0x38, 1, 0x80, 0xbb, 0, 0, 0, 0xfe, 1]);
+        head.extend_from_slice(&[4, 2, 0, 4, 1, 2, 3, 5]);
+        assert_eq!(
+            opus_config(&head).unwrap(),
+            [
+                0, 6, 1, 0x38, 0, 0, 0xbb, 0x80, 0xfe, 0, 1, 4, 2, 0, 4, 1, 2, 3, 5
+            ]
+        );
+        assert!(opus_config(&head[..head.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn opus_packet_durations_include_all_frames_at_48_khz() {
+        assert_eq!(opus_samples(&[0]).unwrap(), 480);
+        assert_eq!(opus_samples(&[3 << 3]).unwrap(), 2880);
+        assert_eq!(opus_samples(&[(12 << 3) | 1]).unwrap(), 960);
+        assert_eq!(opus_samples(&[(16 << 3) | 3, 48]).unwrap(), 5760);
+        assert!(opus_samples(&[(19 << 3) | 3, 7]).is_err());
+        assert!(opus_samples(&[(19 << 3) | 3]).is_err());
+    }
 
     #[test]
     fn legacy_aac_config_has_the_expected_profile_and_clock() {

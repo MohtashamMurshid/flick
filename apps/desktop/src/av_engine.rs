@@ -389,7 +389,7 @@ impl Native {
             if self.is_mkv()
                 && let Some(PlayerEvent::Failed(message)) = events.first()
             {
-                tracing::warn!(%message, "Retrying MKV playback with libmpv");
+                tracing::warn!(%message, "Retrying MKV or WebM playback with libmpv");
                 self.need_libmpv(None);
                 return Vec::new();
             }
@@ -470,7 +470,7 @@ fn codec_name(code: u32) -> String {
         "ec-3" => "eac3",
         "alac" => "alac",
         "lpcm" => "pcm",
-        "opus" => "opus",
+        "Opus" | "opus" => "opus",
         "fLaC" => "flac",
         _ => return tag,
     }
@@ -490,6 +490,7 @@ mod mac {
     use objc2::{class, msg_send};
     use std::ffi::{CStr, CString, c_void};
     use std::path::{Path, PathBuf};
+    use std::sync::Once;
 
     #[repr(C)]
     #[derive(Clone, Copy, Debug, Default)]
@@ -542,6 +543,7 @@ mod mac {
     #[link(name = "VideoToolbox", kind = "framework")]
     unsafe extern "C" {
         fn VTIsHardwareDecodeSupported(codec: u32) -> u8;
+        fn VTRegisterSupplementalVideoDecoderIfAvailable(codec: u32);
     }
 
     #[link(name = "AVFoundation", kind = "framework")]
@@ -672,15 +674,28 @@ mod mac {
     fn mkv_path(path: &Path) -> bool {
         path.extension()
             .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("mkv"))
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("mkv") || extension.eq_ignore_ascii_case("webm")
+            })
+    }
+
+    fn hardware_decode_supported(codec: u32) -> bool {
+        const VP9: u32 = u32::from_be_bytes(*b"vp09");
+        static REGISTER_VP9: Once = Once::new();
+        if codec == VP9 {
+            // SAFETY: VideoToolbox takes a plain FourCC and registers once per process.
+            REGISTER_VP9
+                .call_once(|| unsafe { VTRegisterSupplementalVideoDecoderIfAvailable(VP9) });
+        }
+        // SAFETY: VideoToolbox takes a plain FourCC.
+        unsafe { VTIsHardwareDecodeSupported(codec) != 0 }
     }
 
     fn open_mkv(path: &Path) -> anyhow::Result<Mkv> {
         let mkv = Mkv::open(path)?;
-        // SAFETY: the FourCC is a plain integer.
         anyhow::ensure!(
-            unsafe { VTIsHardwareDecodeSupported(mkv.video_codec()) } != 0,
-            "VideoToolbox does not support this MKV codec"
+            hardware_decode_supported(mkv.video_codec()),
+            "VideoToolbox does not support this Matroska video codec"
         );
         Ok(mkv)
     }
@@ -690,7 +705,7 @@ mod mac {
             match open_mkv(path) {
                 Ok(_) => true,
                 Err(error) => {
-                    tracing::debug!(%error, "Using libmpv for MKV");
+                    tracing::debug!(%error, "Using libmpv for MKV or WebM");
                     false
                 }
             }
@@ -722,7 +737,7 @@ mod mac {
                 return None;
             }
             let codec = subtype(video[0]);
-            if VTIsHardwareDecodeSupported(codec) == 0 {
+            if !hardware_decode_supported(codec) {
                 return None;
             }
             let duration: CMTime = msg_send![asset, duration];

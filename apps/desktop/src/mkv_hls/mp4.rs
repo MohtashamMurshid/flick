@@ -1,6 +1,7 @@
 //! The ISO BMFF boxes needed by an fMP4 HLS VOD. Media is copied verbatim.
 
 use anyhow::{Context, Result, ensure};
+use std::collections::HashMap;
 
 pub const VIDEO_TIMESCALE: u32 = 90_000;
 
@@ -19,6 +20,7 @@ pub struct Audio {
     pub channels: u16,
     pub rate: u32,
     pub samples: u32,
+    pub seek_preroll: Option<u32>,
     pub delay: i64,
 }
 
@@ -114,13 +116,19 @@ impl Boxes {
     }
 }
 
-pub fn init(video: &Video, audio: &Audio) -> Vec<u8> {
+pub fn init(video: &Video, audio: &Audio, audio_start: i64) -> Vec<u8> {
+    let opus = audio.codec == *b"Opus";
+    let timescale = if opus { audio.rate } else { 1000 };
+    let trim = opus.then(|| {
+        let pre_skip = u16::from_be_bytes([audio.config[2], audio.config[3]]);
+        audio_start as u64 + u64::from(pre_skip)
+    });
     let mut b = Boxes::default();
     b.atom(b"ftyp", |b| b.bytes(b"iso6\0\0\0\0iso6mp41"));
     b.atom(b"moov", |b| {
         b.full(b"mvhd", 0, 0, |b| {
             b.zero(8);
-            b.u32(1000);
+            b.u32(timescale);
             b.u32(0);
             b.u32(1 << 16);
             b.u16(1 << 8);
@@ -129,10 +137,10 @@ pub fn init(video: &Video, audio: &Audio) -> Vec<u8> {
             b.zero(24);
             b.u32(3);
         });
-        track(b, 1, VIDEO_TIMESCALE, Some(video), |b| {
+        track(b, 1, VIDEO_TIMESCALE, Some(video), None, |b| {
             video_entry(b, video)
         });
-        track(b, 2, audio.rate, None, |b| audio_entry(b, audio));
+        track(b, 2, audio.rate, None, trim, |b| audio_entry(b, audio));
         b.atom(b"mvex", |b| {
             for id in [1, 2] {
                 b.full(b"trex", 0, 0, |b| {
@@ -151,6 +159,7 @@ fn track(
     id: u32,
     timescale: u32,
     video: Option<&Video>,
+    trim: Option<u64>,
     entry: impl FnOnce(&mut Boxes),
 ) {
     b.atom(b"trak", |b| {
@@ -164,6 +173,21 @@ fn track(
             b.u32(video.map_or(0, |v| u32::from(v.width) << 16));
             b.u32(video.map_or(0, |v| u32::from(v.height) << 16));
         });
+        if let Some(trim) = trim.filter(|&trim| trim != 0) {
+            // Keep the audio and video on the same timeline while clipping
+            // the Opus priming samples. Zero duration extends to the end.
+            b.atom(b"edts", |b| {
+                b.full(b"elst", 1, 0, |b| {
+                    b.u32(2);
+                    b.u64(trim);
+                    b.u64(u64::MAX); // empty edit
+                    b.u32(1 << 16);
+                    b.u64(0);
+                    b.u64(trim);
+                    b.u32(1 << 16);
+                });
+            });
+        }
         b.atom(b"mdia", |b| {
             b.full(b"mdhd", 0, 0, |b| {
                 b.zero(8);
@@ -218,12 +242,13 @@ fn video_entry(b: &mut Boxes, video: &Video) {
         b.zero(32);
         b.u16(24);
         b.u16(0xffff);
-        let kind = if video.codec == *b"hvc1" {
-            b"hvcC"
-        } else {
-            b"avcC"
-        };
-        b.atom(kind, |b| b.bytes(&video.config));
+        match &video.codec {
+            b"hvc1" => b.atom(b"hvcC", |b| b.bytes(&video.config)),
+            b"avc1" => b.atom(b"avcC", |b| b.bytes(&video.config)),
+            b"av01" => b.atom(b"av1C", |b| b.bytes(&video.config)),
+            b"vp09" => b.full(b"vpcC", 1, 0, |b| b.bytes(&video.config)),
+            _ => unreachable!(),
+        }
         if let Some((horizontal, vertical)) = video.pixel_aspect {
             b.atom(b"pasp", |b| {
                 b.u32(horizontal);
@@ -259,6 +284,7 @@ fn audio_entry(b: &mut Boxes, audio: &Audio) {
             }),
             b"ac-3" => b.atom(b"dac3", |b| b.bytes(&audio.config)),
             b"ec-3" => b.atom(b"dec3", |b| b.bytes(&audio.config)),
+            b"Opus" => b.atom(b"dOps", |b| b.bytes(&audio.config)),
             _ => unreachable!(),
         }
     });
@@ -283,6 +309,7 @@ pub fn fragment(
     video_end: i64,
     audio: &[Sample],
     audio_samples: u32,
+    seek_preroll: Option<u32>,
 ) -> Result<Vec<u8>> {
     let (video_base, timings) = video_timing(video.iter().map(|sample| sample.pts), video_end)?;
     let audio_base = audio
@@ -302,6 +329,9 @@ pub fn fragment(
         })
         .chain(std::iter::once(Ok(audio_samples)))
         .collect::<Result<Vec<_>>>()?;
+    let roll = seek_preroll
+        .map(|preroll| Roll::new(&audio_durations[..audio.len()], preroll))
+        .transpose()?;
     let mut b = Boxes::default();
     let mut video_offset = 0;
     let mut audio_offset = 0;
@@ -331,6 +361,9 @@ pub fn fragment(
                         b.u32(sample.data.len() as u32);
                     }
                 });
+                if let Some(roll) = &roll {
+                    roll.write(b);
+                }
             });
         }
     });
@@ -346,6 +379,73 @@ pub fn fragment(
         }
     });
     Ok(b.0)
+}
+
+// Opus roll distances count preceding packets, which can have different
+// durations. A fragment can be requested on its own, so describe recovery
+// points for which the fragment contains the required preroll.
+struct Roll {
+    distances: Vec<i16>,
+    runs: Vec<(u32, u32)>,
+}
+
+impl Roll {
+    fn new(durations: &[u32], preroll: u32) -> Result<Self> {
+        let mut roll = Self {
+            distances: Vec::new(),
+            runs: Vec::new(),
+        };
+        let mut groups = HashMap::new();
+        let (mut first, mut span) = (0, 0_u64);
+        let preroll = u64::from(preroll);
+        for (packet, &duration) in durations.iter().enumerate() {
+            while first < packet && span - u64::from(durations[first]) >= preroll {
+                span -= u64::from(durations[first]);
+                first += 1;
+            }
+            let group = if span >= preroll && first < packet {
+                let distance = -i16::try_from(packet - first)?;
+                *groups.entry(distance).or_insert_with(|| {
+                    roll.distances.push(distance);
+                    // ISO BMFF reserves indices starting at 0x10001
+                    // for descriptions paired with this track fragment.
+                    0x10000 + roll.distances.len() as u32
+                })
+            } else {
+                0
+            };
+            if let Some((count, last)) = roll.runs.last_mut()
+                && *last == group
+            {
+                *count += 1;
+            } else {
+                roll.runs.push((1, group));
+            }
+            span += u64::from(duration);
+        }
+        Ok(roll)
+    }
+
+    fn write(&self, b: &mut Boxes) {
+        if !self.distances.is_empty() {
+            b.full(b"sgpd", 1, 0, |b| {
+                b.bytes(b"roll");
+                b.u32(2);
+                b.u32(self.distances.len() as u32);
+                for &distance in &self.distances {
+                    b.bytes(&distance.to_be_bytes());
+                }
+            });
+        }
+        b.full(b"sbgp", 0, 0, |b| {
+            b.bytes(b"roll");
+            b.u32(self.runs.len() as u32);
+            for &(count, group) in &self.runs {
+                b.u32(count);
+                b.u32(group);
+            }
+        });
+    }
 }
 
 fn track_fragment(b: &mut Boxes, track: u32, base: u64, trun: impl FnOnce(&mut Boxes)) {
@@ -384,7 +484,7 @@ mod tests {
             pts: 0,
             key: true,
         }];
-        let bytes = fragment(1, &video, 3600, &audio, 1024).unwrap();
+        let bytes = fragment(1, &video, 3600, &audio, 1024, None).unwrap();
         let runs: Vec<_> = bytes
             .windows(4)
             .enumerate()
@@ -402,6 +502,22 @@ mod tests {
         assert_eq!(&bytes[video_at - 4..video_at], b"mdat");
         assert_eq!(&bytes[video_at..audio_at], &video[0].data);
         assert_eq!(&bytes[audio_at..], &audio[0].data);
+    }
+
+    #[test]
+    fn opus_roll_groups_count_earlier_packets_by_their_duration() {
+        let roll = Roll::new(&[960, 960, 1920, 1920, 960, 960, 960, 960], 3840).unwrap();
+        assert_eq!(roll.distances, [-3, -2, -4]);
+        assert_eq!(
+            roll.runs,
+            [
+                (3, 0),
+                (1, 0x10001),
+                (1, 0x10002),
+                (2, 0x10001),
+                (1, 0x10003)
+            ]
+        );
     }
 
     #[test]
