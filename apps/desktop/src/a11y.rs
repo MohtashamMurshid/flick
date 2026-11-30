@@ -4,7 +4,10 @@ use std::rc::Rc;
 
 type Handler = Rc<dyn Fn(Request, Bounds<Pixels>, &mut Window, &mut App)>;
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    allow(dead_code)
+)]
 #[derive(Clone)]
 pub(crate) enum Request {
     Press,
@@ -13,6 +16,8 @@ pub(crate) enum Request {
     Decrement,
     Number(f64),
     Text(String),
+    #[cfg(any(target_os = "linux", windows, test))]
+    ScrollIntoView,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,7 +37,7 @@ pub(crate) enum Role {
     Dialog,
     Image,
     ScrollArea,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     ScrollBar,
 }
 
@@ -48,7 +53,10 @@ pub(crate) enum Value {
     },
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    allow(dead_code)
+)]
 pub(crate) struct A11y {
     id: ElementId,
     pub(crate) role: Role,
@@ -90,7 +98,7 @@ impl A11y {
     /// layout node. An open modal hides the background from assistive technology.
     #[track_caller]
     pub(crate) fn scope(self, element: impl gpui::IntoElement) -> gpui::AnyElement {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             use gpui::IntoElement as _;
             frame::Scope::new(
@@ -100,7 +108,7 @@ impl A11y {
             )
             .into_any_element()
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             let _ = self;
             element.into_any_element()
@@ -195,7 +203,7 @@ impl A11y {
         self
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn press(mut self, press: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static) -> Self {
         self.can_press = true;
         self.handler = Some(Rc::new(move |request, bounds, window, cx| {
@@ -210,25 +218,22 @@ impl A11y {
 pub(crate) trait A11yExt: ParentElement + Sized {
     #[track_caller]
     fn a11y(self, node: A11y) -> Self {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             use gpui::Styled as _;
             use std::panic::Location;
             let location = Location::caller();
             self.child(
-                gpui::canvas(
-                    |bounds, window, _| bounds.intersect(&window.content_mask().bounds),
-                    move |_, bounds, window, cx| {
-                        frame::record(node, location, bounds, window, cx);
-                    },
-                )
+                gpui::canvas(frame::LayoutBounds::new, move |_, bounds, window, cx| {
+                    frame::record(node, location, &bounds, window, cx);
+                })
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full(),
             )
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             let _ = node;
             self
@@ -254,7 +259,7 @@ pub(crate) trait A11yClickExt: A11yExt + gpui::StatefulInteractiveElement {
         node: A11y,
         click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             let click = Rc::new(click);
             let press = click.clone();
@@ -270,7 +275,7 @@ pub(crate) trait A11yClickExt: A11yExt + gpui::StatefulInteractiveElement {
             }))
             .on_click(move |event, window, cx| click(event, window, cx))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             let _ = node;
             self.on_click(click)
@@ -301,20 +306,22 @@ impl ClickTarget {
 pub(crate) struct Tree {
     #[cfg(target_os = "macos")]
     native: Rc<std::cell::RefCell<crate::a11y_mac::Bridge>>,
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "linux", windows))]
+    native: Rc<std::cell::RefCell<crate::a11y_accesskit::Bridge>>,
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     _disabled: (),
 }
 
 impl Tree {
     pub(crate) fn begin(&self, window: &Window, cx: &mut App) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         frame::begin(&self.native, window, cx);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         let _ = (window, cx);
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) mod registry {
     use super::*;
     use std::collections::HashMap;
@@ -336,6 +343,7 @@ pub(crate) mod registry {
         // GPUI uses logical points from the top-left. AppKit takes view points
         // from its bounds origin, with y increasing up in an unflipped view.
         // Backing scale belongs to the raster surface, not the AX coordinate space.
+        #[cfg(any(target_os = "macos", test))]
         pub(crate) fn in_view(self, view: Self, flipped: bool) -> Self {
             Self {
                 x: view.x + self.x,
@@ -363,6 +371,8 @@ pub(crate) mod registry {
         pub(crate) focusable: bool,
         pub(crate) can_press: bool,
         pub(crate) can_set: bool,
+        #[cfg(any(target_os = "linux", windows, test))]
+        pub(crate) can_scroll: bool,
         pub(crate) bounds: Rect,
         pub(crate) parent: Option<Id>,
         pub(crate) live_value: bool,
@@ -456,10 +466,13 @@ pub(crate) mod registry {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod frame {
     use super::registry::{Id, Node, Rect};
     use super::*;
+    #[cfg(any(target_os = "linux", windows))]
+    use crate::a11y_accesskit::Bridge;
+    #[cfg(target_os = "macos")]
     use crate::a11y_mac::Bridge;
     use gpui::{AnyElement, Element, GlobalElementId, InspectorElementId, IntoElement, LayoutId};
     use std::cell::RefCell;
@@ -472,6 +485,8 @@ mod frame {
         actions: HashMap<Id, Action>,
         scope: Option<Id>,
         modal: Option<Id>,
+        #[cfg(any(target_os = "linux", windows))]
+        scroll: Option<gpui::ScrollHandle>,
     }
 
     impl Frame {
@@ -488,6 +503,34 @@ mod frame {
                     true
                 });
                 self.actions.retain(|id, _| visible.contains(id));
+            }
+        }
+    }
+
+    pub(super) struct LayoutBounds {
+        visible: Bounds<Pixels>,
+        #[cfg(any(target_os = "linux", windows))]
+        original: Bounds<Pixels>,
+    }
+
+    impl LayoutBounds {
+        pub(super) fn new(bounds: Bounds<Pixels>, window: &mut Window, _: &mut App) -> Self {
+            Self::clipped(bounds, window)
+        }
+
+        fn clipped(bounds: Bounds<Pixels>, window: &Window) -> Self {
+            Self {
+                visible: bounds.intersect(&window.content_mask().bounds),
+                #[cfg(any(target_os = "linux", windows))]
+                original: bounds,
+            }
+        }
+
+        fn unclipped(bounds: Bounds<Pixels>) -> Self {
+            Self {
+                visible: bounds,
+                #[cfg(any(target_os = "linux", windows))]
+                original: bounds,
             }
         }
     }
@@ -553,7 +596,7 @@ mod frame {
 
     impl Element for Scope {
         type RequestLayoutState = ();
-        type PrepaintState = Bounds<Pixels>;
+        type PrepaintState = LayoutBounds;
 
         fn id(&self) -> Option<ElementId> {
             None
@@ -581,9 +624,9 @@ mod frame {
             _: &mut (),
             window: &mut Window,
             cx: &mut App,
-        ) -> Bounds<Pixels> {
+        ) -> LayoutBounds {
             self.child.prepaint(window, cx);
-            bounds.intersect(&window.content_mask().bounds)
+            LayoutBounds::clipped(bounds, window)
         }
 
         fn paint(
@@ -592,32 +635,48 @@ mod frame {
             _: Option<&InspectorElementId>,
             _: Bounds<Pixels>,
             _: &mut (),
-            bounds: &mut Bounds<Pixels>,
+            bounds: &mut LayoutBounds,
             window: &mut Window,
             cx: &mut App,
         ) {
             let mut node = self.node.take().expect("accessibility scope painted twice");
-            let scrollbar = node
-                .scroll
-                .take()
-                .and_then(|handle| scrollbar(&node, *bounds, handle));
+            let scroll = node.scroll.take();
+            let scrollbar = scroll
+                .clone()
+                .and_then(|handle| scrollbar(&node, bounds.visible, handle));
             let modal = node.role == Role::Dialog;
-            let id = record(node, self.at, *bounds, window, cx);
+            let id = record(node, self.at, bounds, window, cx);
             let window_id = window.window_handle().window_id();
+            #[cfg(any(target_os = "linux", windows))]
+            let mut outer_scroll = None;
             let outer = FRAMES.with_borrow_mut(|frames| {
                 let frame = frames.get_mut(&window_id)?;
                 if modal {
                     frame.modal.clone_from(&id);
                 }
+                #[cfg(any(target_os = "linux", windows))]
+                if let Some(scroll) = scroll {
+                    outer_scroll = Some(frame.scroll.replace(scroll));
+                }
                 std::mem::replace(&mut frame.scope, id)
             });
             self.child.paint(window, cx);
             if let Some((scrollbar, bounds)) = scrollbar {
-                record(scrollbar, self.at, bounds, window, cx);
+                record(
+                    scrollbar,
+                    self.at,
+                    &LayoutBounds::unclipped(bounds),
+                    window,
+                    cx,
+                );
             }
             FRAMES.with_borrow_mut(|frames| {
                 if let Some(frame) = frames.get_mut(&window_id) {
                     frame.scope = outer;
+                    #[cfg(any(target_os = "linux", windows))]
+                    if let Some(outer_scroll) = outer_scroll {
+                        frame.scroll = outer_scroll;
+                    }
                 }
             });
         }
@@ -628,6 +687,8 @@ mod frame {
         pub(crate) bounds: Bounds<Pixels>,
         pub(crate) focus: Option<FocusHandle>,
         pub(crate) handler: Option<Handler>,
+        #[cfg(any(target_os = "linux", windows))]
+        pub(crate) scroll: Option<(gpui::ScrollHandle, Bounds<Pixels>)>,
     }
 
     thread_local! {
@@ -655,10 +716,11 @@ mod frame {
     pub(crate) fn record(
         spec: A11y,
         at: &'static Location<'static>,
-        bounds: Bounds<Pixels>,
+        layout: &LayoutBounds,
         window: &Window,
         _: &App,
     ) -> Option<Id> {
+        let bounds = layout.visible;
         let to_f64 = |p: Pixels| f64::from(f32::from(p));
         let rect = Rect {
             x: to_f64(bounds.origin.x),
@@ -672,6 +734,12 @@ mod frame {
         FRAMES.with_borrow_mut(|frames| {
             let frame = frames.get_mut(&window.window_handle().window_id())?;
             let id = Id(at, spec.id);
+            #[cfg(any(target_os = "linux", windows))]
+            let scroll = frame.scroll.as_ref().filter(|handle| {
+                let max = handle.max_offset();
+                spec.role != Role::ScrollBar
+                    && (max.width > gpui::px(0.) || max.height > gpui::px(0.))
+            });
             let node = Node {
                 role: spec.role,
                 label: spec.label,
@@ -687,15 +755,24 @@ mod frame {
                 focusable: spec.focus.is_some(),
                 can_press: spec.can_press,
                 can_set: spec.can_set,
+                #[cfg(any(target_os = "linux", windows))]
+                can_scroll: scroll.is_some(),
+                #[cfg(all(target_os = "macos", test))]
+                can_scroll: false,
                 bounds: rect,
                 parent: frame.scope.clone(),
                 live_value: spec.live_value,
             };
-            if !spec.disabled && (spec.handler.is_some() || spec.focus.is_some()) {
+            let actionable = spec.handler.is_some() || spec.focus.is_some();
+            #[cfg(any(target_os = "linux", windows))]
+            let actionable = actionable || scroll.is_some();
+            if !spec.disabled && actionable {
                 frame.actions.entry(id.clone()).or_insert(Action {
                     bounds,
                     focus: spec.focus,
                     handler: spec.handler,
+                    #[cfg(any(target_os = "linux", windows))]
+                    scroll: scroll.cloned().map(|handle| (handle, layout.original)),
                 });
             }
             frame.entries.push((id.clone(), node));
@@ -704,7 +781,7 @@ mod frame {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) use frame::Action;
 
 #[cfg(test)]
@@ -735,6 +812,7 @@ mod tests {
             focusable: false,
             can_press: false,
             can_set: false,
+            can_scroll: false,
             bounds: Rect::default(),
             parent,
             live_value: false,

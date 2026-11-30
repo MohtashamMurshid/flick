@@ -63,6 +63,8 @@ impl Flick {
             window_min_size: Some(size(px(240.), px(135.))),
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some("flick".into()),
+            #[cfg(windows)]
+            show: false,
             ..Default::default()
         };
         let flick = cx.entity().downgrade();
@@ -79,9 +81,14 @@ impl Flick {
                     // the video went.
                     Ok(handle) => {
                         this.pip = Some(handle);
-                        if let Some(native) = this.native_video.clone() {
-                            let _ = handle.update(cx, |_, window, _| native.attach(window));
-                        }
+                        let native = this.native_video.clone();
+                        let _ = handle.update(cx, |_, window, _| {
+                            if let Some(native) = native {
+                                native.attach(window);
+                            }
+                            #[cfg(windows)]
+                            window.activate_window();
+                        });
                     }
                     Err(error) => {
                         this.error = Some(trf(
