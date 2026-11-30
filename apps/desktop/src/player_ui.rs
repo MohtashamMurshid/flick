@@ -1539,10 +1539,11 @@ impl Flick {
                 d.cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .tooltip(move |_, cx| cx.new(|_| Hint(tip.into())).into())
+                    // A button named for its action, as its icon shows. As a
+                    // check box it was read "Pause (Space), check box,
+                    // checked" while playing.
                     .a11y_click(
-                        A11y::new("play", A11yRole::Toggle, tip)
-                            .checked(playing)
-                            .focus(self.control_handle(&"play".into(), cx)),
+                        A11y::button("play", tip).focus(self.control_handle(&"play".into(), cx)),
                         cx.listener(|this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.handle(Control::Play, window, cx);

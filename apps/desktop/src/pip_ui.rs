@@ -238,7 +238,7 @@ impl Render for PipView {
         let buffering = buffering.frame(window);
         // On their way out the controls are inert: no clicks, hovers, or
         // tooltips. A press then moves the window, as it does elsewhere.
-        let accessible = cfg!(target_os = "macos") && crate::announce::screen_reader_active();
+        let accessible = crate::announce::screen_reader_active();
         let live = accessible || self.chrome.target() > 0.;
         let control = |id: &'static str, name: &'static str, label: &'static str| {
             div()
@@ -371,17 +371,17 @@ impl Render for PipView {
                                     },
                                 )
                                 .when(live, |d| {
+                                    // A button named for what it does, as
+                                    // in the player's controls.
                                     d.a11y_click(
-                                        A11y::new(
+                                        A11y::button(
                                             "pip-play",
-                                            A11yRole::Toggle,
                                             if playing {
                                                 tr("Pause (Space)")
                                             } else {
                                                 tr("Play (Space)")
                                             },
-                                        )
-                                        .checked(playing),
+                                        ),
                                         cx.listener(|this, _, _, cx| {
                                             this.flick(cx, |flick, cx| {
                                                 flick.command(&["cycle", "pause"], cx);

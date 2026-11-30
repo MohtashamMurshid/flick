@@ -1,13 +1,15 @@
 use crate::a11y::registry::{Id, Node, Rect as LayoutRect, Registry};
 use crate::a11y::{Request, Role, Value};
 use accesskit::{
-    Action, ActionData, ActionRequest, Affine, Node as Accessible, NodeId, Rect, Role as Kind,
-    Toggled, TreeId, TreeInfo, TreeUpdate,
+    Action, ActionData, ActionRequest, Affine, Live, Node as Accessible, NodeId, Rect,
+    Role as Kind, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 const ROOT: NodeId = NodeId(0);
+/// Live regions count down from here; registry nodes count up from 1.
+const LIVE_REGIONS: u64 = u64::MAX;
 
 impl From<LayoutRect> for Rect {
     fn from(rect: LayoutRect) -> Self {
@@ -22,11 +24,50 @@ pub(super) struct Translation {
     // temporarily scrolled out of the virtual list.
     ids: HashMap<Id, NodeId>,
     geometry: Option<(Rect, f64)>,
+    /// What to announce with the next update.
+    announcements: Vec<String>,
+    /// The live region that spoke the last announcement, kept so a screen
+    /// reader can still read its name when it handles the event.
+    live_region: Option<NodeId>,
+    spoken: u64,
 }
 
 impl Translation {
     pub(super) fn id(&self, id: &Id) -> NodeId {
         self.ids[id]
+    }
+
+    /// Queues `text` for the screen reader. The next update adds it as a new
+    /// live region under the window, which AccessKit reports as an AT-SPI
+    /// announcement or a UI Automation live region change. A new node each
+    /// time makes a repeat ("Paused" twice) speak again.
+    pub(super) fn announce(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.announcements.push(text.to_owned());
+        }
+    }
+
+    fn live_region(&mut self) -> Option<(NodeId, Accessible)> {
+        if self.announcements.is_empty() {
+            return None;
+        }
+        let mut text = String::new();
+        for announcement in self.announcements.drain(..) {
+            if !text.is_empty() {
+                // Said together, as sentences, so the second doesn't cut
+                // off the first.
+                if !text.ends_with(['.', '!', '?', '…']) {
+                    text.push('.');
+                }
+                text.push(' ');
+            }
+            text.push_str(&announcement);
+        }
+        self.spoken += 1;
+        let mut node = Accessible::new(Kind::Label);
+        node.set_value(text);
+        node.set_live(Live::Assertive);
+        Some((NodeId(LIVE_REGIONS - self.spoken), node))
     }
 
     pub(super) fn update(
@@ -43,8 +84,16 @@ impl Translation {
             self.ids.entry(id.clone()).or_insert(next);
         }
 
+        let live_region = self.live_region();
+        if let Some((id, _)) = &live_region
+            && let Some(old) = self.live_region.replace(*id)
+        {
+            published.nodes.remove(&old);
+        }
         let geometry = (bounds, scale);
-        let root_changed = self.geometry != Some(geometry) || diff.changed_children.contains(&None);
+        let root_changed = self.geometry != Some(geometry)
+            || diff.changed_children.contains(&None)
+            || live_region.is_some();
         self.geometry = Some(geometry);
 
         let changed = diff
@@ -64,12 +113,15 @@ impl Translation {
             let mut root = Accessible::new(Kind::Window);
             root.set_label("Flick");
             root.set_bounds(bounds);
-            root.set_children(self.children(None));
+            let mut children = self.children(None);
+            children.extend(self.live_region);
+            root.set_children(children);
             if scale != 1. {
                 root.set_transform(Affine::scale(scale));
             }
             nodes.push((ROOT, root));
         }
+        nodes.extend(live_region);
 
         let focus = self
             .registry
@@ -507,6 +559,62 @@ mod tests {
         ));
         assert_eq!(translation.id(&slider), slider_id);
         assert!(published.nodes.contains_key(&slider_id));
+    }
+
+    #[test]
+    fn announcements_publish_a_new_live_region_each_time() {
+        let now = Instant::now();
+        let bounds = Rect::new(0., 0., 800., 600.);
+        let mut translation = Translation::default();
+        let mut published = Published::default();
+        let home = id("home");
+        let entries = vec![(home.clone(), source(Role::Tab, "Home"))];
+        assert!(translation.update(entries.clone(), bounds, 1., now, &mut published));
+        published.take_update();
+        let home_id = translation.id(&home);
+
+        // An empty announcement says nothing and publishes nothing.
+        translation.announce("");
+        assert!(!translation.update(entries.clone(), bounds, 1., now, &mut published));
+
+        translation.announce("Settings");
+        assert!(translation.update(entries.clone(), bounds, 1., now, &mut published));
+        let delta = published.take_update().nodes;
+        let (first, region) = delta
+            .iter()
+            .find(|(_, node)| node.live() == Some(Live::Assertive))
+            .expect("a live region");
+        assert_eq!(region.role(), Kind::Label);
+        assert_eq!(region.value(), Some("Settings"));
+        let root = &delta.iter().find(|(id, _)| *id == ROOT).unwrap().1;
+        assert_eq!(root.children(), &[home_id, *first]);
+
+        // The same words again are a new node, so they are spoken again;
+        // the old region leaves the tree.
+        translation.announce("Paused");
+        translation.announce("Volume 80%");
+        assert!(translation.update(entries.clone(), bounds, 1., now, &mut published));
+        let delta = published.take_update().nodes;
+        let (second, region) = delta
+            .iter()
+            .find(|(_, node)| node.live() == Some(Live::Assertive))
+            .unwrap();
+        assert_ne!(second, first);
+        assert_eq!(region.value(), Some("Paused. Volume 80%"));
+        assert!(!published.nodes.contains_key(first));
+        let root = &delta.iter().find(|(id, _)| *id == ROOT).unwrap().1;
+        assert_eq!(root.children(), &[home_id, *second]);
+
+        // Later updates keep the last region under the root.
+        let more = vec![
+            (home.clone(), source(Role::Tab, "Home")),
+            (id("settings"), source(Role::Tab, "Settings")),
+        ];
+        assert!(translation.update(more, bounds, 1., now, &mut published));
+        let root = &published.nodes[&ROOT];
+        assert_eq!(root.children().last(), Some(second));
+        assert_eq!(root.children().len(), 3);
+        assert!(published.activate().unwrap().nodes.len() == 4);
     }
 
     #[test]
