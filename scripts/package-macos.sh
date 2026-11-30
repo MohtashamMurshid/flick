@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Build Flick.app with libmpv, libdvdnav, and their dylib closures, sign it, optionally
-# notarize it, and wrap it in a DMG. See docs/PACKAGING.md.
+# Build Flick.app with libmpv, libdvdnav, FFmpeg's ffmpeg and ffprobe programs, and
+# their dylib closures, sign it, optionally notarize it, and wrap it in a DMG. See
+# docs/PACKAGING.md.
 #
 # Written for macOS's /bin/bash 3.2: no associative arrays, and no expansion of
-# arrays that may be empty. Install the libraries with `brew install mpv libdvdnav`.
+# arrays that may be empty. Install the libraries with `brew install mpv libdvdnav`
+# (mpv brings ffmpeg).
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -13,6 +15,10 @@ libmpv_names='libmpv.2.dylib libmpv.1.dylib libmpv.dylib'
 libdvdnav_name=libdvdnav.4.dylib
 # Blu-ray menus load the libbluray libmpv links against.
 libbluray_name=libbluray.4.dylib
+# yt-dlp runs these to join separate video and audio streams (YouTube's) and to
+# fix up files; they go in Contents/MacOS, beside Flick, where Flick looks first
+# after PATH.
+helper_names='ffmpeg ffprobe'
 
 usage() {
   cat <<'USAGE'
@@ -20,8 +26,9 @@ Usage: scripts/package-macos.sh [options]
        scripts/package-macos.sh --verify PATH/TO/Flick.app
 
 Builds the release binary, assembles Flick.app with libmpv, libdvdnav and
-their non-system dylibs in Contents/Frameworks, signs everything with the hardened
-runtime, optionally notarizes and staples, and creates a compressed DMG.
+their non-system dylibs in Contents/Frameworks, and FFmpeg's ffmpeg and ffprobe
+in Contents/MacOS, signs everything with the hardened runtime, optionally
+notarizes and staples, and creates a compressed DMG.
 
 Options:
   --prefix DIR        Prefix holding lib/libmpv.2.dylib, such as a Homebrew
@@ -29,6 +36,9 @@ Options:
                       /usr/local if libmpv is there. Env: FLICK_MPV_PREFIX.
   --libmpv FILE       Use this libmpv dylib instead of PREFIX/lib.
                       Env: FLICK_MPV_DYLIB.
+  --ffmpeg FILE       Bundle this ffmpeg program, and the ffprobe beside it,
+                      instead of PREFIX/bin/ffmpeg. They must link the same
+                      FFmpeg libraries as libmpv. Env: FLICK_FFMPEG_BIN.
   --output-dir DIR    Where Flick.app and the DMG go. Default: target/macos.
   --min-macos X.Y     LSMinimumSystemVersion. Default and lower bound: the
                       highest minimum found in the bundled binaries.
@@ -41,7 +51,8 @@ Options:
                       without building or touching the output directory.
                       Works without macOS tools.
   --verify APP        Only check an existing bundle: dylib closure, no build
-                      prefix references, signatures, and hardened runtime.
+                      prefix references, signatures, the hardened runtime,
+                      and that the bundled ffmpeg and ffprobe start.
   -h, --help          Show this help.
 
 Environment:
@@ -95,6 +106,7 @@ make_dmg=true
 verify_app=''
 prefix=${FLICK_MPV_PREFIX:-}
 libmpv=${FLICK_MPV_DYLIB:-}
+ffmpeg_bin=${FLICK_FFMPEG_BIN:-}
 output_dir=''
 min_macos_request=''
 entitlements=''
@@ -113,6 +125,8 @@ while [[ $# -gt 0 ]]; do
     --prefix=*) prefix=${1#*=} ;;
     --libmpv) need_value "$@"; libmpv=$2; shift ;;
     --libmpv=*) libmpv=${1#*=} ;;
+    --ffmpeg) need_value "$@"; ffmpeg_bin=$2; shift ;;
+    --ffmpeg=*) ffmpeg_bin=${1#*=} ;;
     --output-dir) need_value "$@"; output_dir=$2; shift ;;
     --output-dir=*) output_dir=${1#*=} ;;
     --min-macos) need_value "$@"; min_macos_request=$2; shift ;;
@@ -241,6 +255,12 @@ verify_closure() {
     printf 'missing: Contents/Frameworks/%s\n' "$libbluray_name"
     failures=$((failures + 1))
   fi
+  for name in $helper_names; do
+    if [[ ! -f $app/Contents/MacOS/$name || ! -x $app/Contents/MacOS/$name ]]; then
+      printf 'missing: Contents/MacOS/%s, an executable\n' "$name"
+      failures=$((failures + 1))
+    fi
+  done
   for file in "$app"/Contents/MacOS/* "$frameworks"/*; do
     [[ -f $file ]] || continue
     is_macho "$file" || continue
@@ -323,6 +343,21 @@ verify_signatures() {
   [[ $failures -eq 0 ]]
 }
 
+# Start each bundled helper once, as yt-dlp will. Needs valid signatures.
+verify_helpers() {
+  local app=$1 name failures=0
+  for name in $helper_names; do
+    if ! "$app/Contents/MacOS/$name" -hide_banner -version > "$work/helper-version" 2>&1; then
+      printf 'Contents/MacOS/%s did not start:\n' "$name"
+      sed 's/^/  /' "$work/helper-version"
+      failures=$((failures + 1))
+    else
+      printf '    %s\n' "$(awk 'NR == 1' "$work/helper-version")"
+    fi
+  done
+  [[ $failures -eq 0 ]]
+}
+
 if [[ -n $verify_app ]]; then
   [[ $(uname -s) == Darwin ]] || die "--verify needs macOS (otool and codesign)"
   verify_app=$(absolute_path "$verify_app")
@@ -333,6 +368,8 @@ if [[ -n $verify_app ]]; then
   log "Checking signatures and the hardened runtime"
   verify_signatures "$verify_app" || die "signature check failed"
   codesign --display --verbose=2 "$verify_app" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier|Signature|CodeDirectory)' | sed 's/^/    /' || true
+  log "Starting the bundled FFmpeg programs"
+  verify_helpers "$verify_app" || die "a bundled FFmpeg program does not start"
   printf '\nBundle checks passed: %s\n' "$verify_app"
   exit 0
 fi
@@ -398,6 +435,13 @@ if [[ -z $entitlements ]]; then
 fi
 entitlements=$(absolute_path "$entitlements")
 [[ -f $entitlements ]] || die "entitlements file not found: $entitlements"
+# ffmpeg and ffprobe need no JIT or camera. Ad-hoc signatures carry no Team ID,
+# so, like the app, they need library validation off to load the bundled dylibs.
+helper_entitlements=''
+if $adhoc; then
+  helper_entitlements=$packaging_dir/Helper-adhoc.entitlements
+  [[ -f $helper_entitlements ]] || die "entitlements file not found: $helper_entitlements"
+fi
 icon_source=$packaging_dir/Flick-icon-1024.png
 [[ -f $icon_source ]] || die "icon source not found: $icon_source"
 for notice in "$repo_root/LICENSE" "$repo_root/THIRD_PARTY_NOTICES.md" "$repo_root/packages/brand/fonts/OFL.txt" "$repo_root/packages/brand/fonts/Geist-OFL.txt" "$repo_root/apps/desktop/assets/icons/LICENSE" "$repo_root/apps/desktop/assets/icons/phosphor/LICENSE" "$repo_root/apps/desktop/assets/icons/lucide/LICENSE" "$repo_root/apps/desktop/assets/icons/posthog/LICENSE" "$repo_root/apps/desktop/assets/icons/posthog/LICENSE-posthog"; do
@@ -616,6 +660,7 @@ Settings
   architecture     $arch (host; Homebrew libraries are single-architecture)
   libmpv           ${libmpv:-PREFIX/lib/ one of: $libmpv_names}
   libdvdnav        PREFIX/lib/$libdvdnav_name or beside libmpv
+  ffmpeg           ${ffmpeg_bin:-PREFIX/bin/ffmpeg}, and ffprobe beside it
   prefix           $prefix_text
   signing          $(identity_label)
   entitlements     $entitlements
@@ -626,13 +671,14 @@ Settings
 Plan
   1. $( $skip_build && printf 'Use the existing %s' "$binary" || printf 'cargo build --locked --release --package flick (binary: %s)' "$binary")
   2. Stage Flick.app in a hidden directory inside the output directory.
-  3. Copy the binary and bundle libmpv and libdvdnav in Contents/Frameworks.
+  3. Copy the binary, ffmpeg, and ffprobe to Contents/MacOS, and bundle libmpv and
+     libdvdnav in Contents/Frameworks.
   4. Walk LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, and LC_RPATH with
-     otool -l, starting from both libraries and the executable, and copy every non-system
-     dylib (anything outside /usr/lib and /System) into Contents/Frameworks.
+     otool -l, starting from both libraries and the three executables, and copy every
+     non-system dylib (anything outside /usr/lib and /System) into Contents/Frameworks.
   5. install_name_tool: set each dylib id to @rpath/NAME, point every bundled
      dependency at @loader_path/NAME (@executable_path/../Frameworks/NAME from the
-     executable), and delete rpaths outside the OS.
+     executables), and delete rpaths outside the OS.
   6. Check that every binary's architectures include $arch, and set
      LSMinimumSystemVersion to the highest minimum macOS in the bundle$( [[ -n $min_macos_request ]] && printf ' (requested: %s)' "$min_macos_request").
   7. Verify the closure: no dependency outside the bundle or the OS, no rpath
@@ -642,8 +688,8 @@ Plan
   9. Copy Flick's license and notices, and each bundled library's license files
      from its Homebrew keg, into Contents/Resources/Licenses, with MANIFEST.tsv
      recording formula, version, declared license, and source URL.
- 10. xattr -cr, then codesign --options runtime each dylib, then the app with the
-     entitlements; codesign --verify --deep --strict.
+ 10. xattr -cr, then codesign --options runtime each dylib, then ffmpeg and ffprobe$($adhoc && printf ' (with\n     %s)' "${helper_entitlements:-Helper-adhoc.entitlements}"), then the app with the entitlements;
+     codesign --verify --deep --strict, and start ffmpeg and ffprobe once.
  11. $( [[ $notary_mode != none ]] && printf 'Notarize the app (xcrun notarytool submit --wait, %s), staple and validate it.' "$notary_mode" || printf 'Skip notarization (no credentials set).')
  12. $( $make_dmg && printf 'hdiutil create -format UDZO with Flick.app and an /Applications link%s' "$( [[ $notary_mode != none ]] && printf '; sign, notarize, and staple the DMG')" || printf 'Skip the DMG.')
  13. Move the results into place and print a summary.
@@ -715,6 +761,22 @@ fi
 [[ -f $libdvdnav ]] || die "no $libdvdnav_name found. Install it (brew install libdvdnav)."
 libdvdnav_real=$(real_path "$libdvdnav")
 is_macho "$libdvdnav_real" || die "not a Mach-O library: $libdvdnav_real"
+if [[ -z $ffmpeg_bin ]]; then
+  [[ -n $prefix ]] || die "no ffmpeg found. Install it (brew install ffmpeg) or pass --ffmpeg."
+  ffmpeg_bin=$prefix/bin/ffmpeg
+fi
+ffmpeg_bin=$(absolute_path "$ffmpeg_bin")
+[[ -f $ffmpeg_bin ]] || die "no ffmpeg at $ffmpeg_bin. Install it (brew install ffmpeg) or pass --ffmpeg."
+# The bundled helper programs: real path -> name in Contents/MacOS.
+helpers=$work/helpers.tsv
+: > "$helpers"
+for name in $helper_names; do
+  helper=$(dirname "$ffmpeg_bin")/$name
+  [[ -f $helper ]] || die "no $name beside $ffmpeg_bin. Install FFmpeg (brew install ffmpeg) or pass --ffmpeg."
+  helper=$(real_path "$helper")
+  is_macho "$helper" || die "not a Mach-O executable: $helper"
+  printf '%s\t%s\n' "$helper" "$name" >> "$helpers"
+done
 if [[ -n $prefix ]]; then prefix=$(cd "$prefix" && pwd -P); fi
 cellar=''
 if [[ -n $prefix && -d $prefix/Cellar ]]; then cellar=$prefix/Cellar; fi
@@ -722,6 +784,7 @@ if [[ -n $prefix && -d $prefix/Cellar ]]; then cellar=$prefix/Cellar; fi
 log "Packaging Flick $version for $arch"
 note "libmpv: $libmpv -> $libmpv_real"
 note "libdvdnav: $libdvdnav -> $libdvdnav_real"
+note "ffmpeg: $ffmpeg_bin -> $(real_path "$ffmpeg_bin")"
 note "signing: $(identity_label)"
 
 # ---------------------------------------------------------------- build
@@ -751,6 +814,10 @@ resources=$contents/Resources
 mkdir -p "$contents/MacOS" "$frameworks" "$resources"
 cp "$binary" "$contents/MacOS/flick"
 chmod 755 "$contents/MacOS/flick"
+while IFS=$'\t' read -r helper name; do
+  cp "$helper" "$contents/MacOS/$name"
+  chmod 755 "$contents/MacOS/$name"
+done < "$helpers"
 
 log "Collecting the dylib closure"
 libs=$work/libs.tsv     # real path -> bundled file name
@@ -856,6 +923,7 @@ executable_real=$(real_path "$binary")
 add_library "$libmpv_real"
 add_library "$libdvdnav_real"
 collect_dependencies "$executable_real"
+while IFS=$'\t' read -r helper _; do collect_dependencies "$helper"; done < "$helpers"
 tab=$(printf '\t')
 index=1
 while :; do
@@ -913,11 +981,14 @@ while IFS=$'\t' read -r real name; do
   relink "$frameworks/$name" "$real" '@loader_path/' "$name"
 done < "$libs"
 relink "$contents/MacOS/flick" "$executable_real" '@executable_path/../Frameworks/' ''
+while IFS=$'\t' read -r helper name; do
+  relink "$contents/MacOS/$name" "$helper" '@executable_path/../Frameworks/' ''
+done < "$helpers"
 
 log "Checking architectures and minimum macOS"
 min_macos=0
 min_source=''
-for file in "$contents/MacOS/flick" "$frameworks"/*; do
+for file in "$contents/MacOS"/* "$frameworks"/*; do
   archs=$(lipo -archs "$file")
   case " $archs " in
     *" $arch "*) ;;
@@ -1029,6 +1100,9 @@ describe_keg() {
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$keg" "$formula" "$keg_version" "${license:-unknown}" "${url:-unknown}" "${files:-NONE FOUND}" >> "$kegs"
 }
 
+# The libraries, then the helper programs, which come from the FFmpeg keg.
+licensed=$work/licensed.tsv
+cat "$libs" "$helpers" > "$licensed"
 while IFS=$'\t' read -r real name; do
   formula=unknown keg_version=unknown keg=''
   if [[ -n $cellar ]]; then
@@ -1049,7 +1123,7 @@ while IFS=$'\t' read -r real name; do
   fi
   if [[ -z $(tsv_get "$kegs" "$keg" 2) ]]; then describe_keg "$keg" "$formula" "$keg_version"; fi
   awk -F '\t' -v keg="$keg" -v name="$name" 'BEGIN { OFS = "\t" } $1 == keg { print name, $2, $3, $4, $5, $6; exit }' "$kegs" >> "$manifest"
-done < "$libs"
+done < "$licensed"
 
 gpl_formulas=$(awk -F '\t' 'NR > 1 && $4 ~ /(^|[^L])GPL/ { print $2 }' "$manifest" | sort -u | tr '\n' ' ')
 cat > "$licenses/README.txt" <<README
@@ -1061,9 +1135,11 @@ licenses (Inter-OFL.txt, Geist-OFL.txt), and the icon licenses
 (Hugeicons-LICENSE.txt, Phosphor-LICENSE.txt, Lucide-LICENSE.txt,
 PostHog-Icons-LICENSE.txt, PostHog-LICENSE.txt).
 
-Contents/Frameworks holds libmpv, libdvdnav, and the libraries they need, copied unmodified
-except for install names and code signatures from $([[ -n $cellar ]] && printf 'the Homebrew installation in %s' "$prefix" || printf '%s' "$(dirname "$libmpv_real")").
-bundled-libraries/MANIFEST.tsv lists each library with its Homebrew formula,
+Contents/Frameworks holds libmpv, libdvdnav, and the libraries they need, and
+Contents/MacOS holds FFmpeg's ffmpeg and ffprobe programs, which yt-dlp runs to
+join separate video and audio streams. All are copied unmodified except for
+install names and code signatures from $([[ -n $cellar ]] && printf 'the Homebrew installation in %s' "$prefix" || printf '%s' "$(dirname "$libmpv_real")").
+bundled-libraries/MANIFEST.tsv lists each library and program with its Homebrew formula,
 version, the license its formula declares, and its source URL. License files
 found in each formula's installation are in bundled-libraries/FORMULA-VERSION/.
 Declared licenses come from the installed formulae and were not checked against
@@ -1086,9 +1162,17 @@ xattr -cr "$app"
 for file in "$frameworks"/*; do
   codesign "${sign_args[@]}" "$file"
 done
+for name in $helper_names; do
+  if [[ -n $helper_entitlements ]]; then
+    codesign "${sign_args[@]}" --entitlements "$helper_entitlements" "$contents/MacOS/$name"
+  else
+    codesign "${sign_args[@]}" "$contents/MacOS/$name"
+  fi
+done
 codesign "${sign_args[@]}" --entitlements "$entitlements" "$app"
 verify_signatures "$app" || die "signature verification failed"
 note "codesign --verify --deep --strict passed; every binary has the hardened runtime"
+verify_helpers "$app" || die "a bundled FFmpeg program does not start"
 
 submit_for_notarization() {
   local file=$1 log_file id
@@ -1172,6 +1256,7 @@ printf '  version          %s (build %s), %s\n' "$short_version" "$build_number"
 printf '  bundle id        %s\n' "$bundle_id"
 printf '  minimum macOS    %s\n' "$min_macos"
 printf '  bundled dylibs   %s (from %s)\n' "$library_count" "${prefix:-$(dirname "$libmpv_real")}"
+printf '  bundled programs %s (from %s)\n' "$helper_names" "$(dirname "$(awk -F '\t' 'NR == 1 { print $1 }' "$helpers")")"
 printf '  signing          %s, hardened runtime\n' "$(identity_label)"
 printf '  entitlements     %s\n' "${entitlements#"$repo_root"/}"
 printf '  notarized        %s\n' "$notarized"

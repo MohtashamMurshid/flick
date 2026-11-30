@@ -7,13 +7,15 @@
 #
 # This checks the script's own logic: the dependency walk, @rpath and
 # @loader_path resolution, relinking, rpath removal, the minimum macOS, license
-# collection, signing order, the DMG step, --verify, and --force. It proves
+# collection, signing order, the bundled ffmpeg and ffprobe, the DMG step,
+# --verify, and --force. It proves
 # nothing about real Mach-O files, Apple's tools, signatures, or Gatekeeper;
 # only a run on macOS does. Requires python3.
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
-root=$(mktemp -d "${TMPDIR:-/tmp}/flick-package-test.XXXXXX")
+# Canonical, as the script makes the prefix (macOS's /var is a link to /private/var).
+root=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/flick-package-test.XXXXXX")" && pwd -P)
 trap '[[ -n ${KEEP:-} ]] || rm -rf "$root"' EXIT
 stubs=$root/bin
 hb=$root/hb
@@ -41,10 +43,12 @@ case ${1:-} in
 esac
 EOF
 
+# A fake program starts with a few shell lines that print a version and exit,
+# so the packaging script can start it; its "Mach-O" lines follow.
 stub file <<'EOF'
 #!/usr/bin/env bash
 [[ $1 == -b ]] && shift
-if [[ -f $1 ]] && head -n 1 "$1" | grep -q '^FAKE-MACHO'; then
+if [[ -f $1 ]] && head -n 3 "$1" | grep -q '^FAKE-MACHO'; then
   echo 'Mach-O 64-bit dynamically linked shared library arm64'
 else
   echo data
@@ -58,7 +62,7 @@ stub otool <<'EOF'
 mode=$1
 shift
 for file in "$@"; do
-  if ! head -n 1 "$file" | grep -q '^FAKE-MACHO'; then
+  if ! head -n 3 "$file" | grep -q '^FAKE-MACHO'; then
     echo "$file: is not an object file"
     continue
   fi
@@ -79,7 +83,7 @@ for file in "$@"; do
         printf '\t%s (compatibility version 1.0.0, current version 1.0.0)\n' "$value" ;;
     esac
     n=$((n + 1))
-  done < <(tail -n +2 "$file")
+  done < <(awk 'found; /^FAKE-MACHO$/ { found = 1 }' "$file")
 done
 EOF
 
@@ -120,7 +124,7 @@ main_of() { if [[ -d $1 ]]; then echo "$1/Contents/MacOS/flick"; else echo "$1";
 case " $* " in
   *" --verify "*)
     for file in "$target"/Contents/MacOS/* "$target"/Contents/Frameworks/*; do
-      if head -n 1 "$file" | grep -q '^FAKE-MACHO' && ! grep -q '^signed ' "$file"; then
+      if head -n 3 "$file" | grep -q '^FAKE-MACHO' && ! grep -q '^signed ' "$file"; then
         echo "$file: code object is not signed at all" >&2; exit 1
       fi
     done
@@ -135,9 +139,10 @@ case " $* " in
     flags=adhoc; [[ " $* " == *" --sign - "* ]] || flags=''
     [[ " $* " == *" --options runtime "* ]] && flags=${flags:+$flags,}runtime
     file=$(main_of "$target")
-    if head -n 1 "$file" | grep -q '^FAKE-MACHO'; then
+    if head -n 3 "$file" | grep -q '^FAKE-MACHO'; then
+      # Rewrite in place, keeping the mode, as codesign does.
       grep -v '^signed ' "$file" > "$file.tmp" || true
-      mv "$file.tmp" "$file"; echo "signed $flags" >> "$file"
+      cat "$file.tmp" > "$file"; rm "$file.tmp"; echo "signed $flags" >> "$file"
     fi ;;
 esac
 EOF
@@ -203,6 +208,14 @@ macho() { # path, lines...
   printf 'FAKE-MACHO\narch arm64\n' > "$path"
   printf '%s\n' "$@" >> "$path"
 }
+program() { # path, version line, lines...
+  local path=$1 version=$2
+  shift 2
+  mkdir -p "$(dirname "$path")"
+  printf '#!/bin/sh\necho "%s"; exit 0\nFAKE-MACHO\narch arm64\n' "$version" > "$path"
+  printf '%s\n' "$@" >> "$path"
+  chmod 755 "$path"
+}
 keg() { # formula version
   mkdir -p "$hb/Cellar/$1/$2/.brew"
   ln -sfn "../Cellar/$1/$2" "$hb/opt/$1"
@@ -219,6 +232,7 @@ macho "$hb/Cellar/mpv/0.40.0/lib/libmpv.2.dylib" \
   "dep @rpath/libavutil.59.dylib" \
   "dep $hb/opt/luajit/lib/libluajit-5.1.2.dylib" \
   "dep $hb/opt/python@3.13/Frameworks/Python.framework/Versions/3.13/Python" \
+  "dep $hb/opt/libbluray/lib/libbluray.4.dylib" \
   "weak $hb/opt/fontconfig/lib/libfontconfig.1.dylib" \
   "rpath /usr/lib/swift" "rpath $hb/lib" "rpath $hb/lib"
 ln -s ../Cellar/mpv/0.40.0/lib/libmpv.2.dylib "$hb/lib/libmpv.2.dylib"
@@ -242,6 +256,34 @@ printf '  license "GPL-2.0-or-later"\n  url "https://ffmpeg.org/releases/ffmpeg-
 echo 'GPLv2' > "$hb/Cellar/ffmpeg/7.1.1/COPYING.GPLv2"
 echo 'LGPLv2.1' > "$hb/Cellar/ffmpeg/7.1.1/COPYING.LGPLv2.1"
 echo 'license md' > "$hb/Cellar/ffmpeg/7.1.1/LICENSE.md"
+# The programs link the libraries by their Cellar paths and through an rpath.
+program "$hb/Cellar/ffmpeg/7.1.1/bin/ffmpeg" "ffmpeg version 7.1.1" "minos 14.0" \
+  "dep $hb/Cellar/ffmpeg/7.1.1/lib/libavcodec.61.dylib" "dep @rpath/libavutil.59.dylib" \
+  "dep /usr/lib/libSystem.B.dylib" "rpath @loader_path/../lib"
+program "$hb/Cellar/ffmpeg/7.1.1/bin/ffprobe" "ffprobe version 7.1.1" "minos 14.0" \
+  "dep $hb/Cellar/ffmpeg/7.1.1/lib/libavcodec.61.dylib" "dep /usr/lib/libSystem.B.dylib"
+mkdir -p "$hb/bin"
+for name in ffmpeg ffprobe; do ln -s "../Cellar/ffmpeg/7.1.1/bin/$name" "$hb/bin/$name"; done
+
+keg libdvdnav 6.1.1
+macho "$hb/Cellar/libdvdnav/6.1.1/lib/libdvdnav.4.dylib" \
+  "id $hb/opt/libdvdnav/lib/libdvdnav.4.dylib" "minos 14.0" \
+  "dep $hb/opt/libdvdread/lib/libdvdread.8.dylib" "dep /usr/lib/libSystem.B.dylib"
+ln -s ../Cellar/libdvdnav/6.1.1/lib/libdvdnav.4.dylib "$hb/lib/libdvdnav.4.dylib"
+printf '  license "GPL-2.0-or-later"\n' > "$hb/Cellar/libdvdnav/6.1.1/.brew/libdvdnav.rb"
+echo 'GPLv2' > "$hb/Cellar/libdvdnav/6.1.1/COPYING"
+
+keg libdvdread 6.1.3
+macho "$hb/Cellar/libdvdread/6.1.3/lib/libdvdread.8.dylib" \
+  "id $hb/opt/libdvdread/lib/libdvdread.8.dylib" "minos 14.0" "dep /usr/lib/libSystem.B.dylib"
+printf '  license "GPL-2.0-or-later"\n' > "$hb/Cellar/libdvdread/6.1.3/.brew/libdvdread.rb"
+echo 'GPLv2' > "$hb/Cellar/libdvdread/6.1.3/COPYING"
+
+keg libbluray 1.3.4
+macho "$hb/Cellar/libbluray/1.3.4/lib/libbluray.4.dylib" \
+  "id $hb/opt/libbluray/lib/libbluray.4.dylib" "minos 14.0" "dep /usr/lib/libSystem.B.dylib"
+printf '  license "LGPL-2.1-or-later"\n' > "$hb/Cellar/libbluray/1.3.4/.brew/libbluray.rb"
+echo 'LGPLv2.1' > "$hb/Cellar/libbluray/1.3.4/COPYING"
 
 keg luajit 2.1.1736781742
 macho "$hb/Cellar/luajit/2.1.1736781742/lib/libluajit-5.1.2.dylib" \
@@ -296,9 +338,15 @@ fi
 app=$out/Flick.app
 fw=$app/Contents/Frameworks
 
-expected="Python.dylib libavcodec.61.dylib libavutil.59.dylib libfontconfig.1.dylib libintl.8.dylib libluajit-5.1.2.dylib libmpv.2.dylib"
+expected="Python.dylib libavcodec.61.dylib libavutil.59.dylib libbluray.4.dylib libdvdnav.4.dylib libdvdread.8.dylib libfontconfig.1.dylib libintl.8.dylib libluajit-5.1.2.dylib libmpv.2.dylib"
 check "bundles exactly the non-system closure, named by install id" \
-  test "$(cd "$fw" && ls | sort | tr '\n' ' ')" = "$expected "
+  test "$(cd "$fw" && ls | LC_ALL=C sort | tr '\n' ' ')" = "$expected "
+check "ffmpeg and ffprobe go beside Flick" \
+  test "$(cd "$app/Contents/MacOS" && ls | LC_ALL=C sort | tr '\n' ' ')" = "ffmpeg ffprobe flick "
+check "ffmpeg links the bundled libraries, also through its rpath, and keeps no rpath" \
+  bash -c 'grep -qx "dep @executable_path/../Frameworks/libavcodec.61.dylib" "$1" && grep -qx "dep @executable_path/../Frameworks/libavutil.59.dylib" "$1" && ! grep -q "^rpath" "$1"' _ "$app/Contents/MacOS/ffmpeg"
+check "the programs share the libraries libmpv uses, not copies" \
+  bash -c 'test "$(ls "$1" | grep -c "^libavcodec")" -eq 1' _ "$fw"
 check "libmpv keeps the name the loader searches for" test -f "$fw/libmpv.2.dylib"
 check "libmpv's dependencies point at @loader_path" \
   grep -qx "dep @loader_path/libavcodec.61.dylib" "$fw/libmpv.2.dylib"
@@ -323,10 +371,13 @@ check "LSMinimumSystemVersion is the highest minos in the bundle" \
   python3 -I -c 'import plistlib, sys; assert plistlib.load(open(sys.argv[1], "rb"))["LSMinimumSystemVersion"] == "14.0"' "$app/Contents/Info.plist"
 check "PkgInfo and icon are written" bash -c 'test "$(cat "$1/PkgInfo")" = "APPL????" && test -f "$1/Resources/Flick.icns"' _ "$app/Contents"
 check "every binary is signed with the hardened runtime" \
-  bash -c 'for f in "$1"/Contents/MacOS/flick "$1"/Contents/Frameworks/*; do grep -qx "signed adhoc,runtime" "$f" || exit 1; done' _ "$app"
-check "dylibs are signed before the app, and the app with the ad-hoc entitlements" \
-  bash -c 'app=$(grep -n -- "--entitlements" "$1" | head -n 1); last=$(grep -n -- "--sign .*/Frameworks/" "$1" | tail -n 1 | cut -d: -f1)
-    [[ -n $app && -n $last && $last -lt ${app%%:*} && $app == *Flick-adhoc.entitlements*Flick.app ]]' _ "$FLICK_TEST_LOG"
+  bash -c 'for f in "$1"/Contents/MacOS/* "$1"/Contents/Frameworks/*; do grep -qx "signed adhoc,runtime" "$f" || exit 1; done' _ "$app"
+check "dylibs, then ffmpeg and ffprobe with the helper entitlements, then the app with the ad-hoc entitlements" \
+  bash -c 'log=$1; app=$(grep -n -- "Flick-adhoc.entitlements" "$log" | head -n 1 | cut -d: -f1); last=$(grep -n -- "--sign .*/Frameworks/" "$log" | tail -n 1 | cut -d: -f1)
+    helpers=$(grep -n -- "--entitlements .*Helper-adhoc.entitlements .*/MacOS/ff" "$log" | cut -d: -f1 | tr "\n" " ")
+    set -- $helpers
+    [[ -n $app && -n $last && $# -eq 2 && $last -lt $1 && $2 -lt $app ]] && grep -q -- "--entitlements .*Flick-adhoc.entitlements .*/Flick.app$" "$log"' _ "$FLICK_TEST_LOG"
+check "the bundled programs were started" grep -q 'ffprobe version 7.1.1' "$root/run.log"
 
 lic=$app/Contents/Resources/Licenses
 manifest=$lic/bundled-libraries/MANIFEST.tsv
@@ -335,10 +386,12 @@ check "license files come from each keg, not READMEs" \
   bash -c 'test -f "$1/mpv-0.40.0/LICENSE.GPL" -a -f "$1/mpv-0.40.0/Copyright" -a ! -e "$1/mpv-0.40.0/README.md" -a -f "$1/ffmpeg-7.1.1/COPYING.LGPLv2.1" -a -f "$1/luajit-2.1.1736781742/COPYRIGHT"' _ "$lic/bundled-libraries"
 check "multi-line formula licenses are read" grep -q $'^libmpv.2.dylib\tmpv\t0.40.0\tall_of: \\[ "GPL-2.0-or-later", "LGPL-2.1-or-later", \\]\thttps://github.com/mpv-player' "$manifest"
 check "the SBOM supplies a license when the formula file is absent" grep -q $'^libintl.8.dylib\tgettext\t0.24\tGPL-3.0-or-later\t' "$manifest"
-check "one manifest row per bundled library" test "$(($(wc -l < "$manifest") - 1))" -eq 7
+check "the manifest lists ffmpeg from the FFmpeg keg" grep -q $'^ffmpeg\tffmpeg\t7.1.1\t"GPL-2.0-or-later"\t' "$manifest"
+check "the manifest lists ffprobe from the FFmpeg keg" grep -q $'^ffprobe\tffmpeg\t7.1.1\t"GPL-2.0-or-later"\t' "$manifest"
+check "one manifest row per bundled library and program" test "$(($(wc -l < "$manifest") - 1))" -eq 12
 check "missing license files are reported" grep -q 'no license file found in the gettext 0.24 keg' "$root/run.log"
 check "embedded prefix strings are reported" grep -q 'libfontconfig.1.dylib' "$root/run.log"
-check "GPL components are named in the summary" grep -q 'GPL components   ffmpeg gettext mpv' "$root/run.log"
+check "GPL components are named in the summary" grep -q 'GPL components   ffmpeg gettext libdvdnav libdvdread mpv' "$root/run.log"
 check "the DMG holds the app and an Applications link" \
   bash -c 'grep -qx "./Flick.app/Contents/Frameworks/libmpv.2.dylib" "$1" && grep -qx "./Applications" "$1"' _ "$out/$dmg_name"
 check "no staging directories are left behind" test "$(ls -A "$out" | tr '\n' ' ')" = "$dmg_name Flick.app "
@@ -356,6 +409,17 @@ unsigned=$root/Unsigned.app/Contents/Frameworks/libintl.8.dylib
 grep -v '^signed ' "$unsigned" > "$unsigned.tmp" || true
 mv "$unsigned.tmp" "$unsigned"
 check "--verify rejects an unsigned dylib" bash -c '! bash "$1" --verify "$2" > /dev/null 2>&1' _ "$script" "$root/Unsigned.app"
+cp -R "$app" "$root/NoProbe.app"
+rm "$root/NoProbe.app/Contents/MacOS/ffprobe"
+check "--verify rejects a bundle without ffprobe" \
+  bash -c '! bash "$1" --verify "$2" > "$3" 2>&1 && grep -q "missing: Contents/MacOS/ffprobe" "$3"' _ "$script" "$root/NoProbe.app" "$root/noprobe.log"
+cp -R "$app" "$root/Broken.app"
+broken=$root/Broken.app/Contents/MacOS/ffmpeg
+{ printf '#!/bin/sh\necho "dyld: Library not loaded" >&2; exit 134\n'; tail -n +3 "$broken"; } > "$broken.tmp"
+mv "$broken.tmp" "$broken"
+chmod 755 "$broken"
+check "--verify rejects an ffmpeg that does not start" \
+  bash -c '! bash "$1" --verify "$2" > "$3" 2>&1 && grep -q "Contents/MacOS/ffmpeg did not start" "$3"' _ "$script" "$root/Broken.app" "$root/broken.log"
 check "refuses to overwrite without --force" \
   bash -c '! bash "$1" --skip-build --output-dir "$2" > "$3" 2>&1 && grep -q "refusing to overwrite" "$3"' _ "$script" "$out" "$root/force.log"
 check "--force replaces the outputs" \
@@ -363,6 +427,10 @@ check "--force replaces the outputs" \
 
 # ---------------------------------------------------------------- failures
 
+mv "$hb/Cellar/ffmpeg/7.1.1/bin/ffprobe" "$root/ffprobe.saved"
+check "a missing ffprobe stops packaging" \
+  bash -c '! bash "$1" --skip-build --output-dir "$2" > "$3" 2>&1 && grep -q "no ffprobe beside" "$3" && ! test -e "$2/Flick.app"' _ "$script" "$root/out-noprobe" "$root/noprobe-package.log"
+mv "$root/ffprobe.saved" "$hb/Cellar/ffmpeg/7.1.1/bin/ffprobe"
 rm "$hb/Cellar/gettext/0.24/lib/libintl.8.dylib"
 check "a missing dependency stops packaging with its name" \
   bash -c '! bash "$1" --skip-build --output-dir "$2" > "$3" 2>&1 && grep -q "libintl.8.dylib, which is missing" "$3" && ! test -e "$2/Flick.app"' _ "$script" "$root/out-missing" "$root/missing.log"
