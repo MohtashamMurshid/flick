@@ -6,6 +6,28 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Mirrored right-to-left window, PiP after the library, and CI check fixes on 2026-11-30
+
+On the Mac mini (Apple M6, macOS 27.2, screen locked), an unbundled debug build (`--features runtime-shaders`) against the shipping 0.1.2 DMG's libmpv, with `FLICK_AUDIO=null` and throwaway settings. Windows were drawn by forcing frames from a temporary in-app driver kept out of the commit and captured by window id.
+
+- **Backend tests and lint.** `cargo test -p flick --features runtime-shaders` passed 550 tests, with 41 opt-ins ignored, including `right_to_left_languages_mirror_the_layout` (Arabic, Hebrew, Persian, Urdu, Uyghur, and `ks-Arab` mirror; English, System, Swahili, Amharic, and `ca-ES-valencia` don't). `cargo fmt --all -- --check` and `cargo clippy -p flick --features runtime-shaders --all-targets -- -D warnings` passed.
+- **Seen in the app, Arabic.** Library and Settings:
+  - The sidebar is on the right, with the traffic lights at its top right, close button rightmost.
+  - The search field's icon is on the right and ⌘K on the left.
+  - The language grid and the theme cards run from the right, with each radio button to the right of its label.
+- **Seen in the player, Arabic, paused 4K60 H.264 on AVFoundation:**
+  - The back button sits at the top right and points right. The four toolbar buttons are at the top left.
+  - The control bar stays left to right, as in English: volume, then play in the middle, then fullscreen, with elapsed time on the left and remaining time on the right, at the same pixel positions as in English (0:03 at x = 247).
+  - The Info popover opens under its mirrored button, right-aligned. The Video and Sleep Timer panels open on the left, their button rows running from the right.
+  - The English Video panel has the same indent before Flip and Mirror (space for the check mark), so that indent is mirrored correctly.
+  - Picture in picture shows the video, and the main window's "Playing in picture in picture" placeholder reads right to left.
+  - The video itself isn't mirrored.
+- **Found and fixed: a black picture-in-picture window.** In English and Arabic alike, the following showed a black PiP window while the video played (`picture=false` at 20 s): open a video on AVFoundation, pause, go to Settings (which leaves the player, pausing and clearing its picture), resume from there, then open picture in picture. libmpv sends a fresh frame, but AVFoundation reports its first picture only once per file. Flick now asks whether AVPlayer's picture is still on its layer and shows it again in the player or picture in picture. After the fix, the same steps showed the color bars in the PiP window, playing (`picture=true`).
+- **CI fixes, not yet rerun.** On `20ad9be`:
+  - The Windows Direct3D 11 check failed before measuring: Windows PowerShell's `Get-Content -Raw` returns `$null` for Flick's still-empty log, and `.Contains` on it threw. Both Windows scripts now read an empty log as an empty string.
+  - The Linux AT-SPI check listed the tree and found a `click` action on the Settings page tab, but Settings never opened in 30 s. The same path opened Settings through UI Automation on Windows, and libatspi doesn't cache without a main loop, so the check's view wasn't stale. The bridge now logs at debug level each action AT-SPI sends, and whether Flick ignored or performed it. The check turns that logging on and prints Flick's log, so the next run shows which side fails.
+- **Not covered.** A real right-to-left macOS system language (the layout follows Flick's language setting); the library's context menus, which GPUI's `anchored` element places at the pointer (mirroring moves the menu and its container alike, so it should still open there, extending to the right as in English), weren't captured; Windows and Linux in a right-to-left language; screen readers reading the mirrored order.
+
 ### Flick for Android on 2026-11-30
 
 All checks ran on the Apple M6 Mac mini (macOS 27.2) with Homebrew's JDK 17.0.21.1, Gradle 9.9.3, Android Gradle Plugin 9.5.3, Kotlin 2.4.21, Compose BOM 2026.11.01, and Media3 1.11.1. The app compiles against Android 17 (API 37.2) and targets API 37. Every video used was generated with silent audio (`anullsrc`). The emulator ran with `-no-audio`, the app was started muted through a debug-only extra, and the Mac's output stayed muted.
