@@ -79,20 +79,30 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'tar could not unpack the libbluray source' }
     $source = Join-Path $work "libbluray-$LibblurayVersion"
 
-    $ant = (Get-Command ant -ErrorAction SilentlyContinue).Source
-    if (-not $ant) {
+    # Ant's home: ANT_HOME, else the folder above an `ant` on the PATH that
+    # holds lib/ant-launcher.jar (a Chocolatey shim doesn't), else the pinned
+    # download.
+    $antHome = $null
+    $candidates = @()
+    if ($env:ANT_HOME) { $candidates += $env:ANT_HOME }
+    $antOnPath = (Get-Command ant -ErrorAction SilentlyContinue).Source
+    if ($antOnPath) {
+        $candidates += Split-Path -Parent (Split-Path -Parent ((Get-Item $antOnPath).FullName))
+    }
+    foreach ($candidate in $candidates) {
+        if (Test-Path (Join-Path $candidate 'lib/ant-launcher.jar')) { $antHome = $candidate; break }
+    }
+    if (-not $antHome) {
         $antZip = Join-Path $work 'ant.zip'
         Get-Pinned $AntUrls $antZip $AntZipSha512
         Expand-Archive -LiteralPath $antZip -DestinationPath $work
-        $launcher = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'ant.bat' } else { 'ant' }
-        $ant = Join-Path $work "apache-ant-$AntVersion/bin/$launcher"
+        $antHome = Join-Path $work "apache-ant-$AntVersion"
     }
 
     # Run Ant's launcher with the JDK's own java, not ant.bat: cmd splits a
     # batch file's arguments at "=", so -Dbootclasspath= lost its empty value
     # and took the next argument as its value, leaving the one after it to
     # be read as a target.
-    $antHome = Split-Path -Parent (Split-Path -Parent ((Get-Item $ant).FullName))
     $antLauncher = Join-Path $antHome 'lib/ant-launcher.jar'
     if (-not (Test-Path $antLauncher)) { throw "No ant-launcher.jar in $antHome" }
     $java = Join-Path (Split-Path -Parent $javac) 'java'

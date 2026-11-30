@@ -2190,10 +2190,13 @@ mod tests {
         fs::write(&recovering, b"generated returned fixture").unwrap();
         worker.reconcile();
         let started = Instant::now();
-        // Starvation is an order: recovery waiting behind the other offline
-        // results. Count the results delivered before it, which doesn't
-        // depend on how fast a loaded runner is; the time limit only stops
-        // a hang.
+        // Starvation is an order: recovery waiting behind the flood of
+        // offline (Unavailable) results. Count those delivered before it,
+        // which doesn't depend on how fast a loaded runner is; the time limit
+        // only stops a hang. The other 9,999 files become Missing once their
+        // folder exists, which is urgent too and shares recovery's lane; on
+        // Windows, whose watcher doesn't see a file made in a new folder,
+        // recovery comes from the reconcile scan among them, in any order.
         let mut before = 0;
         loop {
             thread::sleep(Duration::from_millis(500));
@@ -2201,7 +2204,7 @@ mod tests {
             for result in worker.drain().0 {
                 if result.path == recovering && result.change == Change::Available {
                     recovered = true;
-                } else if !recovered {
+                } else if !recovered && matches!(result.change, Change::Unavailable(_)) {
                     before += 1;
                 }
                 seen.insert(result.path.clone());
@@ -2217,10 +2220,10 @@ mod tests {
         }
         assert!(
             before < count / 4,
-            "recovery starved behind {before} offline startup results"
+            "recovery starved behind {before} Unavailable results"
         );
         eprintln!(
-            "10k offline recovery at 500ms tick: Available delivered in {:?}, after {before} other results",
+            "10k offline recovery at 500ms tick: Available delivered in {:?}, after {before} Unavailable results",
             started.elapsed()
         );
         // Finish draining faster to prove the segregated background lane has
