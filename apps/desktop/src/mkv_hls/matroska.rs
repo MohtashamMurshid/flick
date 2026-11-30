@@ -469,12 +469,14 @@ impl<'a> Blocks<'a> {
         let mut key = true;
         let mut duration = None;
         let mut additions = None;
+        let mut discard = None;
         if outer.id == 0xa0 {
             children(self.reader, outer, |_, field| {
                 match field.id {
                     0xa1 => inner = Some(field),
                     0x9b => duration = Some(field), // BlockDuration
                     0x75a1 => additions = Some(field), // BlockAdditions
+                    0x75a2 => discard = Some(field), // DiscardPadding
                     0xfb => key = false,            // ReferenceBlock
                     _ => {}
                 }
@@ -502,6 +504,7 @@ impl<'a> Blocks<'a> {
             timestamp,
             duration,
             additions,
+            discard,
             track,
             key: key && (outer.id == 0xa0 || header[2] & 0x80 != 0),
             lace: (header[2] >> 1) & 3,
@@ -556,6 +559,22 @@ impl<'a> Blocks<'a> {
         let mut data = vec![0; (block.end - block.data) as usize];
         self.reader.read_exact(&mut data)?;
         Ok((duration, data))
+    }
+
+    /// Nanoseconds of padding to drop from the end of the block's sound.
+    pub fn discard_padding(&mut self, block: &Block) -> Result<i64> {
+        let Some(field) = block.discard else {
+            return Ok(0);
+        };
+        go(self.reader, field.data)?;
+        let width = u32::try_from(field.end - field.data)?;
+        // A signed integer: sign-extend from its width.
+        let value = uint(self.reader, field)?;
+        Ok(if width == 0 || width >= 8 {
+            value as i64
+        } else {
+            ((value << (64 - 8 * width)) as i64) >> (64 - 8 * width)
+        })
     }
 
     pub fn frames(&mut self, block: &Block) -> Result<Vec<Vec<u8>>> {
@@ -687,6 +706,7 @@ pub struct Block {
     pub timestamp: i64,
     duration: Option<Element>,
     additions: Option<Element>,
+    discard: Option<Element>,
     pub track: u64,
     pub key: bool,
     lace: u8,

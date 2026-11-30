@@ -259,25 +259,38 @@ fn video_entry(b: &mut Boxes, video: &Video) {
 }
 
 fn audio_entry(b: &mut Boxes, audio: &Audio) {
+    let pcm = matches!(&audio.codec, b"ipcm" | b"fpcm");
+    // Lossless codecs carry their own rate; above 16.16 range FFmpeg
+    // writes 48 kHz in the entry, and PCM's comes in an srat box.
+    let wide =
+        audio.rate > u32::from(u16::MAX) && (pcm || matches!(&audio.codec, b"fLaC" | b"alac"));
     b.atom(&audio.codec, |b| {
         b.zero(6);
         b.u16(1);
-        b.zero(8);
+        b.u16(u16::from(pcm && wide)); // AudioSampleEntryV1 for srat
+        b.zero(6);
         b.u16(audio.channels);
         b.u16(16);
         b.zero(4);
         // mdhd and the codec configuration carry rates beyond 16.16 range.
-        b.u32(audio.rate.checked_mul(1 << 16).unwrap_or(0));
+        b.u32(if wide {
+            48_000 << 16
+        } else {
+            audio.rate.checked_mul(1 << 16).unwrap_or(0)
+        });
         match &audio.codec {
-            b"mp4a" => b.full(b"esds", 0, 0, |b| {
+            b"mp4a" | b".mp3" => b.full(b"esds", 0, 0, |b| {
                 // ES / DecoderConfig / DecoderSpecificInfo / SLConfig.
                 b.descriptor(3, |b| {
                     b.u16(2);
                     b.zero(1);
                     b.descriptor(4, |b| {
-                        b.bytes(&[0x40, 0x15]); // MPEG-4 Audio, audio stream
+                        // MPEG-4 Audio or MPEG-1 Audio, audio stream
+                        b.bytes(&[if audio.codec == *b".mp3" { 0x6b } else { 0x40 }, 0x15]);
                         b.zero(11);
-                        b.descriptor(5, |b| b.bytes(&audio.config));
+                        if !audio.config.is_empty() {
+                            b.descriptor(5, |b| b.bytes(&audio.config));
+                        }
                     });
                     b.descriptor(6, |b| b.bytes(&[2]));
                 });
@@ -285,9 +298,20 @@ fn audio_entry(b: &mut Boxes, audio: &Audio) {
             b"ac-3" => b.atom(b"dac3", |b| b.bytes(&audio.config)),
             b"ec-3" => b.atom(b"dec3", |b| b.bytes(&audio.config)),
             b"Opus" => b.atom(b"dOps", |b| b.bytes(&audio.config)),
-            // QuickTime's MPEG audio entries, which AVPlayer takes in
-            // fMP4 HLS where it refuses `mp4a` with object type 0x6B.
-            b".mp3" | b".mp2" => {}
+            // QuickTime's MPEG Layer II entry, which AVPlayer takes in fMP4
+            // HLS where it refuses `mp4a` with MPEG-1 audio; `.mp3` carries
+            // FFmpeg's esds above.
+            b".mp2" => {}
+            b"fLaC" => b.full(b"dfLa", 0, 0, |b| b.bytes(&audio.config)),
+            b"alac" => b.full(b"alac", 0, 0, |b| b.bytes(&audio.config)),
+            // pcmC's two bytes, then chnl's fields (see audio_transcode::Pcm).
+            b"ipcm" | b"fpcm" => {
+                if wide {
+                    b.full(b"srat", 0, 0, |b| b.u32(audio.rate));
+                }
+                b.full(b"chnl", 0, 0, |b| b.bytes(&audio.config[2..]));
+                b.full(b"pcmC", 0, 0, |b| b.bytes(&audio.config[..2]));
+            }
             _ => unreachable!(),
         }
     });
@@ -505,6 +529,92 @@ mod tests {
         assert_eq!(&bytes[video_at - 4..video_at], b"mdat");
         assert_eq!(&bytes[video_at..audio_at], &video[0].data);
         assert_eq!(&bytes[audio_at..], &audio[0].data);
+    }
+
+    /// The box `kind` in `file`, with its header.
+    fn atom<'a>(file: &'a [u8], kind: &[u8; 4]) -> &'a [u8] {
+        let tag = file.windows(4).position(|bytes| bytes == kind).unwrap();
+        let size = u32::from_be_bytes(file[tag - 4..tag].try_into().unwrap()) as usize;
+        &file[tag - 4..tag - 4 + size]
+    }
+
+    fn audio_init(codec: &[u8; 4], config: Vec<u8>, channels: u16, rate: u32) -> Vec<u8> {
+        let video = Video {
+            codec: *b"avc1",
+            config: vec![1, 0x64, 0, 0x1f, 0xff, 0xe0, 0],
+            width: 320,
+            height: 180,
+            pixel_aspect: None,
+            frame_ns: None,
+        };
+        let audio = Audio {
+            codec: *codec,
+            config,
+            channels,
+            rate,
+            samples: 1024,
+            seek_preroll: None,
+            delay: 0,
+        };
+        init(&video, &audio, 0)
+    }
+
+    #[test]
+    fn copied_audio_sample_entries_match_ffmpeg() {
+        // MP3 as `.mp3`, which AVPlayer plays from HLS (it refuses `mp4a`
+        // with MPEG-1 audio): FFmpeg's esds, object type 0x6B, no config.
+        let init = audio_init(b".mp3", Vec::new(), 2, 48000);
+        let entry = atom(&init, b".mp3");
+        assert_eq!(&entry[24..36], [0, 2, 0, 16, 0, 0, 0, 0, 0xbb, 0x80, 0, 0]);
+        let esds = atom(entry, b"esds");
+        assert_eq!(
+            &esds[12..],
+            [
+                3, 0x80, 0x80, 0x80, 0x1b, 0, 2, 0, 4, 0x80, 0x80, 0x80, 0x0d, 0x6b, 0x15, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 6, 0x80, 0x80, 0x80, 1, 2
+            ]
+        );
+
+        // FLAC: dfLa is a full box around the metadata blocks.
+        let blocks = [&[0x80, 0, 0, 34][..], &[7; 34]].concat();
+        let init = audio_init(b"fLaC", blocks.clone(), 2, 48000);
+        assert_eq!(&atom(&init, b"dfLa")[8..], [&[0; 4][..], &blocks].concat());
+        // ALAC: so is its alac box, inside the alac entry.
+        let init = audio_init(b"alac", (0..24).collect(), 2, 44100);
+        let entry = atom(&init, b"alac");
+        assert_eq!(&entry[36..44], [0, 0, 0, 36, b'a', b'l', b'a', b'c']);
+        assert_eq!(&entry[48..], (0..24).collect::<Vec<u8>>());
+
+        // PCM: chnl before pcmC; a version 1 entry with srat above 65535 Hz,
+        // with 48 kHz in the entry, as FFmpeg writes them.
+        let config = vec![1, 24, 1, 0, 0, 1, 2, 3, 4, 5];
+        let init = audio_init(b"ipcm", config.clone(), 6, 48000);
+        let entry = atom(&init, b"ipcm");
+        assert_eq!(&entry[16..18], [0, 0], "version 0");
+        assert_eq!(
+            &entry[36..],
+            [
+                &[0, 0, 0, 20][..],
+                b"chnl",
+                &[0; 4],
+                &config[2..],
+                &[0, 0, 0, 14],
+                b"pcmC",
+                &[0; 4],
+                &config[..2]
+            ]
+            .concat()
+        );
+        let init = audio_init(b"fpcm", config, 6, 192000);
+        let entry = atom(&init, b"fpcm");
+        assert_eq!(&entry[16..18], [0, 1], "version 1");
+        assert_eq!(&entry[32..36], (48000u32 << 16).to_be_bytes());
+        assert_eq!(&atom(entry, b"srat")[12..], 192000u32.to_be_bytes());
+        let audio_media = init.windows(4).rposition(|bytes| bytes == b"mdhd").unwrap();
+        assert_eq!(
+            &init[audio_media + 16..audio_media + 20],
+            192000u32.to_be_bytes()
+        );
     }
 
     #[test]

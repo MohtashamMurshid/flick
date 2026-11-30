@@ -29,6 +29,7 @@ pub fn audio(track: &TrackEntry, first: &[u8]) -> Result<Audio> {
             );
             (*b"Opus", config, 48_000, opus_samples(first)?)
         }
+        id if super::audio::copyable(id) => return super::audio::copy(track, first),
         _ => {
             let config = match track.codec_private().filter(|data| !data.is_empty()) {
                 Some(config) => config.to_vec(),
@@ -56,7 +57,9 @@ pub fn audio(track: &TrackEntry, first: &[u8]) -> Result<Audio> {
 }
 
 pub fn supported_audio(id: &str) -> bool {
-    matches!(id, "A_AC3" | "A_EAC3" | "A_AAC" | "A_OPUS") || id.starts_with("A_AAC/MPEG")
+    matches!(id, "A_AC3" | "A_EAC3" | "A_AAC" | "A_OPUS")
+        || id.starts_with("A_AAC/MPEG")
+        || super::audio::copyable(id)
 }
 
 // OpusSpecificBox version 0. OpusHead stores pre-skip, input rate and

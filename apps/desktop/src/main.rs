@@ -9,6 +9,8 @@ mod assets;
 mod audio_dsp;
 #[cfg(target_os = "macos")]
 mod audio_tap;
+#[cfg(any(target_os = "macos", test))]
+mod audio_transcode;
 mod av_engine;
 mod awake;
 mod benchmark;
@@ -24,6 +26,8 @@ mod cli;
 mod dvd_nav;
 mod dvd_player;
 mod dvd_spu;
+#[cfg(any(target_os = "macos", test))]
+mod ffmpeg_rt;
 mod global_keys;
 #[cfg(target_os = "macos")]
 mod gpu_present;

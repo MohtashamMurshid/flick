@@ -215,7 +215,7 @@ pub(super) fn compile_avplayer_tester(folder: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn check_avplayer(tester: &Path, path: &Path) -> Result<()> {
+pub(super) fn check_avplayer(tester: &Path, path: &Path) -> Result<()> {
     let server = Server::start(Mkv::open(path)?)?;
     let play = Command::new(tester).arg(server.url()).output()?;
     ensure!(
@@ -363,10 +363,8 @@ fn real_webm_mp4_configs_match_ffmpeg_and_fragments_decode() -> Result<()> {
         Some(&vp9),
         &vorbis,
     )?;
-    let error = Mkv::open(&vorbis)
-        .err()
-        .context("Vorbis was accepted for remuxing")?;
-    assert_eq!(error.to_string(), "Unsupported MKV audio codec");
+    // Vorbis can't be copied; libavcodec decodes it to float PCM.
+    assert_eq!(Mkv::open(&vorbis)?.audio.codec, *b"fpcm");
 
     for (path, tag, codec, config) in [
         (&vp9, b"vp09", "vp9", b"vpcC"),

@@ -1388,7 +1388,7 @@ mod tests {
         library_settings(dir.path(), serde_json::json!({"keep_awake": false}));
         let mut serve = RemoteServe::default();
         serve.start(options(dir.path(), false));
-        let ServeStatus::Running { listen, .. } =
+        let ServeStatus::Running { .. } =
             wait_for(&mut serve, |s| !matches!(s, ServeStatus::Starting))
         else {
             panic!("did not start: {:?}", serve.status());
@@ -1401,8 +1401,9 @@ mod tests {
         assert!(!codes.is_open(), "closed at once, before the thread ends");
         assert_eq!(serve.pairing_code(), None);
         assert!(serve.open_pairing_code().is_err());
+        // The server thread has ended. Its port isn't probed: tests running
+        // in parallel may bind it as soon as it is free.
         serve.stopping.take().unwrap().join().unwrap();
-        assert!(std::net::TcpStream::connect(listen).is_err());
 
         // The next start has its own code, closed until opened.
         serve.start(options(dir.path(), false));
