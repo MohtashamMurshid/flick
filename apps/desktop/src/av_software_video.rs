@@ -283,11 +283,10 @@ fn decode_until_stopped(path: &Path, item: &Item, frame: f64, state: &State) -> 
             floor = target - frame;
             settling = Some((target, Instant::now()));
             refilling = true;
-            state
-                .frames
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
+            // Cleared and counted together, so the showing thread never
+            // sees the new seek's pictures under the old count.
+            let mut frames = state.frames.lock().unwrap_or_else(|e| e.into_inner());
+            frames.clear();
             state.seeks.fetch_add(1, Ordering::AcqRel);
         }
         {
@@ -383,12 +382,14 @@ fn show(mut gpu: Gpu, item: Item, layer: Owned, state: &State) {
             // SAFETY: the item outlives this thread, the layer is retained
             // for its life, and buffers stay referenced while shown.
             unsafe {
-                let Some((now, rate)) = clock(&item) else {
-                    return 0.01;
-                };
+                // In this order, under the queue's lock: the seeks taken,
+                // which the decoder counts as it clears the queue for one;
+                // whether AVPlayer has finished the latest seek (until then,
+                // or for 3 s, its clock may still read the old position);
+                // and last the clock, so a seek finishing in between can't
+                // pair a settled state with a reading from before it.
+                let mut frames = state.frames.lock().unwrap_or_else(|e| e.into_inner());
                 let seeks = state.seeks.load(Ordering::Acquire);
-                // Until AVPlayer's seek is done (or 3 s pass), the clock
-                // may still read the old position.
                 let settled = state
                     .seeking
                     .lock()
@@ -397,8 +398,10 @@ fn show(mut gpu: Gpu, item: Item, layer: Owned, state: &State) {
                     .is_none_or(|(done, since)| {
                         done.load(Ordering::Acquire) || since.elapsed() > Duration::from_secs(3)
                     });
+                let Some((now, rate)) = clock(&item) else {
+                    return 0.01;
+                };
                 let (due, next) = {
-                    let mut frames = state.frames.lock().unwrap_or_else(|e| e.into_inner());
                     let mut due = None;
                     while settled && frames.front().is_some_and(|f| f.time <= now + 0.002) {
                         due = frames.pop_front();
@@ -412,6 +415,7 @@ fn show(mut gpu: Gpu, item: Item, layer: Owned, state: &State) {
                     }
                     (due, frames.front().map(|f| f.time))
                 };
+                drop(frames);
                 if due.is_some() {
                     state.room.notify_all();
                 }
