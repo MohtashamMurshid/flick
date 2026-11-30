@@ -4,6 +4,7 @@
 [workspace]
 resolver = "3"
 members = ["apps/desktop", "apps/serve", "crates/*"]
+exclude = ["vendor/gpui"]
 
 [workspace.package]
 version = "0.1.2"
@@ -71,3 +72,9 @@ debug = 0
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# GPUI 0.2.2 with one change: lines wrap at spaces in every script that
+# separates words with them, not inside Greek, Arabic, Hindi, or Vietnamese
+# words. See vendor/gpui/FLICK_PATCH.md.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }

@@ -30,6 +30,15 @@ macro_rules! languages {
                 }
             }
 
+            /// The BCP 47 tag, which also names the catalog file.
+            fn tag(self) -> &'static str {
+                match self {
+                    Self::System => "",
+                    Self::English => "en",
+                    $(Self::$variant => $tag,)+
+                }
+            }
+
             fn catalog(self) -> Option<&'static Catalog> {
                 match self {
                     Self::System | Self::English => None,
@@ -57,6 +66,72 @@ languages! {
     Korean, "ko", "한국어";
     Russian, "ru", "Русский";
     Dutch, "nl", "Nederlands";
+    Turkish, "tr", "Türkçe";
+    Swedish, "sv", "Svenska";
+    Slovak, "sk", "Slovenčina";
+    Romanian, "ro", "Română";
+    Hungarian, "hu", "Magyar";
+    Finnish, "fi", "Suomi";
+    Danish, "da", "Dansk";
+    Czech, "cs", "Čeština";
+    Polish, "pl", "Polski";
+    Ukrainian, "uk", "Українська";
+    Greek, "el", "Ελληνικά";
+    Catalan, "ca", "Català";
+    Basque, "eu", "Euskara";
+    Galician, "gl", "Galego";
+    Occitan, "oc", "Occitan";
+    PortuguesePortugal, "pt-PT", "Português (Portugal)";
+    SpanishLatinAmerica, "es-419", "Español (Latinoamérica)";
+    Slovenian, "sl", "Slovenščina";
+    Croatian, "hr", "Hrvatski";
+    Bosnian, "bs", "Bosanski";
+    Serbian, "sr", "Српски";
+    Macedonian, "mk", "Македонски";
+    NorwegianBokmal, "nb", "Norsk bokmål";
+    NorwegianNynorsk, "nn", "Norsk nynorsk";
+    Icelandic, "is", "Íslenska";
+    Frisian, "fy", "Frysk";
+    Estonian, "et", "Eesti";
+    Latvian, "lv", "Latviešu";
+    Lithuanian, "lt", "Lietuvių";
+    Belarusian, "be", "Беларуская";
+    Bulgarian, "bg", "Български";
+    Albanian, "sq", "Shqip";
+    Welsh, "cy", "Cymraeg";
+    Irish, "ga", "Gaeilge";
+    Vietnamese, "vi", "Tiếng Việt";
+    Malay, "ms", "Bahasa Melayu";
+    Indonesian, "id", "Bahasa Indonesia";
+    Thai, "th", "ไทย";
+    ChineseTraditional, "zh-Hant", "繁體中文";
+    Filipino, "fil", "Filipino";
+    Khmer, "km", "ខ្មែរ";
+    Kazakh, "kk", "Қазақ тілі";
+    Uzbek, "uz", "Oʻzbekcha";
+    Azerbaijani, "az", "Azərbaycanca";
+    Georgian, "ka", "ქართული";
+    Armenian, "hy", "Հայերեն";
+    Hindi, "hi", "हिन्दी";
+    Bengali, "bn", "বাংলা";
+    Marathi, "mr", "मराठी";
+    Gujarati, "gu", "ગુજરાતી";
+    Kannada, "kn", "ಕನ್ನಡ";
+    Malayalam, "ml", "മലയാളം";
+    Tamil, "ta", "தமிழ்";
+    Telugu, "te", "తెలుగు";
+    Punjabi, "pa", "ਪੰਜਾਬੀ";
+    Assamese, "as", "অসমীয়া";
+    Nepali, "ne", "नेपाली";
+    Sinhala, "si", "සිංහල";
+    Arabic, "ar", "العربية";
+    Hebrew, "he", "עברית";
+    Persian, "fa", "فارسی";
+    Urdu, "ur", "اردو";
+    Uyghur, "ug", "ئۇيغۇرچە";
+    Swahili, "sw", "Kiswahili";
+    Afrikaans, "af", "Afrikaans";
+    Amharic, "am", "አማርኛ";
 }
 
 static ACTIVE: OnceLock<Language> = OnceLock::new();
@@ -69,31 +144,50 @@ pub fn init(preference: Language) {
 }
 
 /// Match regional variants of supported languages. An explicit English
-/// preference wins over later translations. Traditional Chinese is separate.
+/// preference wins over later translations. Traditional and Simplified
+/// Chinese, Brazilian and European Portuguese, and Spain's and Latin
+/// America's Spanish are told apart by script or region.
 fn select<'a>(preferences: impl IntoIterator<Item = &'a str>) -> Language {
     preferences
         .into_iter()
         .find_map(|tag| {
             let tag = tag.split(['.', '@']).next()?.to_ascii_lowercase();
             let mut parts = tag.split(['-', '_']);
-            Some(match parts.next()? {
-                "en" | "c" | "posix" => Language::English,
-                "es" => Language::Spanish,
-                "fr" => Language::French,
-                "de" => Language::German,
-                "pt" => Language::Portuguese,
-                "it" => Language::Italian,
-                "ja" => Language::Japanese,
-                "zh" => match parts.next() {
-                    Some("hans") => Language::Chinese,
-                    Some("hant" | "tw" | "hk" | "mo") => return None,
-                    _ => Language::Chinese,
-                },
-                "ko" => Language::Korean,
-                "ru" => Language::Russian,
-                "nl" => Language::Dutch,
-                _ => return None,
-            })
+            let primary = parts.next()?;
+            let rest: Vec<&str> = parts.collect();
+            let region = rest
+                .iter()
+                .find(|part| {
+                    part.len() == 2 || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
+                })
+                .copied();
+            let wanted = match primary {
+                "en" | "c" | "posix" => return Some(Language::English),
+                "zh" if rest.contains(&"hant") || matches!(region, Some("tw" | "hk" | "mo")) => {
+                    "zh-hant"
+                }
+                "zh" => "zh-hans",
+                "pt" if matches!(
+                    region,
+                    Some(
+                        "pt" | "ao" | "mz" | "cv" | "gw" | "st" | "tl" | "lu" | "ch" | "gq" | "mo"
+                    )
+                ) =>
+                {
+                    "pt-pt"
+                }
+                "pt" => "pt-br",
+                "es" if region.is_some_and(|region| region != "es" && region != "gq") => "es-419",
+                "no" | "nb" => "nb",
+                "tl" | "fil" => "fil",
+                "iw" => "he",
+                "in" => "id",
+                other => other,
+            };
+            Language::ALL
+                .iter()
+                .copied()
+                .find(|language| language.tag().eq_ignore_ascii_case(wanted))
         })
         .unwrap_or(Language::English)
 }
@@ -325,13 +419,26 @@ mod tests {
 
     #[test]
     fn uses_the_first_supported_system_language() {
-        assert_eq!(select(["sv-SE", "pt-BR", "fr"]), Language::Portuguese);
+        assert_eq!(select(["eo-001", "pt-BR", "fr"]), Language::Portuguese);
         assert_eq!(select(["ja-JP"]), Language::Japanese);
         assert_eq!(select(["de_DE.UTF-8@euro"]), Language::German);
         assert_eq!(select(["zh-Hans-SG"]), Language::Chinese);
-        assert_eq!(select(["zh_TW", "ko-KR"]), Language::Korean);
+        assert_eq!(select(["zh_TW"]), Language::ChineseTraditional);
+        assert_eq!(select(["zh-Hant-HK"]), Language::ChineseTraditional);
         assert_eq!(select(["en-US", "ru-RU"]), Language::English);
         assert_eq!(select(["C.UTF-8"]), Language::English);
-        assert_eq!(select(["sv-SE"]), Language::English);
+        assert_eq!(select(["sv-SE"]), Language::Swedish);
+        assert_eq!(select(["pt-PT"]), Language::PortuguesePortugal);
+        assert_eq!(select(["pt"]), Language::Portuguese);
+        assert_eq!(select(["es-MX"]), Language::SpanishLatinAmerica);
+        assert_eq!(select(["es-419"]), Language::SpanishLatinAmerica);
+        assert_eq!(select(["es-ES"]), Language::Spanish);
+        assert_eq!(select(["es"]), Language::Spanish);
+        assert_eq!(select(["no-NO"]), Language::NorwegianBokmal);
+        assert_eq!(select(["nn"]), Language::NorwegianNynorsk);
+        assert_eq!(select(["fil-PH"]), Language::Filipino);
+        assert_eq!(select(["ar-EG"]), Language::Arabic);
+        assert_eq!(select(["sr-Cyrl-RS"]), Language::Serbian);
+        assert_eq!(select(["yo-NG", "eo"]), Language::English);
     }
 }

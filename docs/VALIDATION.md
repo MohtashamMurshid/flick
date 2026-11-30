@@ -6,6 +6,14 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### 66 more languages, and line wrapping in every script, on 2026-11-30
+
+On the Mac mini (Apple M6, macOS 27.2, screen locked), branch `t3/vlc-feature-parity`.
+
+- Catalogs: six delegated runs wrote 66 catalogs (`apps/desktop/locales/<tag>.json`), drafting with machine translation (Google Translate) and then reviewing 40 random strings per language. `/tmp/flick-tools/check-catalog.py` (same keys as `fr.json`, same placeholders, nothing empty, few long strings left in English) passed for all 76 catalogs. The video wall's three strings were added to each by hand. No native speaker has reviewed them.
+- Backend: `catalogs_cover_the_source_and_have_matching_placeholders` passes for all 76. `uses_the_first_supported_system_language` now covers Swedish, Traditional Chinese by script and region, European and Brazilian Portuguese, Latin American Spanish (`es-MX`, `es-419`) against Spain's, Norwegian `no` as Bokmål, Filipino, Arabic, Serbian, and falling back to English.
+- Desktop: Settings › Appearance lists all 78 choices, and every script drew, including Khmer, Georgian, Armenian, the Indic scripts, Arabic, Hebrew, and Ethiopic. The home screen was captured in Hindi, Arabic, Hebrew, Greek, and Vietnamese. That showed two GPUI 0.2.2 bugs: lines wrapped inside words in every script but Latin and Cyrillic (a Hindi word split from its vowel sign), and a wrapped Arabic paragraph showed its last words on the first line and its first words on the second. GPUI is now vendored with both fixed (`vendor/gpui/FLICK_PATCH.md`). Greek and Hindi then wrapped between words, and the Arabic and Hebrew paragraphs wrapped in reading order. GPUI's `test_is_word_char`, extended with Greek, Vietnamese, Hindi, Arabic, Hebrew, Georgian, Armenian, Amharic, Tamil, and combining marks, passes when compiled on its own (`rustc --test`): the vendored crate isn't a workspace member, so `cargo test` doesn't run it. The window is not mirrored for right-to-left languages.
+
 ### Desktop translation review on 2026-11-30
 
 Matched 1,330 English catalog keys to their Rust usage and corrected 2,781

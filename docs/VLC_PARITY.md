@@ -127,7 +127,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | Metadata editor | Have | Tags of songs and videos (MP4, MOV, M4A, MP3, FLAC, and others). |
 | Skins | Better | Built-in styles (macOS, Windows 11, GNOME) and themes. VLC's skins are Windows and Linux only; its macOS bundle has no skins module. Neither loads skin files on a Mac. |
 | Media library | Better | Continue Watching, Shows with next-episode play, Music by album and artist, History. |
-| Translations | Partial | Eleven languages: English, Spanish, French, German, Brazilian Portuguese, Italian, Japanese, Simplified Chinese, Korean, Russian, and Dutch, from the system's language or Settings › Appearance. VLC has about 100. |
+| Translations | Have | 77 languages, each fully translated, from the system's language or Settings › Appearance. VLC 3.0.24 for macOS ships 104 language files: 36 at least 90% translated, 52 at least 75%, and 68 at least half. Of those 68, Flick lacks nine (Asturian, Aragonese, Corsican, Friulian, Walloon, Bodo, Kashmiri, Maithili, and Valencian), and it has 18 that VLC hasn't half translated, among them Hindi, Tamil, Telugu, Persian, Urdu, and Swahili. Beyond Flick's first eleven, the translations were drafted by machine translation and reviewed by sampling. Right-to-left languages read right to left in each line and paragraph, but the window isn't mirrored as VLC's is. |
 | Screen readers | Partial | VoiceOver speaks the title, pausing, the volume, status messages, and errors, and reads the menu bar, which has every player command. It can't move through the library or the player's buttons: GPUI 0.2.2 exposes no accessibility tree. VLC's Cocoa controls are readable. |
 
 ## Streaming, sharing, and control
@@ -153,9 +153,9 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 ## What is left
 
-Of 79 rows, Flick has or betters VLC in 72, has a smaller version of 6, and lacks 1. What would take it past VLC everywhere, by what each needs:
+Of 79 rows, Flick has or betters VLC in 73, has a smaller version of 5, and lacks 1. What would take it past VLC everywhere, by what each needs:
 
 1. **CPU for files only libmpv plays** (unsupported MKVs, AVI and WebM, active subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
 2. **DVD and Blu-ray menus**, which need libdvdnav and BD-J in the bundled libmpv and a menu interface, since mpv itself has none.
-3. **More languages** (eleven now, VLC about 100), and a full accessibility tree for screen readers (AccessKit in GPUI).
+3. **A full accessibility tree for screen readers**, and a mirrored window for right-to-left languages.
 4. **Mobile apps.**
