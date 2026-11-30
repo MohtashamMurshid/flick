@@ -22,11 +22,29 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // The release workflow signs with the keystore these variables name
+    // (see RELEASING.md). Without them a release build stays unsigned, as on
+    // pull requests and local builds.
+    val releaseKeystore = providers.environmentVariable("FLICK_ANDROID_KEYSTORE").orNull
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = providers.environmentVariable("FLICK_ANDROID_KEYSTORE_PASSWORD").get()
+                keyAlias = providers.environmentVariable("FLICK_ANDROID_KEY_ALIAS").get()
+                keyPassword = providers.environmentVariable("FLICK_ANDROID_KEY_PASSWORD").get()
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (releaseKeystore != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

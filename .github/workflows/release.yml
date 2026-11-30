@@ -344,9 +344,68 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  android:
+    name: Package / Android
+    needs: macos
+    if: needs.macos.result == 'success'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.macos.outputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      # A release APK is attached only when it is signed: an unsigned APK
+      # doesn't install. The ANDROID_* secrets are described in RELEASING.md.
+      - name: Build, sign, and stage the APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          FLICK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          FLICK_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          FLICK_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo '::warning::No ANDROID_KEYSTORE_BASE64 secret; the release has no Android APK.'
+            exit 0
+          fi
+          keystore="$RUNNER_TEMP/flick-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          export FLICK_ANDROID_KEYSTORE="$keystore"
+          version=$(awk '/^\[/ { in_package = ($0 == "[workspace.package]" || $0 == "[package]") } in_package && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }' ../../Cargo.toml)
+          IFS=. read -r major minor patch <<< "$version"
+          code=$((major * 10000 + minor * 100 + patch))
+          ./gradlew --console=plain :app:assembleRelease -PflickVersionName="$version" -PflickVersionCode="$code"
+          rm -f "$keystore"
+          apk=app/build/outputs/apk/release/app-release.apk
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$apksigner" verify --print-certs "$apk"
+          mkdir -p "$GITHUB_WORKSPACE/release-assets"
+          cp "$apk" "$GITHUB_WORKSPACE/release-assets/Flick-Android.apk"
+          cd "$GITHUB_WORKSPACE/release-assets"
+          sha256sum Flick-Android.apk > Flick-Android.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-android
+          path: release-assets/
+          if-no-files-found: ignore
+          retention-days: 7
+
   publish:
     name: Tag and publish the GitHub release
-    needs: [macos, windows, linux]
+    needs: [macos, windows, linux, android]
     # The Apple-silicon DMG is required; the other platforms join when built.
     if: always() && needs.macos.result == 'success'
     runs-on: ubuntu-latest
