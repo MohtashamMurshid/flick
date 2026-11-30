@@ -30,6 +30,9 @@ desktop = [
     "dep:accesskit",
     "dep:accesskit_unix",
     "dep:accesskit_windows",
+    "dep:wayland-backend",
+    "dep:wayland-client",
+    "dep:wayland-protocols",
 ]
 # Compile GPUI's Metal shaders at run time, for type-checking and tests on a Mac without full Xcode. Not for shipping builds.
 runtime-shaders = ["gpui/runtime_shaders"]
@@ -100,6 +103,11 @@ objc2-foundation = { version = "0.3.2", optional = true, default-features = fals
 accesskit_unix = { version = "0.24.1", optional = true }
 # MPRIS media controls and the screensaver inhibitor on the session bus.
 zbus = { version = "5", optional = true, default-features = false, features = ["async-io", "blocking-api"] }
+# Video on a sub-surface beneath GPUI's Wayland window, on GPUI's own
+# connection (the versions GPUI 0.2.2 uses; libwayland is loaded at run time).
+wayland-backend = { version = "0.3.3", optional = true, features = ["client_system", "dlopen"] }
+wayland-client = { version = "0.31.2", optional = true }
+wayland-protocols = { version = "0.31.2", optional = true, features = ["client"] }
 
 [target.'cfg(windows)'.dependencies]
 accesskit_windows = { version = "0.35.2", optional = true }

@@ -1,13 +1,15 @@
-//! The libmpv boundary, with GPU presentation on macOS and a portable
-//! software baseline.
+//! The libmpv boundary, with GPU presentation on macOS and Wayland and a
+//! portable software baseline.
 //!
 //! libmpv is loaded at runtime, so building Flick does not need native mpv
 //! development headers or a link-time library. On macOS the player's render
 //! thread draws with libmpv's OpenGL renderer into IOSurfaces shown on a
 //! Core Animation layer (`gpu_present`), and VideoToolbox frames are never
-//! copied back to memory. Elsewhere, and for posters and previews, decoding
-//! copies frames back, libmpv scales them on the CPU, and GPUI uploads the
-//! final BGRA image.
+//! copied back to memory. On Wayland it draws through EGL into a sub-surface
+//! beneath GPUI's window (`wayland_video`), and VAAPI frames stay on the GPU
+//! the same way. Elsewhere, X11 and Windows included, and for posters and
+//! previews, decoding copies frames back, libmpv scales them on the CPU, and
+//! GPUI uploads the final BGRA image.
 //!
 //! Keep this object on its creating thread (the desktop uses a control worker).
 //! Advanced render control is deliberately disabled: synchronous client calls
@@ -35,9 +37,17 @@ use std::time::{Duration, Instant};
 /// The layer GPU frames are shown on; see [`Player::render_in_background`].
 #[cfg(target_os = "macos")]
 pub use crate::gpu_present::SharedLayer as VideoLayer;
+/// The Wayland surface GPU frames are shown on.
+#[cfg(target_os = "linux")]
+pub use crate::wayland_video::SharedSurface as VideoLayer;
 /// No GPU presentation layer exists on this platform yet.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub struct VideoLayer;
+/// What the render thread draws GPU frames into.
+#[cfg(target_os = "macos")]
+type GpuPresenter = crate::gpu_present::Presenter;
+#[cfg(target_os = "linux")]
+type GpuPresenter = crate::wayland_video::Presenter;
 
 #[derive(Clone, Debug)]
 pub struct PlaybackSnapshot {
@@ -2081,10 +2091,10 @@ impl Player {
     /// each frame with the load generation it belongs to. Upstream
     /// recommends separating client calls from rendering this way.
     ///
-    /// With a `layer` on macOS, the thread draws with libmpv's OpenGL
-    /// renderer into surfaces shown on that layer instead, and decodes
-    /// without copying frames back (see `gpu_present`). If that can't
-    /// start, it falls back to software.
+    /// With a `layer` on macOS or Wayland, the thread draws with libmpv's
+    /// OpenGL renderer into surfaces shown on that layer instead, and
+    /// decodes without copying frames back (see `gpu_present` and
+    /// `wayland_video`). If that can't start, it falls back to software.
     pub fn render_in_background(
         &mut self,
         layer: Option<Arc<VideoLayer>>,
@@ -2093,7 +2103,7 @@ impl Player {
             !self.renderer.is_null(),
             "Rendering already moved to a thread"
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(layer) = layer.filter(|_| gpu_presentation_allowed()) {
             match self.start_gpu_thread(layer) {
                 Ok(frames) => return Ok(frames),
@@ -2103,7 +2113,7 @@ impl Player {
                 }
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = layer;
         self.start_render_thread(Start::Software(SendPointer(self.renderer)))
     }
@@ -2131,7 +2141,7 @@ impl Player {
     /// Replaces the software renderer with an OpenGL one on the render
     /// thread. On failure the software renderer is gone; the caller makes
     /// another.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn start_gpu_thread(&mut self, layer: Arc<VideoLayer>) -> Result<RenderedFrames> {
         // libmpv has one renderer at a time.
         // SAFETY: the software renderer is live and used by no thread.
@@ -2155,14 +2165,19 @@ impl Player {
             drop(self.render_thread.borrow_mut().take());
             bail!("{error}");
         }
-        // Decoded frames stay on the GPU: VideoToolbox surfaces go straight
-        // to the OpenGL renderer instead of being copied back.
+        // Decoded frames stay on the GPU: VideoToolbox surfaces, and on
+        // Linux VAAPI's (or NVDEC's on NVIDIA), go straight to the OpenGL
+        // renderer instead of being copied back.
         let hwdec = std::env::var("FLICK_HWDEC").unwrap_or_else(|_| "auto-safe".into());
         if let Err(error) = self.set_property("hwdec", &hwdec) {
             tracing::warn!(%error, "Could not choose zero-copy hardware decoding");
         }
         self.gpu.set(true);
+        #[cfg(target_os = "macos")]
         tracing::info!("Presenting video on the GPU");
+        // CI looks for this line; see package-windows-linux.yml.
+        #[cfg(target_os = "linux")]
+        tracing::info!(%hwdec, "Presenting video on the GPU, on a Wayland subsurface");
         Ok(frames)
     }
 
@@ -2444,10 +2459,10 @@ enum Start {
     /// libmpv's OpenGL renderer, made on the render thread for `handle`,
     /// drawing for `layer`. `ready` hears whether that worked; on failure
     /// the thread ends and the caller falls back to software.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Gpu {
         handle: SendPointer,
-        layer: Arc<crate::gpu_present::SharedLayer>,
+        layer: Arc<VideoLayer>,
         ready: std::sync::mpsc::Sender<std::result::Result<(), String>>,
     },
 }
@@ -2463,7 +2478,7 @@ fn render_thread(
             renderer: renderer.0,
             buffer: RenderBuffer::default(),
         },
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         Start::Gpu {
             handle,
             layer,
@@ -2759,11 +2774,11 @@ unsafe fn render_frame(
 ///
 /// `renderer` must be a live OpenGL render context used by no other thread,
 /// whose OpenGL context is current on this one.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 unsafe fn render_gpu_frame(
     api: &Api,
     renderer: *mut c_void,
-    presenter: &mut crate::gpu_present::Presenter,
+    presenter: &mut GpuPresenter,
     requested: bool,
     (width, height): (u32, u32),
 ) -> Result<Option<(VideoFrame, Pending)>> {
@@ -2797,8 +2812,9 @@ unsafe fn render_gpu_frame(
     };
     // libmpv's unflipped output puts the top of the picture in the
     // framebuffer's first row, which is the IOSurface's first row, the top
-    // row Core Animation shows. (A window's framebuffer would need a flip.)
-    let mut flip: c_int = 0;
+    // row Core Animation shows. A window's framebuffer, as on Wayland,
+    // starts at the bottom row, so it needs a flip.
+    let mut flip: c_int = c_int::from(cfg!(target_os = "linux"));
     let mut block_for_time: c_int = 0;
     let mut params = [
         RenderParam {
@@ -2841,11 +2857,12 @@ enum Backend {
         buffer: RenderBuffer,
     },
     /// libmpv's OpenGL renderer, into surfaces shown on a native layer.
-    #[cfg(target_os = "macos")]
+    /// The presenter drops before the layer it draws into.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Gpu {
         renderer: *mut c_void,
-        presenter: crate::gpu_present::Presenter,
-        layer: Arc<crate::gpu_present::SharedLayer>,
+        presenter: GpuPresenter,
+        layer: Arc<VideoLayer>,
     },
 }
 
@@ -2853,7 +2870,7 @@ impl Backend {
     fn renderer(&self) -> *mut c_void {
         match self {
             Backend::Software { renderer, .. } => *renderer,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Backend::Gpu { renderer, .. } => *renderer,
         }
     }
@@ -2861,7 +2878,7 @@ impl Backend {
     fn size(&self) -> (u32, u32) {
         match self {
             Backend::Software { buffer, .. } => (buffer.width, buffer.height),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Backend::Gpu { presenter, .. } => presenter.size(),
         }
     }
@@ -2884,7 +2901,7 @@ impl Backend {
             Backend::Software { renderer, buffer } => unsafe {
                 render_frame(api, *renderer, buffer, requested, target, None)
             },
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Backend::Gpu {
                 renderer,
                 presenter,
@@ -2895,7 +2912,7 @@ impl Backend {
 
     /// Puts the frame just rendered on screen, when it goes to a layer.
     fn present(&self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Backend::Gpu {
             presenter, layer, ..
         } = self
@@ -2963,9 +2980,56 @@ fn start_gpu_backend(
     })
 }
 
+/// Makes libmpv's OpenGL renderer for `handle`, drawing through EGL into
+/// `layer`'s Wayland surface, with its context current on this thread.
+#[cfg(target_os = "linux")]
+fn start_gpu_backend(api: &Api, handle: *mut c_void, layer: Arc<VideoLayer>) -> Result<Backend> {
+    #[repr(C)]
+    struct GlInit {
+        get_proc_address: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+        context: *mut c_void,
+    }
+    // Dropped on failure, on this thread, as it must be.
+    let presenter = crate::wayland_video::Presenter::new(&layer)?;
+    let mut init = GlInit {
+        get_proc_address: crate::wayland_video::proc_address,
+        context: ptr::null_mut(),
+    };
+    let mut params = [
+        RenderParam {
+            kind: 1, // API_TYPE: char*
+            data: c"opengl".as_ptr().cast_mut().cast(),
+        },
+        RenderParam {
+            kind: 2, // OPENGL_INIT_PARAMS: mpv_opengl_init_params*
+            data: (&raw mut init).cast(),
+        },
+        // WL_DISPLAY: struct wl_display*, which libmpv's VAAPI decoder
+        // opens its display on, so decoded frames can be imported into
+        // OpenGL without a copy.
+        RenderParam {
+            kind: 9,
+            data: layer.display(),
+        },
+        RenderParam::end(),
+    ];
+    let mut renderer = ptr::null_mut();
+    // SAFETY: the handle is live; params outlive the call; the context is
+    // current on this thread, as libmpv requires. GPUI's display outlives
+    // the renderer.
+    let code = unsafe { (api.render_create)(&mut renderer, handle, params.as_mut_ptr()) };
+    api.check(code, "Create the OpenGL video renderer")?;
+    ensure!(!renderer.is_null(), "libmpv returned no OpenGL renderer");
+    Ok(Backend::Gpu {
+        renderer,
+        presenter,
+        layer,
+    })
+}
+
 /// Whether GPU presentation may be tried: `FLICK_PRESENTATION=software`
 /// keeps the software renderer, for comparison and as a way out.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn gpu_presentation_allowed() -> bool {
     !matches!(
         std::env::var("FLICK_PRESENTATION").as_deref(),

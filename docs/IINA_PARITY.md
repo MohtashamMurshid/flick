@@ -35,7 +35,7 @@ Flick runs on macOS, Windows, and Linux, and IINA only on macOS, so some IINA fe
 | Crop | Partial | Presets to 16:9, 4:3, 2.35:1, 1:1, and 9:16; no crop box to draw. |
 | Rotate, flip, and mirror | Have | Rotation metadata, such as a phone video's, is turned upright too; see the findings below. |
 | Deinterlace | Have | |
-| Equalizer: brightness, contrast, saturation, gamma, hue | Have | libmpv's own controls on the GPU on macOS; FFmpeg `eq` and `hue` filters with the software renderer elsewhere. |
+| Equalizer: brightness, contrast, saturation, gamma, hue | Have | libmpv's own controls on the GPU on macOS and Wayland; FFmpeg `eq` and `hue` filters with the software renderer elsewhere. |
 | Custom video filters | Have | Settings › Advanced › Video filters, in mpv's syntax. |
 | Screenshots: to a file or the clipboard, with or without subtitles, PNG or JPEG | Have | S or the camera button saves, Shift+S copies; the button, format, subtitles, and folder in Settings › Screenshots. |
 | Live Text | Have | Shift+T copies the text macOS's Vision framework finds in the frame, subtitles included. macOS only. |
@@ -101,4 +101,4 @@ Repeat, the subtitle delay, the second subtitle track, and the Video panel last 
 
 **The display could sleep during playback.** mpv's own windows hold off display sleep (`stop-screensaver`), but `vo_libmpv` has no screensaver handling, so Flick has to do it itself, and nothing did.
 
-**The equalizer properties did nothing in Flick.** `brightness`, `contrast`, and the others are applied by mpv's GPU output, not by the software renderer, so the Video panel used FFmpeg filters. Since GPU presentation on macOS ([plan](PLAN.md) item 13, `gpu_present.rs`), the properties, rotation, and crop are libmpv's own there, at no CPU cost; Windows and Linux keep the filters.
+**The equalizer properties did nothing in Flick.** `brightness`, `contrast`, and the others are applied by mpv's GPU output, not by the software renderer, so the Video panel used FFmpeg filters. Since GPU presentation on macOS ([plan](PLAN.md) item 13, `gpu_present.rs`), the properties, rotation, and crop are libmpv's own there, at no CPU cost, as they are on Wayland (`wayland_video.rs`); Windows and X11 keep the filters.

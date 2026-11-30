@@ -12,8 +12,8 @@ use super::*;
 use crate::i18n::{tr, trf};
 use crate::motion::{self, Fade};
 use gpui::{
-    App, WeakEntity, WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
-    point, size,
+    App, WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowHandle,
+    WindowKind, WindowOptions, point, size,
 };
 
 const PIP_SIZE: (f32, f32) = (480., 270.);
@@ -62,6 +62,15 @@ impl Flick {
             display_id: display.as_ref().map(|display| display.id()),
             window_min_size: Some(size(px(240.), px(135.))),
             window_decorations: Some(WindowDecorations::Client),
+            // On Wayland the video is a sub-surface beneath this window
+            // (see `wayland_video`), which shows through only where a
+            // transparent window paints nothing, even with server-side
+            // decorations.
+            window_background: if cfg!(target_os = "linux") {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
             app_id: Some("flick".into()),
             #[cfg(windows)]
             show: false,

@@ -1,9 +1,11 @@
 //! The player's GPU presentation surface, where the platform has one.
 //!
 //! On macOS the video is a native layer beneath GPUI's view (see
-//! `gpu_present`); the player places it over the video area, shows it once
-//! the load's first picture is on it, and paints nothing opaque there.
-//! Elsewhere there is none yet, and frames arrive as images instead.
+//! `gpu_present`); on Wayland it is a sub-surface beneath GPUI's window
+//! surface (see `wayland_video`). The player places it over the video
+//! area, shows it once the load's first picture is on it, and paints
+//! nothing opaque there. Elsewhere, X11 included, there is none, and
+//! frames arrive as images instead.
 
 use crate::playback::VideoLayer;
 use gpui::{Bounds, Pixels, Window};
@@ -13,12 +15,14 @@ pub struct NativeVideo {
     layer: Arc<VideoLayer>,
     #[cfg(target_os = "macos")]
     view: crate::gpu_present::VideoView,
+    #[cfg(target_os = "linux")]
+    subsurface: crate::wayland_video::VideoSubsurface,
 }
 
 impl NativeVideo {
-    /// The surface, unless the platform has none or it can't be made.
-    /// `FLICK_PRESENTATION=software` turns it off.
-    pub fn new() -> Option<Self> {
+    /// The surface for video in `window`, unless the platform has none or
+    /// it can't be made. `FLICK_PRESENTATION=software` turns it off.
+    pub fn new(window: &Window) -> Option<Self> {
         if matches!(
             std::env::var("FLICK_PRESENTATION").as_deref(),
             Ok("software" | "sw")
@@ -27,6 +31,7 @@ impl NativeVideo {
         }
         #[cfg(target_os = "macos")]
         {
+            let _ = window;
             let made = crate::gpu_present::SharedLayer::new().and_then(|layer| {
                 let view = crate::gpu_present::VideoView::new(&layer)?;
                 Ok(Self {
@@ -42,8 +47,25 @@ impl NativeVideo {
                 }
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        None
+        #[cfg(target_os = "linux")]
+        {
+            let made = wayland::handles(window).and_then(|(display, surface)| {
+                let (layer, subsurface) = crate::wayland_video::connect(display, surface)?;
+                Ok(Self { layer, subsurface })
+            });
+            match made {
+                Ok(native) => Some(native),
+                Err(error) => {
+                    tracing::info!(%error, "Drawing video in software");
+                    None
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = window;
+            None
+        }
     }
 
     /// What the render thread presents on.
@@ -72,27 +94,65 @@ impl NativeVideo {
                 None => tracing::warn!("The window has no native view for video"),
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        if let Err(error) =
+            wayland::handles(window).and_then(|(_, surface)| self.subsurface.attach(surface))
+        {
+            tracing::warn!(%error, "Could not place the video in its window");
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = window;
     }
 
     /// Places the video at `bounds`, in the attached window's coordinates.
     pub fn place(&self, bounds: Bounds<Pixels>) {
-        #[cfg(target_os = "macos")]
-        self.view.place(
+        let (left, top, width, height) = (
             f64::from(f32::from(bounds.origin.x)),
             f64::from(f32::from(bounds.origin.y)),
             f64::from(f32::from(bounds.size.width)),
             f64::from(f32::from(bounds.size.height)),
         );
-        #[cfg(not(target_os = "macos"))]
-        let _ = bounds;
+        #[cfg(target_os = "macos")]
+        self.view.place(left, top, width, height);
+        #[cfg(target_os = "linux")]
+        self.subsurface.place(left, top, width, height);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let _ = (left, top, width, height);
     }
 
     pub fn set_visible(&self, visible: bool) {
         #[cfg(target_os = "macos")]
         self.view.set_visible(visible);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        self.subsurface.set_visible(visible);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = visible;
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod wayland {
+    use anyhow::{Result, bail};
+    use gpui::Window;
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    use std::ffi::c_void;
+    use std::ptr::NonNull;
+
+    /// The window's `wl_display` and `wl_surface`, or why it has none.
+    pub(super) fn handles(window: &Window) -> Result<(NonNull<c_void>, NonNull<c_void>)> {
+        let surface = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::Wayland(handle)) => handle.surface,
+            Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => {
+                bail!("X11 has no surface beneath GPUI's drawing")
+            }
+            Ok(_) => bail!("The window is not a Wayland window"),
+            Err(error) => bail!("The window has no handle ({error})"),
+        };
+        let display = match HasDisplayHandle::display_handle(window).map(|handle| handle.as_raw()) {
+            Ok(RawDisplayHandle::Wayland(handle)) => handle.display,
+            Ok(_) => bail!("The window is not on a Wayland display"),
+            Err(error) => bail!("The window has no display handle ({error})"),
+        };
+        Ok((display, surface))
     }
 }

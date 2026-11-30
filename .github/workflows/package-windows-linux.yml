@@ -3,7 +3,9 @@ name: Windows and Linux packages
 # Builds the Windows zip and the Linux tarball and .deb, and has each packed
 # Flick play a generated video headless with only its own libmpv (Windows)
 # or the system's (Linux). Also reads each desktop accessibility tree from
-# an external client. release.yml builds the same packages for releases.
+# an external client, and on Linux plays the video under a headless Wayland
+# compositor to check it is drawn on the GPU. release.yml builds the same
+# packages for releases.
 
 on:
   push:
@@ -12,6 +14,7 @@ on:
       - 'scripts/package-windows.ps1'
       - 'scripts/package-linux.sh'
       - 'apps/desktop/src/playback.rs' # where Flick looks for libmpv
+      - 'apps/desktop/src/wayland_video.rs' # video on the GPU on Wayland
       - 'apps/desktop/src/smoke.rs' # --smoke-test, which the jobs run
       - 'apps/desktop/src/a11y*.rs'
       - 'apps/desktop/src/a11y_accesskit/**'
@@ -24,6 +27,7 @@ on:
       - 'scripts/package-windows.ps1'
       - 'scripts/package-linux.sh'
       - 'apps/desktop/src/playback.rs'
+      - 'apps/desktop/src/wayland_video.rs'
       - 'apps/desktop/src/smoke.rs'
       - 'apps/desktop/src/a11y*.rs'
       - 'apps/desktop/src/a11y_accesskit/**'
@@ -161,4 +165,107 @@ jobs:
             ${{ runner.temp }}/out/*.tar.gz
             ${{ runner.temp }}/out/*.deb
           if-no-files-found: error
+          retention-days: 14
+
+      # Plays the test video in the installed Flick under sway on a headless
+      # Wayland output, with Mesa's software OpenGL (llvmpipe, for libmpv's
+      # EGL output) and Vulkan (lavapipe, for GPUI). Fails unless Flick
+      # presents the video through EGL on a Wayland subsurface beneath its
+      # window rather than in software. The screenshots show the picture
+      # through the player's transparent window; the runner has no VAAPI
+      # device, so libmpv decodes in software and uploads to OpenGL.
+      - name: Present the test video on a Wayland subsurface
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
+        timeout-minutes: 5
+        run: |
+          sudo apt-get install --no-install-recommends -y \
+            sway swaybg grim libegl1 libegl-mesa0 libgl1-mesa-dri mesa-vulkan-drivers
+          # A virtual pointer, to bring the player's controls up. Optional.
+          sudo apt-get install --no-install-recommends -y wlrctl || true
+          out="$RUNNER_TEMP/linux-gpu-video"
+          profile="$RUNNER_TEMP/flick-wayland"
+          mkdir -p "$out" "$profile"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/runtime"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          # Magenta behind the window: wherever Flick's window is transparent
+          # and no video is beneath it, the screenshots show magenta.
+          printf '%s\n' 'default_border none' 'xwayland disable' 'output * bg #ff00ff solid_color' \
+            > "$RUNNER_TEMP/sway.conf"
+          WLR_BACKENDS=headless WLR_RENDERER=pixman \
+            sway --config "$RUNNER_TEMP/sway.conf" > "$out/sway.log" 2>&1 &
+          sway=$!
+          socket=''
+          for _ in $(seq 100); do
+            socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' -quit)
+            [ -n "$socket" ] && break
+            sleep 0.1
+          done
+          if [ -z "$socket" ]; then
+            cat "$out/sway.log"
+            echo '::error::sway did not start a headless Wayland output'
+            exit 1
+          fi
+          export WAYLAND_DISPLAY="$socket"
+          # A throwaway profile that skips first-run setup.
+          printf '%s\n' '{"remote":{"setup_done":true},"transfers":{"seed_completed":true},"appearance":{"language":"en"}}' \
+            > "$profile/settings.json"
+          log="$profile/data/logs/flick.log"
+          env -u DISPLAY LIBGL_ALWAYS_SOFTWARE=1 RUST_LOG=flick=debug \
+            FLICK_SETTINGS_PATH="$profile/settings.json" FLICK_DATA_DIR="$profile/data" \
+            FLICK_DOWNLOAD_DIR="$profile/downloads" FLICK_LOCAL_TRANSFERS=1 FLICK_AUDIO=null \
+            flick "$RUNNER_TEMP/flick-test.mp4" > "$out/flick-stderr.log" 2>&1 &
+          flick=$!
+          for _ in $(seq 60); do
+            grep -q 'First video presentation submitted' "$log" 2>/dev/null && break
+            kill -0 "$flick" 2>/dev/null || break
+            sleep 0.5
+          done
+          sleep 1
+          grim "$out/1-first-picture.png" || true
+          sleep 5
+          grim "$out/2-playing.png" || true
+          if command -v wlrctl > /dev/null && wlrctl pointer move 200 150; then
+            sleep 1
+            grim "$out/3-controls.png" || true
+          fi
+          sleep 2
+          kill "$flick" 2> /dev/null || true
+          wait "$flick" || true
+          kill "$sway" 2> /dev/null || true
+          cp "$profile"/data/logs/*.log "$out/" 2> /dev/null || true
+          echo '--- flick.log'
+          cat "$log" || true
+          echo '--- end of mpv.log'
+          tail -n 40 "$profile/data/logs/mpv.log" || true
+          echo '--- end of sway.log'
+          tail -n 20 "$out/sway.log" || true
+          status=0
+          if grep -qi 'in software' "$log"; then
+            echo '::error::Flick fell back to drawing video in software'
+            status=1
+          fi
+          if ! grep -q 'Presenting video on the GPU, on a Wayland subsurface' "$log"; then
+            echo '::error::Flick did not present video on a Wayland subsurface'
+            status=1
+          fi
+          if ! grep -q 'First video presentation submitted' "$log"; then
+            echo '::error::No picture reached the player'
+            status=1
+          fi
+          if ! grep -q 'Presented video frames on the GPU' "$log"; then
+            echo '::error::The render thread presented no frames on the subsurface'
+            status=1
+          fi
+          if grep -q 'Could not present a video frame' "$log"; then
+            echo '::error::eglSwapBuffers failed'
+            status=1
+          fi
+          exit "$status"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-gpu-video
+          path: ${{ runner.temp }}/linux-gpu-video
+          if-no-files-found: warn
           retention-days: 14

@@ -2063,7 +2063,13 @@ impl Flick {
             return div().size_full().child(content).into_any_element();
         };
         window.set_client_inset(px(WINDOW_SHADOW));
-        let radius = px(t.window_radius);
+        // Over video on a Wayland sub-surface beneath the window (see
+        // `wayland_video`), the frame paints nothing inside: its shadow
+        // would tint the picture, and the video's square corners would
+        // show outside rounded ones.
+        let video_beneath =
+            self.view == View::Player && self.pip.is_none() && self.native_picture_shown();
+        let radius = px(if video_beneath { 0. } else { t.window_radius });
         let border = t.border;
         div()
             .id("window-frame")
@@ -2126,9 +2132,8 @@ impl Flick {
                     .when(!(tiling.top || tiling.right), |d| d.rounded_tr(radius))
                     .when(!(tiling.bottom || tiling.left), |d| d.rounded_bl(radius))
                     .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(radius))
-                    .when(!tiling.is_tiled(), |d| {
-                        d.border_1().border_color(border).shadow_lg()
-                    })
+                    .when(!tiling.is_tiled(), |d| d.border_1().border_color(border))
+                    .when(!tiling.is_tiled() && !video_beneath, |d| d.shadow_lg())
                     .on_mouse_move(|_, _, cx| cx.stop_propagation())
                     .child(content),
             )

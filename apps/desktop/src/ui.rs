@@ -886,7 +886,7 @@ impl Flick {
                 })
                 .map_err(|error| std::io::Error::other(format!("{error:#}")))
         });
-        let native_video = crate::native_video_ui::NativeVideo::new().map(std::rc::Rc::new);
+        let native_video = crate::native_video_ui::NativeVideo::new(window).map(std::rc::Rc::new);
         if let Some(native) = &native_video {
             native.attach(window);
         }

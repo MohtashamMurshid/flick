@@ -7,13 +7,14 @@
 //!
 //! - **AVFoundation** (macOS, see `video_geometry`): Core Animation
 //!   places the picture and applies the supported Core Image filters.
-//! - **GPU presentation** (macOS, see `gpu_present`): libmpv's OpenGL
-//!   renderer applies the color equalizer, rotation (`video-rotate`), crop
-//!   (`video-crop`), zoom, and pan itself, and the effects, flip, and mirror
-//!   are small GLSL shaders at its `OUTPUT` hook, after scaling and before
-//!   subtitles, so they cost a little GPU time at the window's size and
-//!   leave subtitles readable. Decoded frames never leave the GPU, except
-//!   for deinterlacing with an FFmpeg filter other than VideoToolbox's own.
+//! - **GPU presentation** (macOS, see `gpu_present`, and Wayland, see
+//!   `wayland_video`): libmpv's OpenGL renderer applies the color
+//!   equalizer, rotation (`video-rotate`), crop (`video-crop`), zoom, and
+//!   pan itself, and the effects, flip, and mirror are small GLSL shaders at
+//!   its `OUTPUT` hook, after scaling and before subtitles, so they cost a
+//!   little GPU time at the window's size and leave subtitles readable.
+//!   Decoded frames never leave the GPU, except for deinterlacing with an
+//!   FFmpeg filter other than VideoToolbox's or VAAPI's own.
 //! - **Software presentation**: libmpv's software renderer
 //!   (`video/out/libmpv_sw.c`) has no color equalizer and does not rotate;
 //!   `vo_libmpv` declares `VO_CAP_ROTATE90`, so mpv never inserts a rotation
@@ -26,6 +27,16 @@
 
 use crate::i18n::tr;
 use crate::video_geometry::Geometry;
+
+/// The deinterlacer that works on the GPU decoder's frames where they are:
+/// VideoToolbox's on macOS, VAAPI's on Linux (Wayland, where frames reach
+/// the GPU renderer; see `wayland_video`).
+const GPU_DEINTERLACER: &str = if cfg!(target_os = "linux") {
+    "vavpp"
+} else {
+    "yadif_videotoolbox"
+};
+
 /// Aspect ratios offered, with their `video-aspect-override` values. The
 /// first keeps the video's own.
 pub const ASPECTS: [(&str, &str); 8] = [
@@ -167,7 +178,7 @@ impl Deinterlace {
     fn filter(self) -> Option<&'static str> {
         match self {
             Self::Off | Self::Auto => None,
-            Self::Gpu => Some("yadif_videotoolbox"),
+            Self::Gpu => Some(GPU_DEINTERLACER),
             Self::Yadif => Some("yadif"),
             Self::Yadif2x => Some("yadif=mode=send_field"),
             Self::Bwdif => Some("bwdif"),
@@ -1364,7 +1375,7 @@ mod tests {
         assert_eq!(adjust.filters(0), "transpose=clock");
         assert_eq!(
             property(&adjust.properties(gpu((720, 480))), "vf"),
-            "yadif_videotoolbox"
+            GPU_DEINTERLACER
         );
     }
 
