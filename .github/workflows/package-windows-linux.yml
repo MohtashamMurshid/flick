@@ -3,8 +3,10 @@ name: Windows and Linux packages
 # Builds the Windows zip and the Linux tarball and .deb, and has each packed
 # Flick play a generated video headless with only its own libmpv (Windows)
 # or the system's (Linux). The Windows zip must also load its own libdvdnav
-# and libbluray. Also reads each desktop accessibility tree from
-# an external client; on Linux it plays the video under a headless Wayland
+# and libbluray. Also reads each desktop accessibility tree from an
+# external client, and runs a screen reader on each (NVDA on Windows, Orca
+# on Linux), silently, checking what it says as the keyboard moves through
+# Flick. On Linux it plays the video under a headless Wayland
 # compositor and on an X11 server to check it is drawn on the GPU, and on
 # Windows it plays the video on the desktop through libmpv's Direct3D 11
 # output and captures the screen. release.yml builds the same packages for
@@ -34,6 +36,8 @@ on:
       - 'apps/desktop/Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/check-*-accessibility.*'
+      - 'scripts/check-*-screen-reader.*'
+      - 'apps/desktop/src/announce.rs' # what screen readers announce
       - 'scripts/check-windows-gpu-video.ps1'
       - '.github/workflows/package-windows-linux.yml'
   pull_request:
@@ -58,6 +62,8 @@ on:
       - 'apps/desktop/Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/check-*-accessibility.*'
+      - 'scripts/check-*-screen-reader.*'
+      - 'apps/desktop/src/announce.rs' # what screen readers announce
       - 'scripts/check-windows-gpu-video.ps1'
       - '.github/workflows/package-windows-linux.yml'
   workflow_dispatch:
@@ -177,6 +183,50 @@ jobs:
           $package = Join-Path $env:RUNNER_TEMP 'flick-uia-package'
           Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
           scripts/check-windows-accessibility.ps1 -Executable (Join-Path $package 'Flick/flick.exe')
+
+      # Runs NVDA 2026.3.1, NV Access's release checked against its
+      # published SHA-256, as a portable copy on the unzipped Flick. It uses
+      # Flick with the keyboard: Tab through the sidebar and toolbar, Enter
+      # on Settings, Enter on the video, Space to pause. It fails unless NVDA
+      # said what a user would hear, from its log at the input/output level,
+      # which records speech. NVDA uses its silence synthesizer, so nothing
+      # is spoken aloud. Pull requests fail; elsewhere a failure only warns.
+      - name: Check what NVDA says in Flick
+        if: ${{ !cancelled() }}
+        shell: powershell
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
+        timeout-minutes: 12
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $installer = Join-Path $env:RUNNER_TEMP 'nvda_2026.3.1.exe'
+          $url = 'https://download.nvaccess.org/releases/2026.3.1/nvda_2026.3.1.exe'
+          for ($try = 1; $try -le 3; $try++) {
+            try { Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing; break }
+            catch { if ($try -eq 3) { throw }; Start-Sleep -Seconds 10 }
+          }
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '6f80a5b0ca720a7d0d314b5be212f37388bbe81a1107ac3298c1821a1cd3f052') { throw "NVDA checksum mismatch: $hash" }
+          # Two minutes long, so it plays on through every step.
+          $video = Join-Path $env:RUNNER_TEMP 'screen-reader-test.mp4'
+          ffmpeg -hide_banner -loglevel warning -nostdin -n -f lavfi -i 'testsrc2=size=1280x720:rate=30:duration=120' `
+            -c:v libx264 -preset veryfast -pix_fmt yuv420p -an $video
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg could not make the test video.' }
+          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
+          $package = Join-Path $env:RUNNER_TEMP 'flick-nvda-package'
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
+          scripts/check-windows-screen-reader.ps1 `
+            -Executable (Join-Path $package 'Flick/flick.exe') `
+            -NvdaInstaller $installer `
+            -Video $video `
+            -OutputDir "$env:RUNNER_TEMP/windows-nvda"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-nvda
+          path: ${{ runner.temp }}/windows-nvda
+          if-no-files-found: warn
+          retention-days: 14
 
       # Plays the test video on the desktop, silently, and fails unless
       # Flick's log says libmpv presents it through its Direct3D 11 output
@@ -309,6 +359,36 @@ jobs:
           name: linux-atspi
           path: ${{ runner.temp }}/linux-atspi
           if-no-files-found: ignore
+          retention-days: 14
+
+      # Runs Orca on the installed Flick in Xvfb, with its own session bus
+      # and AT-SPI, and uses Flick with the keyboard through xdotool: Tab
+      # through the sidebar and toolbar, Return on Settings, Return on the
+      # video, Space to pause. It fails unless Orca said what a user would
+      # hear. Orca has no speech server, so nothing is spoken aloud; it logs
+      # each utterance instead, and the log is uploaded.
+      - name: Check what Orca says in Flick
+        # Runs after an earlier check failed too, so each run reports every check.
+        if: ${{ !cancelled() }}
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
+        timeout-minutes: 8
+        run: |
+          sudo apt-get install --no-install-recommends -y \
+            orca at-spi2-core dbus-daemon imagemagick libglib2.0-bin mesa-vulkan-drivers python3-pyatspi xauth xdotool xvfb
+          orca --version
+          # Two minutes long, so it plays on through every step.
+          ffmpeg -hide_banner -loglevel warning -nostdin -n -f lavfi -i 'testsrc2=size=1280x720:rate=30:duration=120' \
+            -c:v libx264 -preset veryfast -pix_fmt yuv420p -an "$RUNNER_TEMP/screen-reader-test.mp4"
+          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- \
+            /usr/bin/python3 scripts/check-linux-screen-reader.py /usr/bin/flick \
+            "$RUNNER_TEMP/screen-reader-test.mp4" "$RUNNER_TEMP/linux-orca"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-orca
+          path: ${{ runner.temp }}/linux-orca
+          if-no-files-found: warn
           retention-days: 14
 
       - uses: actions/upload-artifact@v7
