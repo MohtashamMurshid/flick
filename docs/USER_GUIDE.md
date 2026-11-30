@@ -120,7 +120,7 @@ The TV can also open direct HTTP or HTTPS media links it can reach. For a video 
 
 ### Teletext subtitles
 
-Recordings from European TV (`.ts`, `.m2ts`, `.mts`, `.rec`) often carry subtitles as teletext pages, such as page 888 or 777. Flick reads them when the recording opens and adds each page with subtitles to **Audio & subtitles** as a track named by its page and language, such as **Teletext 691 (nor)**.
+Recordings from European TV (`.ts`, `.m2ts`, `.mts`, `.rec`) often carry subtitles as teletext pages, such as page 888 or 777. Flick reads them when the recording opens and adds each page with subtitles to **Audio & subtitles** as a track named by its page and language, such as **Teletext 691 (nor)**. **Audio & subtitles → Teletext…** shows the recording's teletext pages as they were at the playing moment; **Previous page** and **Next page** go through the pages it carries.
 
 ### Streaming links
 

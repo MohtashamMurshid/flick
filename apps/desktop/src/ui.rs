@@ -234,6 +234,8 @@ enum Menu {
     /// Convert / Save.
     Convert,
     Cast,
+    /// A recording's teletext pages, reached from Tracks.
+    Teletext,
 }
 
 /// The state of an OpenSubtitles search in the player.
@@ -580,6 +582,10 @@ pub struct Flick {
     video_overlays: overlay_ui::Overlays,
     /// Spoken feedback for VoiceOver; see `announce`.
     announcer: crate::announce::Announcer,
+    /// The playing recording's teletext pages, to browse.
+    teletext: Option<crate::teletext::Pages>,
+    /// The teletext page shown, such as 0x100.
+    teletext_page: u16,
     /// The SRT stream playing, received by Flick for libmpv.
     srt_relay: Option<crate::srt_relay::SrtRelay>,
     /// A video AVFoundation handed to libmpv, which plays it from now on.
@@ -983,6 +989,8 @@ impl Flick {
             gapless_next: None,
             announcer: Default::default(),
             srt_relay: None,
+            teletext: None,
+            teletext_page: 0x100,
             force_libmpv: None,
             native_resume: None,
             gapless_adopting: false,

@@ -111,7 +111,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | Style: font, size, color, outline, background, position | Have | |
 | A second subtitle track | Better | VLC 3 has one. |
 | Online search | Have | OpenSubtitles, with a personal API key, as VLC's VLsub needs an account. |
-| Teletext and DVB subtitles | Partial | Teletext subtitle pages in recordings (`.ts`, `.m2ts`, `.rec`) become subtitle tracks, named by page and language, with national characters; Flick reads them itself, since this FFmpeg has no libzvbi. DVB bitmap subtitles play through libmpv. No browsing of other teletext pages, which VLC has. Neither tunes DVB on a Mac. |
+| Teletext and DVB subtitles | Have | Teletext subtitle pages in recordings (`.ts`, `.m2ts`, `.rec`) become subtitle tracks, named by page and language, and Audio & subtitles › Teletext browses every page as it was at the playing moment, with block graphics and national letters. Flick reads teletext itself, since this FFmpeg has no libzvbi. DVB bitmap subtitles play through libmpv. Neither tunes DVB on a Mac. |
 
 ## Interface
 
@@ -153,9 +153,9 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 ## What is left
 
-Of 79 rows, Flick has or betters VLC in 70, has a smaller version of 8, and lacks 1. What would take it past VLC everywhere, by what each needs:
+Of 79 rows, Flick has or betters VLC in 71, has a smaller version of 7, and lacks 1. What would take it past VLC everywhere, by what each needs:
 
 1. **CPU for files only libmpv plays** (unsupported MKVs, AVI and WebM, active subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
-2. **DVD and Blu-ray menus**, which need libdvdnav and BD-J in the bundled libmpv and a menu interface, since mpv itself has none; browsing teletext pages beyond subtitles; and the video-wall filter.
+2. **DVD and Blu-ray menus**, which need libdvdnav and BD-J in the bundled libmpv and a menu interface, since mpv itself has none; and the video-wall filter.
 3. **More languages** (eleven now, VLC about 100), and a full accessibility tree for screen readers (AccessKit in GPUI).
 4. **Mobile apps.**

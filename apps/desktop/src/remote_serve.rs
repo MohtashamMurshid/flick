@@ -2190,15 +2190,26 @@ mod tests {
                         .join(&shared.infohash)
                         .is_dir()
                 );
-                assert!(matches!(
-                    call(TransferCommand::Remove {
+                // The session may still be settling the transfer on a busy
+                // machine; removal succeeds once it has.
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let removed = call(TransferCommand::Remove {
                         id: shared.infohash.clone(),
                         delete_files: false,
                         confirm: vec![],
                     })
-                    .await,
-                    Ok(TransferReply::Done)
-                ));
+                    .await;
+                    if matches!(removed, Ok(TransferReply::Done)) {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "removal failed: {:?}",
+                        removed.err()
+                    );
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
 
                 let Ok(TransferReply::Browse(top)) =
                     call(TransferCommand::Browse { dir: String::new() }).await

@@ -2638,6 +2638,7 @@ impl Flick {
             Menu::SleepTimer => tr("Sleep timer"),
             Menu::Bookmarks => tr("Bookmarks"),
             Menu::Convert => tr("Convert / Save"),
+            Menu::Teletext => tr("Teletext"),
             Menu::Cast => return Some(self.cast_panel(cx)),
         };
         let option = |id: SharedString, label: String, selected: bool| {
@@ -2957,7 +2958,20 @@ impl Flick {
                                 this.menu = Some(Menu::AudioEffects);
                                 cx.notify();
                             },
-                        )),
+                        ))
+                        .when(self.teletext.is_some(), |d| {
+                            d.child(self.button(
+                                "open-teletext",
+                                Some("list"),
+                                tr("Teletext…"),
+                                false,
+                                cx,
+                                |this, _, cx| {
+                                    this.menu = Some(Menu::Teletext);
+                                    cx.notify();
+                                },
+                            ))
+                        }),
                 );
             }
             Menu::FindSubtitles => {
@@ -3283,6 +3297,7 @@ impl Flick {
             Menu::SleepTimer => panel = self.sleep_timer_panel(panel, cx),
             Menu::Bookmarks => panel = self.bookmarks_panel(panel, cx),
             Menu::Convert => panel = self.convert_panel(panel, cx),
+            Menu::Teletext => panel = self.teletext_panel(panel, cx),
             Menu::AudioEffects => {
                 let preferences = self.store.data.player.clone();
                 let heading = |text: &'static str| {

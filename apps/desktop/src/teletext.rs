@@ -197,6 +197,143 @@ pub fn has_broadcast_subtitles(path: &Path) -> bool {
     false
 }
 
+/// Teletext pages to browse, as VLC shows them: each page's 25 rows of 40
+/// columns, in each version sent, from the recording's first teletext
+/// service.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pages {
+    pub language: String,
+    versions: std::collections::BTreeMap<u16, Vec<(f64, Vec<String>)>>,
+}
+
+/// Versions kept per page; pages that change all the time keep the last.
+const VERSIONS: usize = 50;
+
+impl Pages {
+    pub fn is_empty(&self) -> bool {
+        self.versions.is_empty()
+    }
+
+    /// Page numbers, such as 0x100, in order.
+    pub fn numbers(&self) -> Vec<u16> {
+        self.versions.keys().copied().collect()
+    }
+
+    /// The page as it was at `time` seconds: the last version sent by then,
+    /// or its first.
+    pub fn at(&self, number: u16, time: f64) -> Option<&[String]> {
+        let versions = self.versions.get(&number)?;
+        versions
+            .iter()
+            .rev()
+            .find(|(at, _)| *at <= time)
+            .or_else(|| versions.first())
+            .map(|(_, rows)| rows.as_slice())
+    }
+
+    /// The page before or after `number` (`step` -1 or 1), wrapping round.
+    pub fn step(&self, number: u16, step: i32) -> Option<u16> {
+        let numbers = self.numbers();
+        if numbers.is_empty() {
+            return None;
+        }
+        let at = numbers
+            .iter()
+            .position(|page| *page >= number)
+            .unwrap_or(numbers.len());
+        let exact = numbers.get(at) == Some(&number);
+        let next = match (exact, step < 0) {
+            (true, _) | (false, true) => at as i32 + step,
+            (false, false) => at as i32,
+        };
+        numbers
+            .get(next.rem_euclid(numbers.len() as i32) as usize)
+            .copied()
+    }
+
+    fn record(&mut self, number: u16, time: f64, rows: &[String]) {
+        if rows.iter().skip(1).all(|row| row.trim().is_empty()) {
+            return;
+        }
+        let versions = self.versions.entry(number).or_default();
+        // Only changes; a page sent again unchanged is the same version.
+        if versions
+            .last()
+            .is_some_and(|(_, last)| last[1..] == rows[1..])
+        {
+            return;
+        }
+        versions.push((time, rows.to_vec()));
+        if versions.len() > VERSIONS {
+            versions.remove(0);
+        }
+    }
+}
+
+/// A row as shown on a page: 40 columns, attributes as spaces, block
+/// graphics as blocks, and the national letters.
+fn row_columns(bytes: &[u8], national: &[char; 13]) -> String {
+    let mut mosaic = false;
+    bytes
+        .iter()
+        .map(|byte| {
+            let code = if byte.count_ones() % 2 == 1 {
+                byte & 0x7F
+            } else {
+                0x20
+            };
+            match code {
+                0x00..=0x07 => {
+                    mosaic = false;
+                    ' '
+                }
+                0x10..=0x17 => {
+                    mosaic = true;
+                    ' '
+                }
+                0x00..=0x1F | 0x7F => ' ',
+                // Mosaic characters, except the capitals that blast through.
+                0x20 if mosaic => ' ',
+                _ if mosaic && !(0x40..=0x5F).contains(&code) => '\u{259A}',
+                _ => SUBSET_POSITIONS
+                    .iter()
+                    .position(|at| *at == code)
+                    .map_or(code as char, |index| national[index]),
+            }
+        })
+        .collect()
+}
+
+/// The teletext services in a PMT section's descriptors, with their
+/// language, subtitles or not.
+fn pmt_services(section: &[u8]) -> Vec<(u16, String)> {
+    let mut services = Vec::new();
+    if section.len() < 12 {
+        return services;
+    }
+    let length = (usize::from(section[1] & 0x0F) << 8) | usize::from(section[2]);
+    let end = (3 + length).saturating_sub(4).min(section.len());
+    let info = (usize::from(section[10] & 0x0F) << 8) | usize::from(section[11]);
+    let mut at = 12 + info;
+    while at + 5 <= end {
+        let pid = (u16::from(section[at + 1] & 0x1F) << 8) | u16::from(section[at + 2]);
+        let es_length = (usize::from(section[at + 3] & 0x0F) << 8) | usize::from(section[at + 4]);
+        let mut descriptor = at + 5;
+        let es_end = (at + 5 + es_length).min(end);
+        while descriptor + 2 <= es_end {
+            let (tag, size) = (section[descriptor], usize::from(section[descriptor + 1]));
+            if tag == 0x56 && size >= 5 {
+                let language = String::from_utf8_lossy(&section[descriptor + 2..descriptor + 5])
+                    .to_lowercase();
+                services.push((pid, language));
+            }
+            descriptor += 2 + size;
+        }
+        at += 5 + es_length;
+    }
+    services
+}
+
 /// The subtitle pages in a PMT section's teletext descriptors.
 fn pmt_pages(section: &[u8]) -> Vec<Page> {
     let mut pages = Vec::new();
@@ -275,6 +412,12 @@ struct Scan {
     national: HashMap<u16, u8>,
     receiving: HashMap<(u16, u16), Receiving>,
     cues: HashMap<(u16, u16), Vec<Cue>>,
+    /// The first teletext service, browsed by page.
+    browse: Option<u16>,
+    browsing: HashMap<u16, Vec<String>>,
+    /// When each page's current transmission began.
+    browse_since: HashMap<u16, f64>,
+    pages_seen: Pages,
 }
 
 impl Scan {
@@ -329,6 +472,12 @@ impl Scan {
                         self.pages.push(page);
                     }
                 }
+                if self.browse.is_none()
+                    && let Some((pid, language)) = pmt_services(section).into_iter().next()
+                {
+                    self.browse = Some(pid);
+                    self.pages_seen.language = language;
+                }
             }
             return;
         }
@@ -336,7 +485,7 @@ impl Scan {
         if start && let Some(pts) = pes_pts(payload) {
             self.base = Some(self.base.map_or(pts, |base| base.min(pts)));
         }
-        if !self.pages.iter().any(|page| page.pid == pid) {
+        if !self.pages.iter().any(|page| page.pid == pid) && self.browse != Some(pid) {
             return;
         }
         if start {
@@ -402,6 +551,25 @@ impl Scan {
             // until its own page is sent again, not when another page's
             // header, such as a filler, comes between.
             self.current.insert((pid, slot), number);
+            if self.browse == Some(pid) {
+                self.national.insert(number, national);
+                let language = self.pages_seen.language.clone();
+                let rows = self
+                    .browsing
+                    .entry(number)
+                    .or_insert_with(|| vec![" ".repeat(40); 25]);
+                // What was sent since the page's last header is a version
+                // from then.
+                let since = self.browse_since.insert(number, time).unwrap_or(time);
+                self.pages_seen.record(number, since, rows);
+                if erase {
+                    rows.iter_mut()
+                        .skip(1)
+                        .for_each(|row| *row = " ".repeat(40));
+                }
+                let header = row_columns(&bytes[10..42], &subset(national, &language));
+                rows[0] = format!("{:<8}{header}", format!("P{number:x}"));
+            }
             if self.page(pid, number).is_some() {
                 self.page_ends(pid, number, time);
                 self.national.insert(number, national);
@@ -411,7 +579,7 @@ impl Scan {
                 }
                 receiving.since = Some(time);
             }
-        } else if (1..=23).contains(&row) {
+        } else if (1..=24).contains(&row) {
             let slot_page = self
                 .current
                 .get(&(pid, magazine))
@@ -420,6 +588,18 @@ impl Scan {
             let Some(number) = slot_page.filter(|number| number >> 8 == u16::from(magazine)) else {
                 return;
             };
+            if self.browse == Some(pid) {
+                let national = subset(
+                    self.national.get(&number).copied().unwrap_or(0),
+                    &self.pages_seen.language.clone(),
+                );
+                if let Some(rows) = self.browsing.get_mut(&number) {
+                    rows[usize::from(row)] = row_columns(&bytes[2..42], &national);
+                }
+            }
+            if row == 24 {
+                return;
+            }
             let Some(page) = self.page(pid, number) else {
                 return;
             };
@@ -468,14 +648,23 @@ impl Scan {
     }
 }
 
-/// The subtitle pages in an MPEG-TS file, each with its cues, in seconds
-/// from the file's start as libmpv counts them.
-pub fn scan(path: &Path) -> Result<Vec<(Page, Vec<Cue>)>> {
+/// What a recording's teletext holds.
+#[derive(Debug, Default)]
+pub struct Scanned {
+    /// Each subtitle page with its cues, in seconds from the file's start
+    /// as libmpv counts them.
+    pub subtitles: Vec<(Page, Vec<Cue>)>,
+    /// Pages to browse.
+    pub pages: Pages,
+}
+
+/// The teletext in an MPEG-TS file.
+pub fn scan(path: &Path) -> Result<Scanned> {
     let file = std::fs::File::open(path).context("Open the recording")?;
     scan_reader(std::io::BufReader::with_capacity(1 << 20, file))
 }
 
-fn scan_reader(mut reader: impl Read) -> Result<Vec<(Page, Vec<Cue>)>> {
+fn scan_reader(mut reader: impl Read) -> Result<Scanned> {
     let mut scan = Scan {
         pages: Vec::new(),
         pmts: Vec::new(),
@@ -485,6 +674,10 @@ fn scan_reader(mut reader: impl Read) -> Result<Vec<(Page, Vec<Cue>)>> {
         national: HashMap::new(),
         receiving: HashMap::new(),
         cues: HashMap::new(),
+        browse: None,
+        browsing: HashMap::new(),
+        browse_since: HashMap::new(),
+        pages_seen: Pages::default(),
     };
     let mut packet = [0u8; 188];
     let mut scanned = 0u64;
@@ -496,8 +689,8 @@ fn scan_reader(mut reader: impl Read) -> Result<Vec<(Page, Vec<Cue>)>> {
         }
         scanned += 1;
         // A file with no teletext subtitles is known from its first tables.
-        if scanned == 50_000 && scan.pages.is_empty() {
-            return Ok(Vec::new());
+        if scanned == 50_000 && scan.pages.is_empty() && scan.browse.is_none() {
+            return Ok(Scanned::default());
         }
         scan.packet(&packet);
     }
@@ -505,17 +698,26 @@ fn scan_reader(mut reader: impl Read) -> Result<Vec<(Page, Vec<Cue>)>> {
     for (pid, pes) in pending {
         scan.pes_done(pid, &pes);
     }
+    // What was last sent of each page is a version too, from when it began.
+    let browsing: Vec<(u16, Vec<String>)> = scan.browsing.drain().collect();
+    for (number, rows) in browsing {
+        let since = scan.browse_since.get(&number).copied().unwrap_or(0.);
+        scan.pages_seen.record(number, since, &rows);
+    }
     let pages = scan.pages.clone();
-    Ok(pages
-        .into_iter()
-        .map(|page| {
-            let cues = scan
-                .cues
-                .remove(&(page.pid, page.number))
-                .unwrap_or_default();
-            (page, cues)
-        })
-        .collect())
+    Ok(Scanned {
+        subtitles: pages
+            .into_iter()
+            .map(|page| {
+                let cues = scan
+                    .cues
+                    .remove(&(page.pid, page.number))
+                    .unwrap_or_default();
+                (page, cues)
+            })
+            .collect(),
+        pages: scan.pages_seen,
+    })
 }
 
 /// Cues as SubRip.
@@ -704,6 +906,33 @@ mod tests {
     }
 
     #[test]
+    fn pages_are_browsed_as_they_were_at_a_time() {
+        let pages = scan_reader(&recording()[..]).unwrap().pages;
+        assert_eq!(pages.language, "nor");
+        assert_eq!(pages.numbers(), [0x691]);
+        let shown = |time: f64| {
+            pages
+                .at(0x691, time)
+                .unwrap()
+                .iter()
+                .map(|row| row.trim().to_owned())
+                .filter(|row| !row.is_empty())
+                .collect::<Vec<_>>()
+        };
+        assert!(shown(2.0)[0].starts_with("P691"));
+        assert_eq!(shown(2.0)[1..], ["Hei på deg"]);
+        assert_eq!(shown(4.0)[1..], ["Ja,", "søker"]);
+        assert_eq!(pages.step(0x691, 1), Some(0x691));
+        assert_eq!(pages.step(0x100, 1), Some(0x691));
+        assert_eq!(
+            // Mosaic white, then 'a' (a mosaic block) and 'B' (blasted
+            // through), each with odd parity.
+            row_columns(&[0x97, 0x61, 0xC2], &subset(0, "eng")),
+            " \u{259A}B"
+        );
+    }
+
+    #[test]
     fn hamming_decodes_every_nibble_and_rejects_errors() {
         for value in 0..16 {
             assert_eq!(hamming(hamming_code(value)), Some(value));
@@ -713,7 +942,7 @@ mod tests {
 
     #[test]
     fn subtitle_pages_become_timed_cues_with_national_letters() {
-        let pages = scan_reader(&recording()[..]).unwrap();
+        let pages = scan_reader(&recording()[..]).unwrap().subtitles;
         assert_eq!(pages.len(), 1);
         let (page, cues) = &pages[0];
         assert_eq!(page.number, 0x691);
@@ -769,8 +998,16 @@ mod tests {
     #[ignore = "requires FLICK_TEST_TELETEXT"]
     fn real_recording_declares_its_subtitle_pages() -> Result<()> {
         let path = std::env::var("FLICK_TEST_TELETEXT")?;
-        let pages = scan(Path::new(&path))?;
-        let mut numbers: Vec<(u16, String)> = pages
+        let scanned = scan(Path::new(&path))?;
+        // Its first service's pages, as a viewer browses them.
+        let browsed = scanned.pages.numbers();
+        assert!(browsed.contains(&0x100), "{browsed:x?}");
+        assert!(browsed.len() > 50, "{} pages", browsed.len());
+        let front = scanned.pages.at(0x100, 0.).unwrap();
+        assert_eq!(front.len(), 25);
+        assert!(front.iter().all(|row| row.chars().count() == 40));
+        let mut numbers: Vec<(u16, String)> = scanned
+            .subtitles
             .iter()
             .map(|(page, _)| (page.number, page.language.clone()))
             .collect();

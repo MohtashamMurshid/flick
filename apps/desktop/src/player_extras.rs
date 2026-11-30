@@ -533,8 +533,11 @@ impl Flick {
                 .background_executor()
                 .spawn(async move { crate::teletext::scan(&scanned) })
                 .await;
-            let pages = match pages {
-                Ok(pages) => pages,
+            let crate::teletext::Scanned {
+                subtitles: pages,
+                pages: browse,
+            } = match pages {
+                Ok(scanned) => scanned,
                 Err(error) => {
                     tracing::debug!(error = %format!("{error:#}"), "No teletext read");
                     return;
@@ -545,6 +548,9 @@ impl Flick {
             let _ = this.update(cx, |this, cx| {
                 if this.open_generation != generation {
                     return;
+                }
+                if !browse.is_empty() {
+                    this.teletext = Some(browse);
                 }
                 let stem = path
                     .file_stem()
@@ -592,6 +598,80 @@ impl Flick {
             return None;
         }
         Some((y * 4.).floor() as u8 * 4 + (x * 4.).floor() as u8)
+    }
+}
+
+impl Flick {
+    /// A recording's teletext page as it was at the playing moment, with
+    /// the previous and next pages a click away, as VLC's teletext view.
+    pub(super) fn teletext_panel(
+        &self,
+        panel: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = cx.theme().clone();
+        let Some(pages) = &self.teletext else {
+            return panel;
+        };
+        let number = self.teletext_page;
+        let rows: Vec<String> = pages
+            .at(number, self.snapshot.position)
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
+        let step = |step: i32| {
+            move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                if let Some(next) = this
+                    .teletext
+                    .as_ref()
+                    .and_then(|pages| pages.step(this.teletext_page, step))
+                {
+                    this.teletext_page = next;
+                    cx.notify();
+                }
+            }
+        };
+        let mut page = div()
+            .mx_2()
+            .mb_2()
+            .p_2()
+            .rounded(px(t.radius))
+            .bg(gpui::black())
+            .text_color(gpui::white())
+            .font_family("Menlo")
+            .text_size(px(10.))
+            .line_height(px(12.));
+        if rows.is_empty() {
+            page = page.child(trf(
+                "Page {0} isn't in this recording.",
+                &[&format!("{number:x}")],
+            ));
+        }
+        for row in rows {
+            page = page.child(div().whitespace_nowrap().child(row));
+        }
+        panel
+            .child(
+                h_flex()
+                    .px_1()
+                    .pb_1()
+                    .gap_1()
+                    .child(self.button(
+                        "teletext-previous",
+                        Some("arrow-left"),
+                        tr("Previous page"),
+                        false,
+                        cx,
+                        step(-1),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_center()
+                            .child(trf("Page {0}", &[&format!("{number:x}")])),
+                    )
+                    .child(self.button("teletext-next", None, tr("Next page"), false, cx, step(1))),
+            )
+            .child(page)
     }
 }
 
