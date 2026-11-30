@@ -147,6 +147,45 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # Informational, never failing: the CPU Flick (Direct3D 11 and
+      # software) and VLC 3.0.24 use for the same 1080p30 H.264 video, one
+      # after the other in the same window. The runner renders Direct3D 11
+      # with WARP on the CPU and has no hardware decoder, so this compares
+      # total work under equal conditions, not power on real hardware.
+      - name: Compare CPU with VLC
+        shell: powershell
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $zip = Join-Path $env:RUNNER_TEMP 'vlc.zip'
+          $url = 'https://download.videolan.org/pub/videolan/vlc/3.0.24/win64/vlc-3.0.24-win64.zip'
+          for ($try = 1; $try -le 3; $try++) {
+            try { Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing; break }
+            catch { if ($try -eq 3) { throw }; Start-Sleep -Seconds 10 }
+          }
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne 'fcf30850371ad10c9373cc4f0f4501e7dee49e3e9ae9f20c72fb2661a1ca6323') { throw "VLC checksum mismatch: $hash" }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP
+          $video = Join-Path $env:RUNNER_TEMP 'flick-1080p.mp4'
+          ffmpeg -hide_banner -loglevel warning -nostdin -n -f lavfi -i 'testsrc2=size=1920x1080:rate=30:duration=30' `
+            -c:v libx264 -preset veryfast -pix_fmt yuv420p -an $video
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg could not make the 1080p video.' }
+          $package = Join-Path $env:RUNNER_TEMP 'flick-gpu-package'
+          scripts/compare-cpu-windows.ps1 `
+            -Executable (Join-Path $package 'Flick/flick.exe') `
+            -Vlc (Join-Path $env:RUNNER_TEMP 'vlc-3.0.24/vlc.exe') `
+            -Video $video `
+            -OutputDir "$env:RUNNER_TEMP/cpu-comparison"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-cpu-comparison
+          path: ${{ runner.temp }}/cpu-comparison
+          if-no-files-found: ignore
+          retention-days: 14
+
       - uses: actions/upload-artifact@v7
         with:
           name: flick-windows
@@ -316,4 +355,26 @@ jobs:
           name: linux-gpu-video
           path: ${{ runner.temp }}/linux-gpu-video
           if-no-files-found: warn
+          retention-days: 14
+
+      # Informational, never failing: the CPU Flick (Wayland subsurface and
+      # software) and Ubuntu's VLC use for the same 1080p30 H.264 video on
+      # headless sway, one after the other. OpenGL and Vulkan are Mesa's
+      # software renderers and there is no VAAPI device, so this compares
+      # total work under equal conditions, not power on real hardware.
+      - name: Compare CPU with VLC
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          sudo apt-get install --no-install-recommends -y vlc-bin vlc-plugin-base vlc-plugin-video-output
+          ffmpeg -hide_banner -loglevel warning -nostdin -n -f lavfi -i 'testsrc2=size=1920x1080:rate=30:duration=30' \
+            -c:v libx264 -preset veryfast -pix_fmt yuv420p -an "$RUNNER_TEMP/flick-1080p.mp4"
+          scripts/compare-cpu-linux.sh /usr/bin/flick "$RUNNER_TEMP/flick-1080p.mp4" "$RUNNER_TEMP/cpu-comparison"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-cpu-comparison
+          path: ${{ runner.temp }}/cpu-comparison
+          if-no-files-found: ignore
           retention-days: 14
