@@ -1128,10 +1128,13 @@ pub(crate) mod mac {
         }
 
         fn apply_sound(&self) {
+            // Tests that send libmpv to the null audio device keep AVPlayer
+            // silent too.
+            let silent = std::env::var("FLICK_AUDIO").as_deref() == Ok("null");
             // SAFETY: the player is live.
             unsafe {
                 let _: () = msg_send![self.player, setVolume: amplitude(self.volume)];
-                let _: () = msg_send![self.player, setMuted: self.muted];
+                let _: () = msg_send![self.player, setMuted: self.muted || silent];
             }
         }
 
