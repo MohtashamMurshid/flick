@@ -25,12 +25,15 @@ Flick plays a video through one of two engines. **AVFoundation**, Apple's own, t
 | WindowServer compositing, 4K60 | **6.5%** | 21.5% | Flick 3.3× less |
 | Memory, 4K60 H.264 | **173 MB** | 210 MB | |
 | Dropped frames while playing | 0 | 0 | |
+| CPU, 4K60 VP9/Opus WebM | **4.7%** | 61.8% (software VP9) | Flick 13× less |
+| CPU, 4K60 H.264 with sepia and contrast | **1.5%**, all 60 fps | 16.1%, 30 of 60 fps shown | Flick 11× less |
+| CPU, 1080p30 H.264 with an SRT | **1.8%** | 2.0% | WindowServer 7.6% vs 23.9% |
 
 On a 4K60 H.264/AAC MKV, back to back with VLC: Flick **3.3%** of a core, energy impact **5.6**, GPU about 2%, with WindowServer at **5%**; VLC 7.7%, 12.3, 10%, and 23%. Through libmpv the same file took 8.94%. AVPlayer's memory for a remuxed MKV peaked at about 430 MB in the first minute and then settled at 120–190 MB; VLC held about 215 MB throughout. [Validation](VALIDATION.md#local-mkv-playback-through-avfoundation-on-2026-11-30)
 
 A separate 20-second sample of a generated 4K60 VP9/Opus WebM used 1920 × 965 windows on the same Mac. Flick's debug build used 4.73% of one core through AVFoundation and 9.43% through libmpv. VLC 3.0.24 used 61.77%. With the decoder services and WindowServer included, the figures were 36.03%, 44.49% and 88.34%, respectively. This run measured CPU time on a locked console. [Validation](VALIDATION.md#vp9-and-av1-playback-on-2026-11-30)
 
-For the tested files played through libmpv, Flick costs more than VLC: 5.0% against 4.0% at 1080p30 and 10.4% against 5.6% at 4K60, with half VLC's GPU time. libmpv draws each frame through OpenGL, which Apple runs on Metal; most of the cost is mapping each VideoToolbox frame into OpenGL and compositing the result. mpv's own Metal (Vulkan) output measured more, 13.9%, and this libmpv has no AVFoundation video output.
+For files only libmpv plays (AVI, Vorbis audio, bitmap or styled subtitles, geometry, and the effects Core Image lacks), Flick costs more than VLC: 5.0% against 4.0% at 1080p30 and 10.4% against 5.6% at 4K60 H.264, with half VLC's GPU time. libmpv draws each frame through OpenGL, which Apple runs on Metal; most of the cost is mapping each VideoToolbox frame into OpenGL and compositing the result. mpv's own Metal (Vulkan) output measured more, 13.9%, and this libmpv has no AVFoundation video output. The WebM, effects, and subtitles rows above were each that case before this branch moved them to AVFoundation.
 
 What changed to get here: Flick used to copy every decoded frame back to memory, scale it in software, and upload it to GPUI, which took **140%** of a core for 4K60 H.264. Video now stays on the GPU from VideoToolbox to the screen (`gpu_present.rs`), GPUI no longer repaints the window for each frame or for the position while the controls are hidden, standard-range video without effects is drawn in libmpv's single pass, and videos AVFoundation plays as they are go through it (`av_engine.rs`).
 
