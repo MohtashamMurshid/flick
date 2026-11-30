@@ -36,6 +36,45 @@ pub struct Fallback {
     pub replay: Vec<Vec<String>>,
 }
 
+/// What choosing an audio track in a remuxed file does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AudioSwitch {
+    /// Nothing: it plays already, or libmpv's "auto".
+    Stay,
+    /// AVPlayer switches to rendition `n`, in the order AVPlayer lists them.
+    Rendition(usize),
+    /// libmpv plays it: one AVPlayer doesn't get, or no sound at all.
+    Handover,
+}
+
+/// What `aid` = `value` does, with `selected` the libmpv ID of the
+/// track playing and `renditions` the IDs of those served as HLS
+/// alternate renditions, in order.
+fn audio_switch(value: &str, selected: Option<i64>, renditions: &[i64]) -> AudioSwitch {
+    let value = value.trim();
+    if value == "auto" {
+        return AudioSwitch::Stay;
+    }
+    let Ok(id) = value.parse::<i64>() else {
+        return AudioSwitch::Handover;
+    };
+    if selected == Some(id) {
+        return AudioSwitch::Stay;
+    }
+    renditions
+        .iter()
+        .position(|&rendition| rendition == id)
+        .map_or(AudioSwitch::Handover, AudioSwitch::Rendition)
+}
+
+/// Marks track `id` of `kind` as the selected one, as libmpv's track list
+/// does.
+fn select_track(tracks: &mut [crate::playback::Track], kind: &str, id: i64) {
+    for track in tracks.iter_mut().filter(|track| track.kind == kind) {
+        track.selected = track.id == id;
+    }
+}
+
 /// What a property means for AVPlayer.
 #[derive(Debug, PartialEq)]
 enum Meaning {
@@ -325,7 +364,11 @@ impl Native {
                     self.engine
                         .borrow()
                         .as_ref()
-                        .map_or_else(Vec::new, |engine| engine.subtitles.replay())
+                        .map_or_else(Vec::new, |engine| {
+                            let mut replay = engine.subtitles.replay();
+                            replay.extend(engine.audio_replay());
+                            replay
+                        })
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
@@ -463,12 +506,14 @@ impl Native {
         let meaning = meaning(name, value);
         #[cfg(target_os = "macos")]
         if self.is_mkv() && name == "aid" {
-            if self
+            // Another track served as an HLS rendition switches in
+            // AVPlayer; any other goes to libmpv.
+            let switch = self
                 .engine
-                .borrow()
-                .as_ref()
-                .is_some_and(|engine| engine.audio_handover(value))
-            {
+                .borrow_mut()
+                .as_mut()
+                .map_or(AudioSwitch::Handover, |engine| engine.switch_audio(value));
+            if switch == AudioSwitch::Handover {
                 tracing::info!(name, value, "Handing track selection to libmpv");
                 self.need_libmpv(Some(vec!["set".into(), name.into(), value.into()]));
             }
@@ -737,7 +782,10 @@ fn codec_name(code: u32) -> String {
 
 #[cfg(target_os = "macos")]
 pub(crate) mod mac {
-    use super::{Action, Geometry, LayerFilter, Meaning, Target, VideoSize, codec_name, uses_hls};
+    use super::{
+        Action, AudioSwitch, Geometry, LayerFilter, Meaning, Target, VideoSize, codec_name,
+        uses_hls,
+    };
     use crate::audio_dsp::volume_amplitude;
     use crate::audio_tap::Tap;
     use crate::gpu_present::CGSize;
@@ -1088,6 +1136,10 @@ pub(crate) mod mac {
         /// Where a seek is going, reported until AVPlayer gets there, as
         /// libmpv's player reports it at once.
         seeking: Option<(f64, Instant, Arc<AtomicBool>)>,
+        /// An audio rendition chosen before the item loaded.
+        pending_audio: Option<usize>,
+        /// The audio track switched to, by libmpv's ID, for a handover.
+        switched_audio: Option<i64>,
     }
 
     impl Engine {
@@ -1255,6 +1307,8 @@ pub(crate) mod mac {
                         failed: false,
                         ended: false,
                         seeking: None,
+                        pending_audio: None,
+                        switched_audio: None,
                     };
                     engine.apply_sound();
                     engine.apply_rate();
@@ -1317,13 +1371,86 @@ pub(crate) mod mac {
             self.mkv.is_some()
         }
 
-        pub fn audio_handover(&self, value: &str) -> bool {
-            value != "auto"
-                && !value.parse::<i64>().is_ok_and(|id| {
-                    self.tracks
-                        .iter()
-                        .any(|track| track.kind == "audio" && track.selected && track.id == id)
-                })
+        /// Switches to audio track `value` (libmpv's ID) when it is an HLS
+        /// rendition, keeping the picture, position, pause and subtitles.
+        pub(super) fn switch_audio(&mut self, value: &str) -> AudioSwitch {
+            let selected = self
+                .tracks
+                .iter()
+                .find(|track| track.kind == "audio" && track.selected)
+                .map(|track| track.id);
+            let renditions: Vec<i64> = self
+                .mkv
+                .as_ref()
+                .map(|server| server.renditions().iter().map(|r| r.id).collect())
+                .unwrap_or_default();
+            let switch = super::audio_switch(value, selected, &renditions);
+            let AudioSwitch::Rendition(index) = switch else {
+                return switch;
+            };
+            if self.loaded && !self.select_rendition(index) {
+                return AudioSwitch::Handover;
+            }
+            // Before the item loads, the choice waits for it.
+            self.pending_audio = (!self.loaded).then_some(index);
+            let id = renditions[index];
+            super::select_track(&mut self.tracks, "audio", id);
+            if let Some(track) = self
+                .tracks
+                .iter()
+                .find(|track| track.kind == "audio" && track.id == id)
+            {
+                self.probe.audio = Some((
+                    track.codec.clone().unwrap_or_default(),
+                    track.language.clone(),
+                ));
+            }
+            self.switched_audio = Some(id);
+            tracing::info!(id, "Switched the audio track in AVFoundation");
+            switch
+        }
+
+        /// Selects audio rendition `index` in AVPlayer's audible group,
+        /// whose options are in the playlist's order.
+        fn select_rendition(&self, index: usize) -> bool {
+            let expected = self
+                .mkv
+                .as_ref()
+                .map_or(0, |server| server.renditions().len());
+            autoreleasepool(|_| {
+                // SAFETY: the item and its asset are live and loaded; the
+                // group and options are autoreleased in this pool.
+                unsafe {
+                    let asset: *mut AnyObject = msg_send![self.item, asset];
+                    let group: *mut AnyObject = msg_send![
+                        asset,
+                        mediaSelectionGroupForMediaCharacteristic: ns_string("AVMediaCharacteristicAudible")
+                    ];
+                    if group.is_null() {
+                        return false;
+                    }
+                    let options: *mut AnyObject = msg_send![group, options];
+                    let count: usize = msg_send![options, count];
+                    if count != expected || index >= count {
+                        tracing::warn!(
+                            count,
+                            expected,
+                            "AVFoundation lists other audio renditions"
+                        );
+                        return false;
+                    }
+                    let option: *mut AnyObject = msg_send![options, objectAtIndex: index];
+                    let _: () = msg_send![self.item, selectMediaOption: option, inMediaSelectionGroup: group];
+                    true
+                }
+            })
+        }
+
+        /// The command that makes libmpv play the audio track chosen here,
+        /// for a handover after a switch.
+        pub fn audio_replay(&self) -> Option<Vec<String>> {
+            self.switched_audio
+                .map(|id| vec!["set".into(), "aid".into(), id.to_string()])
         }
 
         fn apply_sound(&self) {
@@ -1553,6 +1680,11 @@ pub(crate) mod mac {
             let status: isize = unsafe { msg_send![self.item, status] };
             if status == 1 && !self.loaded {
                 self.loaded = true;
+                if let Some(index) = self.pending_audio.take()
+                    && !self.select_rendition(index)
+                {
+                    tracing::warn!(index, "Could not choose the audio rendition");
+                }
                 events.push(PlayerEvent::FileLoaded);
             } else if status == 2 && !self.failed {
                 self.failed = true;
@@ -1942,5 +2074,67 @@ mod tests {
         assert_eq!(codec_name(u32::from_be_bytes(*b"avc1")), "h264");
         assert_eq!(codec_name(u32::from_be_bytes(*b"hvc1")), "hevc");
         assert_eq!(codec_name(u32::from_be_bytes(*b"aac ")), "aac");
+    }
+
+    #[test]
+    fn audio_tracks_switch_as_renditions_or_go_to_libmpv() {
+        // Tracks 1 and 3 are renditions; track 2 (an AC-3 core, say) is
+        // not, and track 3 plays.
+        let renditions = [1, 3];
+        assert_eq!(
+            audio_switch("1", Some(3), &renditions),
+            AudioSwitch::Rendition(0)
+        );
+        assert_eq!(
+            audio_switch(" 3 ", Some(1), &renditions),
+            AudioSwitch::Rendition(1)
+        );
+        assert_eq!(audio_switch("3", Some(3), &renditions), AudioSwitch::Stay);
+        assert_eq!(
+            audio_switch("auto", Some(3), &renditions),
+            AudioSwitch::Stay
+        );
+        assert_eq!(
+            audio_switch("2", Some(3), &renditions),
+            AudioSwitch::Handover
+        );
+        assert_eq!(
+            audio_switch("no", Some(3), &renditions),
+            AudioSwitch::Handover
+        );
+        assert_eq!(
+            audio_switch("9", Some(3), &renditions),
+            AudioSwitch::Handover
+        );
+        // One track muxed with the video: no renditions.
+        assert_eq!(audio_switch("1", Some(1), &[]), AudioSwitch::Stay);
+        assert_eq!(audio_switch("2", Some(1), &[]), AudioSwitch::Handover);
+        let track = |kind: &str, id: i64, selected: bool| crate::playback::Track {
+            id,
+            kind: kind.into(),
+            selected,
+            ..Default::default()
+        };
+        let mut tracks = vec![
+            track("video", 1, true),
+            track("audio", 1, true),
+            track("audio", 2, false),
+            track("audio", 3, false),
+            track("sub", 1, true),
+        ];
+        select_track(&mut tracks, "audio", 3);
+        assert_eq!(
+            tracks
+                .iter()
+                .map(|t| (t.kind.as_str(), t.id, t.selected))
+                .collect::<Vec<_>>(),
+            [
+                ("video", 1, true),
+                ("audio", 1, false),
+                ("audio", 2, false),
+                ("audio", 3, true),
+                ("sub", 1, true),
+            ]
+        );
     }
 }

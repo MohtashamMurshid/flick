@@ -1,5 +1,6 @@
 //! Real files in the packet containers, generated with FFmpeg: each
-//! segment must decode on its own, and AVPlayer must play, seek and resume.
+//! segment must decode on its own, decoded audio must be FFmpeg's, and
+//! AVPlayer must play, seek, resume and switch audio tracks.
 
 use super::tests::{assert_decodes, ffmpeg_tool, run_ffmpeg};
 use super::*;
@@ -97,15 +98,499 @@ fn fixtures(folder: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+/// FFmpeg on the search path, which must be 9 or later (earlier versions
+/// read some MP4 speaker positions as unknown), writing `output`.
+fn ffmpeg(args: &[&str], output: &Path) -> Result<()> {
+    let run = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error"])
+        .args(args)
+        .arg(output)
+        .output()?;
+    ensure!(
+        run.status.success(),
+        "{}: {}",
+        output.display(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    Ok(())
+}
+
+/// Six channels, each its own tone, as 5.1(side).
+const SURROUND: &str = "aevalsrc=0.2*sin(2*PI*440*t)|0.2*sin(2*PI*550*t)|0.2*sin(2*PI*330*t)|0.2*sin(2*PI*55*t)|0.2*sin(2*PI*880*t)|0.2*sin(2*PI*990*t):s=48000:c=5.1(side):d=10";
+
+/// Files whose audio is decoded for AVPlayer, generated from `video` (an
+/// MKV with video only): DTS, TrueHD, Blu-ray LPCM and E-AC-3 7.1 in TS
+/// and M2TS, DTS in AVI, and TS, MKV and AVI files with tracks in several
+/// codecs and languages. The E-AC-3 7.1 ones need FFmpeg's FATE sample
+/// `eac3/the_great_wall_7.1.eac3` in `FLICK_EAC3_SAMPLE`, since FFmpeg's
+/// encoder stops at 5.1.
+fn decoded_fixtures(folder: &Path, video: &Path) -> Result<Vec<PathBuf>> {
+    let video = video.to_str().context("Path")?;
+    let m2ts = ["-f", "mpegts", "-mpegts_m2ts_mode", "1"];
+    let dts = ["-c:a", "dca", "-strict", "-2", "-b:a", "1509k"];
+    let truehd = ["-c:a", "truehd", "-strict", "-2"];
+    let surround = ["-f", "lavfi", "-i", SURROUND];
+    let one = ["-map", "0:v", "-map", "1:a"];
+    let mut cases: Vec<(&str, Vec<&str>)> = vec![
+        ("dts.ts", [&surround[..], &one, &dts].concat()),
+        ("dts.m2ts", [&surround[..], &one, &dts, &m2ts].concat()),
+        ("truehd.ts", [&surround[..], &one, &truehd].concat()),
+        (
+            "truehd.m2ts",
+            [&surround[..], &one, &truehd, &m2ts].concat(),
+        ),
+        (
+            "pcm.m2ts",
+            [&surround[..], &one, &["-c:a", "pcm_bluray"], &m2ts].concat(),
+        ),
+        (
+            "dts.avi",
+            [&surround[..], &one, &dts, &["-bsf:v", "h264_mp4toannexb"]].concat(),
+        ),
+    ];
+    let stereo = "sine=frequency=330:sample_rate=48000:duration=10";
+    let tracks = |container: &[&'static str]| -> Vec<&str> {
+        [
+            &["-f", "lavfi", "-i", stereo][..],
+            &surround,
+            &["-f", "lavfi", "-i", stereo],
+            &["-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:a"],
+            container,
+        ]
+        .concat()
+    };
+    let languages = [
+        "-metadata:s:a:0",
+        "language=eng",
+        "-metadata:s:a:1",
+        "language=deu",
+        "-metadata:s:a:2",
+        "language=fra",
+    ];
+    cases.push((
+        "tracks.ts",
+        tracks(
+            &[
+                &[
+                    "-c:a:0", "aac", "-c:a:1", "dca", "-strict", "-2", "-c:a:2", "ac3",
+                ][..],
+                &languages,
+            ]
+            .concat(),
+        ),
+    ));
+    cases.push((
+        "tracks.mkv",
+        tracks(
+            &[
+                &[
+                    "-c:a:0", "aac", "-c:a:1", "truehd", "-strict", "-2", "-c:a:2", "flac",
+                ][..],
+                &languages,
+            ]
+            .concat(),
+        ),
+    ));
+    cases.push((
+        "tracks.avi",
+        tracks(&[
+            "-bsf:v",
+            "h264_mp4toannexb",
+            "-c:a:0",
+            "libmp3lame",
+            "-c:a:1",
+            "dca",
+            "-strict",
+            "-2",
+            "-c:a:2",
+            "pcm_s16le",
+        ]),
+    ));
+    let sample = std::env::var("FLICK_EAC3_SAMPLE").ok();
+    if let Some(sample) = &sample {
+        let looped = [
+            "-stream_loop",
+            "1",
+            "-i",
+            sample.as_str(),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:a",
+            "copy",
+        ];
+        cases.push(("eac3-71.ts", looped.to_vec()));
+        cases.push(("eac3-71.m2ts", [&looped[..], &m2ts].concat()));
+    }
+    let mut paths = Vec::new();
+    for (name, extra) in cases {
+        let path = folder.join(name);
+        let mut args = vec!["-i", video];
+        args.extend(&extra);
+        args.extend(["-c:v", "copy", "-t", "10"]);
+        ffmpeg(&args, &path)?;
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
+/// Writes the init segment and fragments of `part` to `out`, after
+/// checking that they are the same in order, backwards (each a new
+/// decoding run), and from the middle on (a seek). Decoders that dither
+/// (AC-3 and E-AC-3 fill bits they weren't sent with noise from a
+/// generator seeded when they open) may differ by that noise: the largest
+/// difference, in dBFS, is returned.
+fn served(local: &mut Local, part: Part, out: &Path, dithers: bool) -> Result<Option<f64>> {
+    let count = local.segments();
+    let init = local.init(part)?;
+    let forward: Vec<_> = (0..count)
+        .map(|number| local.fragment(part, number))
+        .collect::<Result<_>>()?;
+    let mut backward: Vec<_> = (0..count)
+        .rev()
+        .map(|number| local.fragment(part, number))
+        .collect::<Result<_>>()?;
+    backward.reverse();
+    let middle = count / 2;
+    let seek: Vec<_> = (middle..count)
+        .map(|number| local.fragment(part, number))
+        .collect::<Result<_>>()?;
+    std::fs::write(out, [vec![init.clone()], forward.clone()].concat().concat())?;
+    if forward == backward && forward[middle..] == seek[..] {
+        return Ok(None);
+    }
+    ensure!(dithers, "{part:?}: fragments depend on order");
+    // Decoded, the differences are dither noise.
+    let other = out.with_extension("backward.mp4");
+    std::fs::write(&other, [vec![init], backward].concat().concat())?;
+    let (a, b) = (decode(out, 0)?, decode(&other, 0)?);
+    ensure!(a.len() == b.len(), "{part:?}: lengths depend on order");
+    let largest = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| f64::from((a - b).abs()))
+        .fold(0., f64::max);
+    let decibels = 20. * largest.log10();
+    // FFmpeg's own decode of the FATE E-AC-3 7.1 sample from a seek
+    // differs from its decode from the start by -51.4 dBFS; a frame out
+    // of place would differ by about the signal's level.
+    ensure!(
+        decibels < -45.,
+        "{part:?}: order changes the sound by {decibels:.1} dBFS"
+    );
+    Ok(Some(decibels))
+}
+
+/// An entry ffprobe reads for a stream, or for the file.
+fn probe(path: &Path, stream: &str, entry: &str) -> Result<String> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            stream,
+            "-show_entries",
+            entry,
+        ])
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .output()?;
+    Ok(String::from_utf8(output.stdout)?
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned())
+}
+
+/// Every frame of `path` decodes without an error, with sound, and with
+/// pictures when `video`.
+fn decodes(path: &Path, video: bool) -> Result<()> {
+    let decoded = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "frame=media_type",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()?;
+    let stdout = String::from_utf8(decoded.stdout)?;
+    ensure!(
+        decoded.status.success()
+            && decoded.stderr.is_empty()
+            && (!video || stdout.lines().any(|line| line == "video"))
+            && stdout.lines().any(|line| line == "audio"),
+        "{}: {}",
+        path.display(),
+        String::from_utf8_lossy(&decoded.stderr)
+    );
+    Ok(())
+}
+
+/// FFmpeg's decode of audio stream `stream` as interleaved floats.
+fn decode(path: &Path, stream: usize) -> Result<Vec<f32>> {
+    let output = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-i"])
+        .arg(path)
+        .args(["-map", &format!("0:a:{stream}"), "-f", "f32le", "-"])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}: {}",
+        path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(output
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
+        .collect())
+}
+
+/// Checks that the decoded audio in `served` is FFmpeg's decode of
+/// `source_stream` in `path`, to within `tolerance`, where the timeline
+/// (shifted by `offset` seconds) puts it, through to the end of the
+/// file. Returns how many samples it is from where the times put it, and
+/// the largest difference.
+fn check_decoded(
+    path: &Path,
+    served: &Path,
+    source_stream: usize,
+    offset: f64,
+    tolerance: f32,
+) -> Result<(i64, f32)> {
+    let rate: f64 = probe(served, "a:0", "stream=sample_rate")?.parse()?;
+    let channels: usize = probe(served, "a:0", "stream=channels")?.parse()?;
+    let served_start: f64 = probe(served, "a:0", "stream=start_time")?.parse()?;
+    let source_start: f64 =
+        probe(path, &format!("a:{source_stream}"), "stream=start_time")?.parse()?;
+    // Where the source's first sample is in the served audio.
+    let expected = ((source_start + offset - served_start) * rate).round() as i64;
+    let ours = decode(served, 0)?;
+    let theirs = decode(path, source_stream)?;
+    let skip = rate as usize * channels;
+    let window = rate as usize * channels / 2;
+    let matches = |shift: i64| {
+        let from = skip as i64 + shift * channels as i64;
+        from >= 0
+            && ours
+                .get(from as usize..from as usize + window)
+                .is_some_and(|ours| {
+                    ours.iter()
+                        .zip(&theirs[skip..skip + window])
+                        .all(|(a, b)| (a - b).abs() <= tolerance)
+                })
+    };
+    let Some(shift) = (expected - 48..=expected + 48).find(|&shift| matches(shift)) else {
+        // The closest, for the report.
+        let worst = |shift: i64| {
+            let from = (skip as i64 + shift * channels as i64).max(0) as usize;
+            ours.get(from..from + window).map_or(f32::INFINITY, |ours| {
+                ours.iter()
+                    .zip(&theirs[skip..skip + window])
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0., f32::max)
+            })
+        };
+        let best = (expected - 48..=expected + 48)
+            .min_by(|a, b| worst(*a).total_cmp(&worst(*b)))
+            .unwrap_or(expected);
+        anyhow::bail!(
+            "{}: no alignment near {expected}; at {best}, {:.1} dBFS apart",
+            served.display(),
+            20. * f64::from(worst(best)).log10()
+        );
+    };
+    // The whole track, to its end.
+    let (ours, theirs) = if shift >= 0 {
+        (&ours[shift as usize * channels..], &theirs[..])
+    } else {
+        (&ours[..], &theirs[(-shift) as usize * channels..])
+    };
+    let worst = ours
+        .iter()
+        .zip(theirs)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0., f32::max);
+    ensure!(
+        worst <= tolerance,
+        "{}: differs from FFmpeg by {worst}",
+        served.display()
+    );
+    ensure!(
+        ours.len() == theirs.len(),
+        "{}: {} samples where FFmpeg has {}",
+        served.display(),
+        ours.len() / channels,
+        theirs.len() / channels
+    );
+    Ok((shift - expected, worst))
+}
+
+/// 10 s of 320×180 video with B-frames and a keyframe every two seconds.
+fn source_video(path: &Path) -> Result<()> {
+    ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=30",
+            "-t",
+            "10",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-bf",
+            "2",
+            "-x264-params",
+            "keyint=60:min-keyint=60:scenecut=0",
+        ],
+        path,
+    )
+}
+
+/// Every audio track AVPlayer gets from the decoded fixtures is the same
+/// cut at segment boundaries in any order, and decoded ones are FFmpeg's
+/// decode of the source, sample for sample, where the times put them.
+#[test]
+#[ignore = "generates TS, M2TS, AVI and MKV fixtures with FFmpeg 9 and decodes with libavcodec 63 (set FLICK_MPV_LIBRARY beside it)"]
+fn real_decoded_audio_matches_ffmpeg() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let video = folder.path().join("video.mkv");
+    source_video(&video)?;
+    for path in decoded_fixtures(folder.path(), &video)? {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut local = Local::open(&path).with_context(|| name.clone())?;
+        let renditions = local.renditions();
+        let codecs: Vec<_> = local
+            .tracks()
+            .iter()
+            .filter(|track| track.kind == "audio")
+            .map(|track| {
+                (
+                    track.codec.clone().unwrap_or_default(),
+                    track.language.clone(),
+                )
+            })
+            .collect();
+        let parts: Vec<(Part, usize)> = if renditions.is_empty() {
+            vec![(Part::Main, 0)]
+        } else {
+            renditions
+                .iter()
+                .enumerate()
+                .map(|(index, rendition)| (Part::Audio(index), rendition.id as usize - 1))
+                .collect()
+        };
+        // Flick's timeline starts at zero, or at Matroska's shift.
+        let offset = if matches!(local, Local::Mkv(_)) {
+            local.time_offset()
+        } else {
+            -probe(&path, "v:0", "format=start_time")?.parse::<f64>()?
+        };
+        let mut found = Vec::new();
+        for (part, stream) in parts {
+            let out = folder.path().join(format!("{name}-{stream}.mp4"));
+            let dithers = matches!(codecs[stream].0.as_str(), "ac3" | "eac3");
+            let noise = served(&mut local, part, &out, dithers)?;
+            decodes(&out, part == Part::Main)?;
+            let codec = probe(&out, "a:0", "stream=codec_name")?;
+            let layout = probe(&out, "a:0", "stream=channel_layout")?;
+            if codec.starts_with("pcm") {
+                // FFmpeg 9.1's E-AC-3 decoder differs from 9.0's (the one
+                // beside libmpv) by -91.8 dBFS on FFmpeg's 7.1 sample.
+                let tolerance = if dithers { 1e-4 } else { 1e-6 };
+                let (error, worst) = check_decoded(&path, &out, stream, offset, tolerance)?;
+                ensure!(
+                    error.abs() <= 8,
+                    "{name} track {stream}: {error} samples off"
+                );
+                found.push(format!(
+                    "{} as {codec} {layout}, {error:+} samples, {}{}",
+                    codecs[stream].0,
+                    if worst == 0. {
+                        "identical to FFmpeg's".to_owned()
+                    } else {
+                        format!(
+                            "within {:.1} dBFS of FFmpeg's",
+                            20. * f64::from(worst).log10()
+                        )
+                    },
+                    noise.map_or_else(String::new, |noise| format!(
+                        ", dither differs by order by up to {noise:.1} dBFS"
+                    ))
+                ));
+            } else {
+                found.push(format!("{} copied", codecs[stream].0));
+            }
+        }
+        eprintln!(
+            "{name}: tracks {codecs:?}, renditions {:?}: {}",
+            renditions
+                .iter()
+                .map(|rendition| rendition.id)
+                .collect::<Vec<_>>(),
+            found.join("; ")
+        );
+    }
+    Ok(())
+}
+
+/// AVPlayer plays, seeks and resumes each decoded fixture, and switches
+/// between the audio renditions of those with several tracks, asking the
+/// server for each one's fragments.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "drives macOS AVPlayer in real time on generated TS, M2TS, AVI and MKV files with libavcodec 63"]
+fn real_avplayer_plays_and_switches_decoded_audio() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let tester = super::tests::compile_avplayer_tester(folder.path())?;
+    let video = folder.path().join("video.mkv");
+    source_video(&video)?;
+    for path in decoded_fixtures(folder.path(), &video)? {
+        let server = Server::start(Local::open(&path)?)?;
+        let play = Command::new(&tester).arg(server.url()).output()?;
+        ensure!(
+            play.status.success(),
+            "{}: {}",
+            path.display(),
+            String::from_utf8_lossy(&play.stderr)
+        );
+        let requests = server.audio_requests();
+        ensure!(
+            requests.iter().all(|&count| count > 0),
+            "{}: renditions asked for {requests:?}",
+            path.display()
+        );
+        eprintln!(
+            "{}: {} {requests:?}",
+            path.display(),
+            String::from_utf8_lossy(&play.stdout).trim()
+        );
+    }
+    Ok(())
+}
+
 /// Every fragment, last first, decodes after the init segment alone.
 fn check_fragments(path: &Path, folder: &Path) -> Result<()> {
     let mut local = Local::open(path).with_context(|| path.display().to_string())?;
     ensure!(local.duration() > 1., "{}: no duration", path.display());
-    let init = local.init();
+    let init = local.init(Part::Main)?;
     let count = local.segments();
     ensure!(count >= 2, "{}: one segment", path.display());
     for number in (0..count).rev() {
-        let fragment = local.fragment(number)?;
+        let fragment = local.fragment(Part::Main, number)?;
         let out = folder.join(format!(
             "{}-{number}.mp4",
             path.file_stem().unwrap_or_default().to_string_lossy()
@@ -286,11 +771,14 @@ fn real_containers_keep_presentation_times() -> Result<()> {
         run_ffmpeg(&args, None, &path)?;
         let [original_video, original_audio] = presentation_times(&path, false)?;
         let mut local = Local::open(&path)?;
-        let init = local.init();
+        let init = local.init(Part::Main)?;
         let (mut video_times, mut audio_times) = (Vec::<f64>::new(), Vec::<f64>::new());
         for number in 0..local.segments() {
             let out = folder.path().join(format!("{name}-{number}.mp4"));
-            std::fs::write(&out, [init.as_slice(), &local.fragment(number)?].concat())?;
+            std::fs::write(
+                &out,
+                [init.as_slice(), &local.fragment(Part::Main, number)?].concat(),
+            )?;
             let [video, audio] = presentation_times(&out, true)?;
             video_times.extend(video);
             audio_times.extend(audio);

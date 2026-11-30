@@ -8,6 +8,7 @@ use super::nal::{Codec, ParameterSets};
 use super::packets::{
     AudioFormat, AudioStream, Demux, Description, Read, Stamp, Unit, VideoCodec, VideoStream,
 };
+use crate::ffmpeg_rt::Parameters;
 use anyhow::{Context, Result, bail, ensure};
 use std::fs::File;
 use std::io::{BufReader, Read as _, Seek, SeekFrom};
@@ -156,6 +157,34 @@ fn audio_tag(data: &[u8]) -> Result<AudioTag> {
     })
 }
 
+/// libavcodec's decoder for a legacy FLV audio format and its parameters,
+/// from the first audio tag's flags: rate, sample size and channels.
+fn audio_decoder(name: &str, flags: u8, config: Option<&[u8]>) -> Option<Parameters> {
+    let bits = if flags & 2 != 0 { 16 } else { 8 };
+    let decoder = match name {
+        "pcm_s16le" if bits == 8 => "pcm_u8",
+        "pcm_s16le" => "pcm_s16le",
+        "adpcm_swf" => "adpcm_swf",
+        "nellymoser" => "nellymoser",
+        "mp3" => "mp3float",
+        "aac" => "aac",
+        _ => return None,
+    };
+    let rate = match flags >> 4 {
+        5 => 8000,
+        6 => 16000,
+        _ => [5512, 11025, 22050, 44100][usize::from((flags >> 2) & 3)],
+    };
+    Some(Parameters {
+        decoder,
+        rate,
+        channels: if flags & 1 != 0 { 2 } else { 1 },
+        bits,
+        block_align: 0,
+        extradata: config.unwrap_or_default().to_vec(),
+    })
+}
+
 pub struct Flv {
     file: BufReader<File>,
     tags: Vec<Tag>,
@@ -246,7 +275,7 @@ impl Flv {
                         }
                     }
                     AudioTag::Frame(framing, name, skip) => {
-                        audio_format.get_or_insert((framing, name, skip));
+                        audio_format.get_or_insert((framing, name, probe[0]));
                         if first_audio.is_none() && len as usize > skip {
                             let mut body = vec![0; len as usize];
                             go(&mut file, &mut position, data)?;
@@ -275,7 +304,7 @@ impl Flv {
             Codec::Hevc => config.get(21).map(|byte| (byte & 3) + 1),
         };
         ensure!(length_size == Some(4), "FLV uses short NAL lengths");
-        let (framing, name, _) = audio_format.context("FLV has no audio")?;
+        let (framing, name, flags) = audio_format.context("FLV has no audio")?;
         let base = tags.iter().map(|tag| tag.time).min().context("Empty FLV")?;
         // Cuts at keyframes at least four seconds apart.
         let video_tags: Vec<usize> = (0..tags.len())
@@ -309,12 +338,14 @@ impl Flv {
             times.push(pts);
         }
         ensure!(!cut_tags.is_empty(), "FLV has no keyframe");
+        let decoder = audio_decoder(name, flags, audio_config.as_deref());
         let format = match (framing, first_audio) {
             (Some(framing), Some(first)) => AudioFormat::Frames {
                 framing,
                 first,
                 config: audio_config,
             },
+            (None, Some(_)) if decoder.is_some() => AudioFormat::Units,
             _ => AudioFormat::Other,
         };
         let origin = tags
@@ -333,6 +364,7 @@ impl Flv {
             },
             audio: vec![AudioStream {
                 format,
+                decoder,
                 codec: name.into(),
                 language: String::new(),
                 title: String::new(),
@@ -343,6 +375,7 @@ impl Flv {
             scan: None,
             chapters: Vec::new(),
             duration,
+            precision: MS,
         };
         Ok((
             Self {
@@ -384,7 +417,7 @@ impl Demux for Flv {
         &self.times
     }
 
-    fn read(&mut self, number: usize, _audio: usize) -> Result<Read> {
+    fn read(&mut self, number: usize, video: bool, audio: Option<usize>) -> Result<Read> {
         let from = self.cut_tags[number];
         let to = self
             .cut_tags
@@ -412,7 +445,7 @@ impl Demux for Flv {
             let tag = self.tags[index];
             let time = (tag.time - self.base) * MS;
             match tag.kind {
-                Kind::Video if (from..to).contains(&index) => {
+                Kind::Video if video && (from..to).contains(&index) => {
                     let data = read_tag(&mut self.file, tag)?;
                     let VideoTag::Frame {
                         composition,
@@ -428,7 +461,7 @@ impl Demux for Flv {
                         key: tag.key,
                     });
                 }
-                Kind::Audio if (number == 0 || time >= start) && time < end => {
+                Kind::Audio if audio.is_some() && (number == 0 || time >= start) && time < end => {
                     let data = read_tag(&mut self.file, tag)?;
                     let AudioTag::Frame(_, _, skip) = audio_tag(&data)? else {
                         continue;

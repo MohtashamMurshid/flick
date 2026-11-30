@@ -14,6 +14,7 @@ pub struct Video {
     pub frame_ns: Option<u64>,
 }
 
+#[derive(Clone, Debug)]
 pub struct Audio {
     pub codec: [u8; 4],
     pub config: Vec<u8>,
@@ -116,12 +117,23 @@ impl Boxes {
     }
 }
 
+/// The initialization segment for video and audio in one stream.
+#[cfg(test)]
 pub fn init(video: &Video, audio: &Audio, audio_start: i64) -> Vec<u8> {
-    let opus = audio.codec == *b"Opus";
-    let timescale = if opus { audio.rate } else { 1000 };
-    let trim = opus.then(|| {
+    init_parts(Some(video), Some((audio, audio_start)))
+}
+
+/// The initialization segment for a stream of video or of audio alone,
+/// or both: track 1 is the video and track 2 the audio, in either case.
+pub fn init_parts(video: Option<&Video>, audio: Option<(&Audio, i64)>) -> Vec<u8> {
+    let opus = audio.is_some_and(|(audio, _)| audio.codec == *b"Opus");
+    let timescale = match audio {
+        Some((audio, _)) if opus => audio.rate,
+        _ => 1000,
+    };
+    let trim = audio.filter(|_| opus).map(|(audio, start)| {
         let pre_skip = u16::from_be_bytes([audio.config[2], audio.config[3]]);
-        audio_start as u64 + u64::from(pre_skip)
+        start as u64 + u64::from(pre_skip)
     });
     let mut b = Boxes::default();
     b.atom(b"ftyp", |b| b.bytes(b"iso6\0\0\0\0iso6mp41"));
@@ -137,12 +149,17 @@ pub fn init(video: &Video, audio: &Audio, audio_start: i64) -> Vec<u8> {
             b.zero(24);
             b.u32(3);
         });
-        track(b, 1, VIDEO_TIMESCALE, Some(video), None, |b| {
-            video_entry(b, video)
-        });
-        track(b, 2, audio.rate, None, trim, |b| audio_entry(b, audio));
+        if let Some(video) = video {
+            track(b, 1, VIDEO_TIMESCALE, Some(video), None, |b| {
+                video_entry(b, video)
+            });
+        }
+        if let Some((audio, _)) = audio {
+            track(b, 2, audio.rate, None, trim, |b| audio_entry(b, audio));
+        }
         b.atom(b"mvex", |b| {
-            for id in [1, 2] {
+            let ids = [video.map(|_| 1), audio.map(|_| 2)];
+            for id in ids.into_iter().flatten() {
                 b.full(b"trex", 0, 0, |b| {
                     b.u32(id);
                     b.u32(1);
@@ -330,6 +347,7 @@ impl Boxes {
     }
 }
 
+#[cfg(test)]
 pub fn fragment(
     sequence: u32,
     video: &[Sample],
@@ -338,11 +356,56 @@ pub fn fragment(
     audio_samples: u32,
     seek_preroll: Option<u32>,
 ) -> Result<Vec<u8>> {
-    let (video_base, timings) = video_timing(video.iter().map(|sample| sample.pts), video_end)?;
-    let audio_base = audio
-        .first()
-        .map(|sample| u64::try_from(sample.pts))
-        .transpose()?;
+    fragment_parts(
+        sequence,
+        Some((video, video_end)),
+        Some(AudioRun {
+            samples: audio,
+            last: audio_samples,
+            seek_preroll,
+            start: None,
+        }),
+    )
+}
+
+/// A fragment's audio: its samples, the last one's duration, and where
+/// the fragment starts in audio ticks when it may have no samples (an
+/// audio rendition past the end of its track).
+pub struct AudioRun<'a> {
+    pub samples: &'a [Sample],
+    pub last: u32,
+    pub seek_preroll: Option<u32>,
+    pub start: Option<i64>,
+}
+
+/// A fragment with video, audio, or both, as track 1 and track 2.
+pub fn fragment_parts(
+    sequence: u32,
+    video: Option<(&[Sample], i64)>,
+    audio_run: Option<AudioRun<'_>>,
+) -> Result<Vec<u8>> {
+    let (video, video_end) = video.unwrap_or((&[], 0));
+    let timings = if video.is_empty() {
+        None
+    } else {
+        Some(video_timing(
+            video.iter().map(|sample| sample.pts),
+            video_end,
+        )?)
+    };
+    let (audio, audio_samples, seek_preroll, empty_start) = match &audio_run {
+        Some(run) => (run.samples, run.last, run.seek_preroll, run.start),
+        None => (&[][..], 0, None, None),
+    };
+    let audio_base = match (audio.first(), empty_start) {
+        (Some(sample), _) => Some(u64::try_from(sample.pts)?),
+        (None, Some(start)) => Some(u64::try_from(start)?),
+        (None, None) => None,
+    };
+    ensure!(
+        timings.is_some() || audio_base.is_some(),
+        "Fragment contains no media"
+    );
     let audio_durations = audio
         .windows(2)
         .map(|pair| {
@@ -362,21 +425,24 @@ pub fn fragment(
     let mut b = Boxes::default();
     let mut video_offset = 0;
     let mut audio_offset = 0;
+    let has_video = timings.is_some();
     b.atom(b"moof", |b| {
         b.full(b"mfhd", 0, 0, |b| b.u32(sequence));
-        track_fragment(b, 1, video_base, |b| {
-            b.full(b"trun", 1, 0x0f01, |b| {
-                b.u32(video.len() as u32);
-                video_offset = b.0.len();
-                b.zero(4);
-                for (sample, timing) in video.iter().zip(timings) {
-                    b.u32(timing.duration);
-                    b.u32(sample.data.len() as u32);
-                    b.u32(if sample.key { 0x0200_0000 } else { 0x0101_0000 });
-                    b.bytes(&timing.composition.to_be_bytes());
-                }
+        if let Some((video_base, timings)) = timings {
+            track_fragment(b, 1, video_base, |b| {
+                b.full(b"trun", 1, 0x0f01, |b| {
+                    b.u32(video.len() as u32);
+                    video_offset = b.0.len();
+                    b.zero(4);
+                    for (sample, timing) in video.iter().zip(timings) {
+                        b.u32(timing.duration);
+                        b.u32(sample.data.len() as u32);
+                        b.u32(if sample.key { 0x0200_0000 } else { 0x0101_0000 });
+                        b.bytes(&timing.composition.to_be_bytes());
+                    }
+                });
             });
-        });
+        }
         if let Some(base) = audio_base {
             track_fragment(b, 2, base, |b| {
                 b.full(b"trun", 0, 0x0301, |b| {
@@ -396,7 +462,9 @@ pub fn fragment(
     });
     let data_start = b.0.len() + 8;
     let video_bytes: usize = video.iter().map(|sample| sample.data.len()).sum();
-    b.patch_u32(video_offset, u32::try_from(data_start)?);
+    if has_video {
+        b.patch_u32(video_offset, u32::try_from(data_start)?);
+    }
     if audio_base.is_some() {
         b.patch_u32(audio_offset, u32::try_from(data_start + video_bytes)?);
     }

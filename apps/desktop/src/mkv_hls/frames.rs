@@ -1,7 +1,10 @@
 //! Audio frames in the byte streams MPEG-TS, AVI and FLV carry: AAC in
 //! ADTS or in LATM (as DVB-T2 broadcasts send it), MPEG audio (MP3 and
 //! MP2), AC-3 and E-AC-3. Each frame becomes one MP4 sample; the header
-//! gives its size, duration and sample entry.
+//! gives its size, duration and sample entry. DTS and Dolby TrueHD (and
+//! E-AC-3 with dependent substreams) have no sample entry AVPlayer plays;
+//! their frames are split here for the audio transcoder, which decodes
+//! them to PCM.
 
 use super::mp4::Audio;
 use super::nal::Bits;
@@ -20,6 +23,161 @@ pub enum Framing {
     /// AAC in LATM, in LOAS frames: the payload is copied out of a
     /// bitstream that can carry its configuration.
     Latm,
+    /// DTS core frames and DTS-HD extension substreams (decoded only).
+    Dts,
+    /// Dolby TrueHD and MLP access units (decoded only).
+    TrueHd,
+}
+
+const DTS_CORE: [u8; 4] = [0x7f, 0xfe, 0x80, 0x01];
+const DTS_SUBSTREAM: [u8; 4] = [0x64, 0x58, 0x20, 0x25];
+
+/// A DTS core frame, or a DTS-HD extension substream (which follows its
+/// core in the same frame, or stands alone in DTS Express and core-less
+/// DTS-HD). A substream gives no rate or duration of its own.
+pub fn dts(data: &[u8]) -> Result<Frame> {
+    if data.starts_with(&DTS_SUBSTREAM) {
+        ensure!(data.len() >= 10, "Truncated DTS-HD substream header");
+        let mut bits = Bits::new(&data[4..]);
+        bits.u(8)?; // user defined
+        bits.u(2)?; // substream index
+        let wide = bits.bit()?;
+        bits.u(if wide { 12 } else { 8 })?; // header size
+        let len = bits.u(if wide { 20 } else { 16 })? as usize + 1;
+        ensure!(len >= 16, "Invalid DTS-HD substream size");
+        return Ok(Frame {
+            skip: 0,
+            len,
+            samples: 0,
+            rate: 0,
+        });
+    }
+    ensure!(data.len() >= 10, "Truncated DTS header");
+    ensure!(data.starts_with(&DTS_CORE), "Missing DTS sync word");
+    let blocks = (u32::from(data[4] & 1) << 6 | u32::from(data[5] >> 2)) + 1;
+    let len =
+        (usize::from(data[5] & 3) << 12 | usize::from(data[6]) << 4 | usize::from(data[7] >> 4))
+            + 1;
+    const RATES: [u32; 16] = [
+        0, 8000, 16000, 32000, 0, 0, 11025, 22050, 44100, 0, 0, 12000, 24000, 48000, 0, 0,
+    ];
+    let rate = RATES[usize::from((data[8] >> 2) & 15)];
+    ensure!(
+        blocks >= 6 && len >= 96 && rate != 0,
+        "Invalid DTS core header"
+    );
+    Ok(Frame {
+        skip: 0,
+        len,
+        samples: blocks * 32,
+        rate,
+    })
+}
+
+/// A Dolby TrueHD or MLP access unit. Only one with a major sync tells
+/// the rate and duration; the others give their length.
+pub fn truehd(data: &[u8]) -> Result<Frame> {
+    ensure!(data.len() >= 4, "Truncated TrueHD access unit");
+    let len = (usize::from(data[0] & 15) << 8 | usize::from(data[1])) * 2;
+    ensure!(len >= 8, "Invalid TrueHD access unit length");
+    let code = match data.get(4..8) {
+        Some([0xf8, 0x72, 0x6f, 0xba]) => data.get(8).map(|byte| byte >> 4),
+        Some([0xf8, 0x72, 0x6f, 0xbb]) => data.get(9).map(|byte| byte >> 4),
+        _ => None,
+    };
+    let (rate, samples) = match code {
+        Some(code) => {
+            ensure!(code & 7 <= 4, "Invalid TrueHD rate");
+            let base = if code & 8 == 0 { 48000 } else { 44100 };
+            (base << (code & 7), 40 << (code & 7))
+        }
+        None => (0, 0),
+    };
+    Ok(Frame {
+        skip: 0,
+        len,
+        samples,
+        rate,
+    })
+}
+
+/// Whether a TrueHD or MLP access unit starts with a major sync, from
+/// which a decoder can start.
+pub fn major_sync(data: &[u8]) -> bool {
+    matches!(data.get(4..8), Some([0xf8, 0x72, 0x6f, 0xba | 0xbb]))
+}
+
+/// Whether `frame` belongs in one packet with the frame before it: a
+/// DTS-HD extension substream after its core, or an E-AC-3 dependent
+/// substream (the back channels of 7.1) after its independent one.
+pub fn continues(framing: Framing, previous: &[u8], frame: &[u8]) -> bool {
+    match framing {
+        Framing::Dts => previous.starts_with(&DTS_CORE) && frame.starts_with(&DTS_SUBSTREAM),
+        Framing::Dolby => is_dependent(frame),
+        _ => false,
+    }
+}
+
+/// An E-AC-3 dependent substream frame.
+pub fn is_dependent(frame: &[u8]) -> bool {
+    frame.len() > 5
+        && frame[0] == 0x0b
+        && frame[1] == 0x77
+        && frame[5] >> 3 > 10
+        && frame[2] >> 6 == 1
+}
+
+/// What a Blu-ray LPCM PES payload's four-byte header says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lpcm {
+    /// Bytes of samples after the header.
+    pub payload: usize,
+    pub channels: u16,
+    pub rate: u32,
+    pub bits: u16,
+}
+
+impl Lpcm {
+    /// Sample frames in the payload: channels are stored in pairs (an odd
+    /// count has an empty one), 20-bit samples in three bytes.
+    #[cfg(test)]
+    pub fn samples(&self) -> usize {
+        let stored = usize::from(self.channels.div_ceil(2) * 2);
+        self.payload / (stored * if self.bits == 16 { 2 } else { 3 })
+    }
+}
+
+pub fn lpcm(data: &[u8]) -> Result<Lpcm> {
+    ensure!(data.len() >= 4, "Truncated LPCM header");
+    let channels = match data[2] >> 4 {
+        1 => 1,
+        3 => 2,
+        4 | 5 => 3,
+        6 | 7 => 4,
+        8 => 5,
+        9 => 6,
+        10 => 7,
+        11 => 8,
+        _ => bail!("Reserved LPCM channel assignment"),
+    };
+    let rate = match data[2] & 15 {
+        1 => 48000,
+        4 => 96000,
+        5 => 192000,
+        _ => bail!("Reserved LPCM sample rate"),
+    };
+    let bits = match data[3] >> 6 {
+        1 => 16,
+        2 => 20,
+        3 => 24,
+        _ => bail!("Reserved LPCM sample size"),
+    };
+    Ok(Lpcm {
+        payload: usize::from(u16::from_be_bytes([data[0], data[1]])),
+        channels,
+        rate,
+        bits,
+    })
 }
 
 const AAC_RATES: [u32; 13] = [
@@ -233,6 +391,8 @@ pub fn frame(framing: Framing, data: &[u8]) -> Result<Frame> {
         Framing::Mpeg => Ok(mpeg(data)?.frame),
         Framing::Dolby => dolby(data),
         Framing::Latm => loas(data),
+        Framing::Dts => dts(data),
+        Framing::TrueHd => truehd(data),
         Framing::Raw => bail!("Raw frames have no header"),
     }
 }
@@ -433,13 +593,19 @@ pub fn latm_config(data: &[u8]) -> Result<Latm> {
 }
 
 /// Finds the next frame start, checking that another follows it (or that
-/// the data ends with it) to avoid false sync words.
+/// the data ends with it) to avoid false sync words. TrueHD can only start
+/// at a major sync. Rates are compared where both frames give one.
 pub fn resync(framing: Framing, data: &[u8]) -> Option<usize> {
     (0..data.len()).find(|&at| {
+        if framing == Framing::TrueHd && !major_sync(&data[at..]) {
+            return false;
+        }
         frame(framing, &data[at..]).is_ok_and(|first| {
             let next = at + first.len;
             next >= data.len()
-                || frame(framing, &data[next..]).is_ok_and(|second| second.rate == first.rate)
+                || frame(framing, &data[next..]).is_ok_and(|second| {
+                    second.rate == first.rate || second.rate == 0 || first.rate == 0
+                })
                 || data.len() - next < 7
         })
     })
@@ -484,7 +650,13 @@ pub fn sample_entry(framing: Framing, first: &[u8], config: Option<&[u8]>) -> Re
             let mux = latm_config(first)?;
             (*b"mp4a", mux.config, mux.channels, mux.rate, mux.samples)
         }
+        Framing::Dts | Framing::TrueHd => bail!("DTS and TrueHD are decoded, not copied"),
         Framing::Dolby => {
+            let len = dolby(first)?.len;
+            ensure!(
+                !first.get(len..).is_some_and(is_dependent),
+                "E-AC-3 with dependent substreams is decoded, not copied"
+            );
             let bsid = first.get(5).context("Truncated AC-3 header")? >> 3;
             if bsid <= 10 {
                 let (config, rate) = super::codecs::ac3(first)?;
@@ -654,6 +826,135 @@ mod tests {
                 rate: 48000
             }
         );
+    }
+
+    /// A DTS core header: 5.1 at 48 kHz, 16 blocks (512 samples), 2013 bytes.
+    const DTS_HEADER: [u8; 10] = [0x7f, 0xfe, 0x80, 0x01, 0xfc, 0x3c, 0x7d, 0xc2, 0x74, 0];
+    /// A DTS-HD extension substream header: 1000 bytes, short header.
+    const DTS_HD_HEADER: [u8; 10] = [0x64, 0x58, 0x20, 0x25, 0, 0x01, 0xe0, 0x7c, 0xe0, 0];
+
+    #[test]
+    fn dts_cores_and_extension_substreams_give_their_sizes() {
+        assert_eq!(
+            dts(&DTS_HEADER).unwrap(),
+            Frame {
+                skip: 0,
+                len: 2013,
+                samples: 512,
+                rate: 48000
+            }
+        );
+        assert_eq!(dts(&DTS_HD_HEADER).unwrap().len, 1000);
+        assert_eq!(dts(&DTS_HD_HEADER).unwrap().rate, 0);
+        // The wide header: 12-bit header size, 20-bit frame size 70000.
+        let size = 69_999u32;
+        let mut wide = vec![0x64, 0x58, 0x20, 0x25, 0];
+        let bits = (1u64 << 32) | (0x0ff << 20) | u64::from(size);
+        // Two index bits, the flag, 12 + 20 bits: 35 bits, left aligned.
+        let packed = bits << (64 - 35);
+        wide.extend_from_slice(&packed.to_be_bytes()[..5]);
+        assert_eq!(dts(&wide).unwrap().len, 70_000);
+        let mut bad = DTS_HEADER;
+        bad[8] = 0; // a reserved rate
+        assert!(dts(&bad).is_err());
+        assert!(dts(&[0x7f, 0xfe, 0x80, 0x01]).is_err());
+        // An extension substream continues its core; a core starts anew.
+        assert!(continues(Framing::Dts, &DTS_HEADER, &DTS_HD_HEADER));
+        assert!(!continues(Framing::Dts, &DTS_HD_HEADER, &DTS_HD_HEADER));
+        assert!(!continues(Framing::Dts, &DTS_HEADER, &DTS_HEADER));
+        assert!(sample_entry(Framing::Dts, &DTS_HEADER, None).is_err());
+    }
+
+    #[test]
+    fn truehd_access_units_give_lengths_and_major_sync_rates() {
+        // 64 bytes, with a major sync at 48 kHz.
+        let major = [0x50, 0x20, 0, 0, 0xf8, 0x72, 0x6f, 0xba, 0x00, 0];
+        assert_eq!(
+            truehd(&major).unwrap(),
+            Frame {
+                skip: 0,
+                len: 64,
+                samples: 40,
+                rate: 48000
+            }
+        );
+        assert!(major_sync(&major));
+        let mut fast = major;
+        fast[8] = 0x10;
+        assert_eq!(
+            (truehd(&fast).unwrap().rate, truehd(&fast).unwrap().samples),
+            (96000, 80)
+        );
+        fast[8] = 0x80;
+        assert_eq!(truehd(&fast).unwrap().rate, 44100);
+        // MLP's rate is a byte later.
+        let mlp = [0x50, 0x20, 0, 0, 0xf8, 0x72, 0x6f, 0xbb, 0x00, 0x20];
+        assert_eq!(truehd(&mlp).unwrap().rate, 192_000);
+        // Without a major sync: a length only, and no place to start.
+        let plain = [0x40, 0x10, 0, 0, 1, 2, 3, 4];
+        assert_eq!(truehd(&plain).unwrap().len, 32);
+        assert_eq!(truehd(&plain).unwrap().rate, 0);
+        assert!(!major_sync(&plain));
+        let mut stream = vec![9, 9, 9];
+        stream.extend_from_slice(&plain);
+        stream.resize(3 + 32, 0);
+        let mut unit = major.to_vec();
+        unit.resize(64, 0);
+        stream.extend_from_slice(&unit);
+        stream.extend_from_slice(&[0x40, 0x10, 0, 0]);
+        assert_eq!(resync(Framing::TrueHd, &stream), Some(35));
+        assert!(truehd(&[0, 2, 0, 0]).is_err(), "shorter than a header");
+    }
+
+    #[test]
+    fn lpcm_headers_give_channels_rate_and_depth() {
+        // 5.1, 48 kHz, 16-bit: 80 sample frames of 12 bytes.
+        let surround = lpcm(&[0x03, 0xc0, 0x91, 0x40]).unwrap();
+        assert_eq!(
+            surround,
+            Lpcm {
+                payload: 960,
+                channels: 6,
+                rate: 48000,
+                bits: 16
+            }
+        );
+        assert_eq!(surround.samples(), 80);
+        // Mono, 96 kHz, 24-bit: stored as a pair.
+        let mono = lpcm(&[0, 48, 0x14, 0xc0]).unwrap();
+        assert_eq!((mono.channels, mono.rate, mono.bits), (1, 96000, 24));
+        assert_eq!(mono.samples(), 8);
+        // Three channels, 192 kHz, 20-bit in three bytes, padded to four.
+        let three = lpcm(&[0, 72, 0x45, 0x80]).unwrap();
+        assert_eq!((three.channels, three.rate, three.bits), (3, 192000, 20));
+        assert_eq!(three.samples(), 6);
+        // 7.1 and 2/2.
+        assert_eq!(lpcm(&[0, 0, 0xb1, 0xc0]).unwrap().channels, 8);
+        assert_eq!(lpcm(&[0, 0, 0x71, 0x40]).unwrap().channels, 4);
+        assert!(lpcm(&[0, 0, 0x21, 0x40]).is_err(), "reserved assignment");
+        assert!(lpcm(&[0, 0, 0x32, 0x40]).is_err(), "reserved rate");
+        assert!(lpcm(&[0, 0, 0x31, 0x00]).is_err(), "reserved depth");
+        assert!(lpcm(&[0, 0, 0x31]).is_err());
+    }
+
+    #[test]
+    fn eac3_dependent_substreams_join_their_frame_and_are_not_copied() {
+        // A 768-byte independent E-AC-3 frame, then a dependent one.
+        let mut independent = vec![0x0b, 0x77, 0x01, 0x7f, 0x30, 16 << 3];
+        independent.resize(768, 0);
+        let mut dependent = vec![0x0b, 0x77, 0x41, 0x7f, 0x30, 16 << 3];
+        dependent.resize(768, 0);
+        assert!(is_dependent(&dependent));
+        assert!(!is_dependent(&independent));
+        assert!(continues(Framing::Dolby, &independent, &dependent));
+        assert!(!continues(Framing::Dolby, &dependent, &independent));
+        // An AC-3 core with a dependent E-AC-3 substream, as Blu-ray has.
+        let mut ac3 = vec![0x0b, 0x77, 0, 0, 30, 8 << 3];
+        ac3.resize(1792, 0);
+        assert!(continues(Framing::Dolby, &ac3, &dependent));
+        let both = [independent.clone(), dependent].concat();
+        assert!(sample_entry(Framing::Dolby, &both, None).is_err());
+        assert_eq!(resync(Framing::Dolby, &both), Some(0));
     }
 
     #[test]

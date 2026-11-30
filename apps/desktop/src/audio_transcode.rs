@@ -173,6 +173,14 @@ pub struct Chunk {
     pub data: Vec<u8>,
 }
 
+/// Whether decoding can start with `packet`: TrueHD and MLP only from an
+/// access unit with a major sync, where the stream's parameters are;
+/// before one, libavcodec drops what it is sent, and says so.
+fn starts(decoder: &str, packet: &[u8]) -> bool {
+    !matches!(decoder, "truehd" | "mlp")
+        || matches!(packet.get(4..8), Some([0xf8, 0x72, 0x6f, 0xba | 0xbb]))
+}
+
 pub fn ticks(ns: i64, rate: u32) -> i64 {
     let scaled = i128::from(ns) * i128::from(rate);
     ((scaled + scaled.signum() * i128::from(NS_PER_SECOND / 2)) / i128::from(NS_PER_SECOND)) as i64
@@ -302,8 +310,16 @@ impl Transcoder {
         packets.seek(0)?;
         let mut pcm = None;
         let (mut times, mut step, mut offset) = (Vec::new(), 0, 0);
+        let mut sent = false;
         for _ in 0..PROBE_PACKETS {
             let packet = packets.next()?;
+            if !sent
+                && let Some(packet) = &packet
+                && !starts(parameters.decoder, &packet.data)
+            {
+                continue;
+            }
+            sent = true;
             let rate = pcm.as_ref().map_or(parameters.rate, |pcm: &Pcm| pcm.rate);
             decoder.send(
                 packet.as_ref().map(|packet| packet.data.as_slice()),
@@ -400,7 +416,10 @@ impl Transcoder {
                 Some(packet) => {
                     let pts = packet.pts.map(|ns| ticks(ns, rate));
                     // Packets well before the cut need not be decoded.
-                    if !run.sent && pts.is_some_and(|pts| pts < start - preroll) {
+                    if !run.sent
+                        && (pts.is_some_and(|pts| pts < start - preroll)
+                            || !starts(self.parameters.decoder, &packet.data))
+                    {
                         continue;
                     }
                     run.sent = true;
@@ -652,6 +671,20 @@ fn interleave(frame: &Frame<'_>, pcm: &Pcm, skip: usize, out: &mut Vec<u8>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truehd_runs_start_at_a_major_sync() {
+        let major = [0x50, 0x20, 0, 0, 0xf8, 0x72, 0x6f, 0xba];
+        let mlp = [0x50, 0x20, 0, 0, 0xf8, 0x72, 0x6f, 0xbb];
+        let plain = [0x40, 0x10, 0, 0, 1, 2, 3, 4];
+        assert!(starts("truehd", &major));
+        assert!(starts("mlp", &mlp));
+        assert!(!starts("truehd", &plain));
+        assert!(!starts("truehd", &[0x40]));
+        // Other decoders start anywhere.
+        assert!(starts("dca", &plain));
+        assert!(starts("eac3", &[]));
+    }
 
     #[test]
     fn channel_masks_map_to_mp4_speaker_positions() {

@@ -54,6 +54,29 @@ func check(url: URL) throws {
     try wait("playing after seek", player) {
         player.currentTime().seconds > target + 1 && hasPicture()
     }
+    // Audio tracks served as alternate renditions: switch to each in
+    // turn, last first, and play on; then seek after a switch.
+    guard let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .audible),
+          group.options.count > 1 else { return }
+    player.seek(to: CMTime(seconds: item.duration.seconds * 0.2, preferredTimescale: 600))
+    for option in group.options.reversed() {
+        let from = player.currentTime().seconds
+        item.select(option, in: group)
+        try wait("switch to \(option.displayName)", player) {
+            item.currentMediaSelection.selectedMediaOption(in: group) == option
+                && player.currentTime().seconds > from + 1 && hasPicture()
+                && item.tracks.contains { $0.isEnabled && $0.assetTrack?.mediaType == .audio }
+        }
+    }
+    let back = item.duration.seconds * 0.1
+    var done = false
+    player.seek(to: CMTime(seconds: back, preferredTimescale: 600),
+                toleranceBefore: .zero, toleranceAfter: .zero) { finished in done = finished }
+    try wait("seek after a switch", player) { done }
+    try wait("playing after a switch and a seek", player) {
+        player.currentTime().seconds > back + 1 && hasPicture()
+    }
+    print("switched \(group.options.count) audio renditions")
 }
 
 VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)
