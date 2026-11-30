@@ -91,6 +91,13 @@ measure() {
   wait "$pid" 2> /dev/null || true
   sleep 2
   local cpu sway_cpu
+  # A player that never opened a video output only decoded: its figures
+  # would compare nothing, so say so instead.
+  if grep -q 'video output creation failed' "$out/${name// /-}.stderr.log" 2> /dev/null; then
+    echo "::warning::$name showed no picture; see its stderr log"
+    rows+=("| $name | no picture: it could not open a video output here | | |")
+    return
+  fi
   cpu=$(awk -v a="$player_before" -v b="$player_after" -v s="$start" -v e="$end" -v t="$ticks" \
     'BEGIN { printf "%.1f", 100 * (b - a) / t / (e - s) }')
   sway_cpu=$(awk -v a="$sway_before" -v b="$sway_after" -v s="$start" -v e="$end" -v t="$ticks" \
@@ -122,6 +129,9 @@ measure 'Flick, software' "$software/data/logs/flick.log" 'First video presentat
   FLICK_DATA_DIR="$software/data" FLICK_DOWNLOAD_DIR="$software/downloads" FLICK_LOCAL_TRANSFERS=1 \
   FLICK_AUDIO=null "$flick" --new-instance --repeat "$video"
 
+# VLC 3.0 opens Wayland windows only through the old xdg-shell v6 protocol,
+# which current sway no longer offers, and Xwayland is off here, so it may
+# show no picture; the row says so when it does.
 vlc_version=$(cvlc --version 2> /dev/null | head -n 1 | awk '{ print $3 }')
 measure "VLC ${vlc_version:-?}, OpenGL on Wayland" '' '' -- \
   env -u DISPLAY LIBGL_ALWAYS_SOFTWARE=1 cvlc --aout=adummy --loop --no-video-title-show \

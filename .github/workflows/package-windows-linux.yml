@@ -299,9 +299,17 @@ jobs:
         timeout-minutes: 5
         run: |
           sudo apt-get install --no-install-recommends -y \
-            at-spi2-core dbus-daemon libglib2.0-bin mesa-vulkan-drivers python3-pyatspi xauth xvfb
-          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- \
+            at-spi2-core dbus-daemon imagemagick libglib2.0-bin mesa-vulkan-drivers python3-pyatspi xauth xdotool xvfb
+          FLICK_ATSPI_OUT="$RUNNER_TEMP/linux-atspi" xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- \
             /usr/bin/python3 scripts/check-linux-accessibility.py /usr/bin/flick
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-atspi
+          path: ${{ runner.temp }}/linux-atspi
+          if-no-files-found: ignore
+          retention-days: 14
 
       - uses: actions/upload-artifact@v7
         with:
