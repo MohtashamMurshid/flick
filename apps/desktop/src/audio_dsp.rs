@@ -1,6 +1,9 @@
 //! File-based AVPlayer audio processing. Coefficients and history stay on
 //! the render thread. UI edits publish a complete EQ and stereo setting.
 
+// Only macOS's audio tap runs it; elsewhere parts are built for tests.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use crate::player_prefs::{AudioEffects, EQ_BANDS, EQ_LIMIT, StereoMode};
 use std::f64::consts::{LN_2, PI};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
