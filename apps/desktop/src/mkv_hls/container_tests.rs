@@ -701,7 +701,7 @@ fn real_avplayer_plays_sound_alone_when_flick_decodes_the_video() -> Result<()> 
 /// stuffing bytes in its place so nothing moves. Returns how many it took.
 fn strip_audio_pts(ts: &mut [u8], keep: usize) -> usize {
     let (mut seen, mut stripped) = (0, 0);
-    for packet in ts.chunks_exact_mut(188) {
+    for packet in ts.as_chunks_mut::<188>().0 {
         if packet[0] != 0x47 || packet[1] & 0x40 == 0 {
             continue;
         }
