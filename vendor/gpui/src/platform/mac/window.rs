@@ -455,8 +455,18 @@ impl MacWindowState {
                         - traffic_light_position.y
                         - px(close_button_frame.size.height as f32),
                 );
-                let button_spacing =
-                    px((min_button_frame.origin.x - close_button_frame.origin.x) as f32);
+                let mut button_spacing =
+                    px((min_button_frame.origin.x - close_button_frame.origin.x).abs() as f32);
+                // Flick: a mirrored layout puts the buttons at the top right,
+                // close rightmost, as macOS does for right-to-left languages.
+                if crate::mirrored_layout() {
+                    let superview: id = msg_send![close_button, superview];
+                    let container: CGRect = msg_send![superview, bounds];
+                    origin.x = px(container.size.width as f32)
+                        - traffic_light_position.x
+                        - px(close_button_frame.size.width as f32);
+                    button_spacing = -button_spacing;
+                }
 
                 close_button_frame.origin = CGPoint::new(origin.x.into(), origin.y.into());
                 let _: () = msg_send![close_button, setFrame: close_button_frame];

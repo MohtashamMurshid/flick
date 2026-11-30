@@ -189,10 +189,17 @@ impl AssetSource for Assets {
 }
 
 pub fn icon(name: &'static str, size: f32, color: impl Into<Hsla>) -> Svg {
-    svg()
+    let icon = svg()
         .path(format!("icons/{}{name}.svg", icon_set().dir()))
         .size(px(size))
-        .text_color(color)
+        .text_color(color);
+    // A mirrored layout points "back" to the right, as the reading order
+    // runs. Media controls keep their direction.
+    if name == "arrow-left" && gpui::mirrored_layout() {
+        icon.with_transformation(gpui::Transformation::scale(gpui::size(-1., 1.)))
+    } else {
+        icon
+    }
 }
 
 #[cfg(test)]

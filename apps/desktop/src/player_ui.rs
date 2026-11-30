@@ -2117,6 +2117,7 @@ impl Flick {
                 .child(
                     v_flex()
                         .id("player-hud")
+                        .keep_left_to_right()
                         .w(relative(0.72))
                         .max_w(px(640.))
                         .px_4()
@@ -2174,6 +2175,7 @@ impl Flick {
                 let title = self.playing_title();
                 v_flex()
                     .id("player-bar")
+                    .keep_left_to_right()
                     .absolute()
                     .bottom_0()
                     .left_0()
@@ -2251,6 +2253,7 @@ impl Flick {
             }
             Style::Gnome => h_flex()
                 .id("player-osd")
+                .keep_left_to_right()
                 .absolute()
                 .bottom(px(12.))
                 .left(px(12.))
@@ -2287,6 +2290,7 @@ impl Flick {
                 .child(
                     h_flex()
                         .id("player-bar")
+                        .keep_left_to_right()
                         .w_full()
                         .max_w(px(920.))
                         .h(px(60.))
@@ -2328,6 +2332,7 @@ impl Flick {
                 .child(
                     v_flex()
                         .id("player-bar")
+                        .keep_left_to_right()
                         .w(relative(0.72))
                         .max_w(px(760.))
                         .px_4()
@@ -2378,6 +2383,7 @@ impl Flick {
                 .child(
                     h_flex()
                         .id("player-bar")
+                        .keep_left_to_right()
                         .w(relative(0.76))
                         .max_w(px(820.))
                         .h(px(44.))
@@ -2412,6 +2418,7 @@ impl Flick {
             // the surface color, the seekbar across the top, then the buttons.
             Style::PostHog => v_flex()
                 .id("player-bar")
+                .keep_left_to_right()
                 .absolute()
                 .bottom_0()
                 .left_0()

@@ -156,6 +156,9 @@ pub struct Style {
     pub scrollbar_width: AbsoluteLength,
     /// Whether both x and y axis should be scrollable at the same time.
     pub allow_concurrent_scroll: bool,
+    /// Flick: whether this element's descendants stay left to right when the
+    /// layout is mirrored, as media controls and timelines do.
+    pub keep_left_to_right: bool,
     /// Whether scrolling should be restricted to the axis indicated by the mouse wheel.
     ///
     /// This means that:
@@ -348,6 +351,21 @@ pub enum TextAlign {
     Right,
 }
 
+impl TextStyle {
+    /// Flick: the alignment to paint with, left and right swapped while the
+    /// layout is mirrored, unless the text keeps left to right.
+    pub fn text_align_in_layout_direction(&self) -> TextAlign {
+        if self.keep_left_to_right || !crate::mirrored_layout() {
+            return self.text_align;
+        }
+        match self.text_align {
+            TextAlign::Left => TextAlign::Right,
+            TextAlign::Right => TextAlign::Left,
+            align => align,
+        }
+    }
+}
+
 /// The properties that can be used to style text in GPUI
 #[derive(Refineable, Clone, Debug, PartialEq)]
 #[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -396,6 +414,10 @@ pub struct TextStyle {
 
     /// The number of lines to display before truncating the text
     pub line_clamp: Option<usize>,
+
+    /// Flick: set inside an element that keeps its contents left to right
+    /// in a mirrored layout, so its text keeps its alignment too.
+    pub keep_left_to_right: bool,
 }
 
 impl Default for TextStyle {
@@ -417,6 +439,7 @@ impl Default for TextStyle {
             text_overflow: None,
             text_align: TextAlign::default(),
             line_clamp: None,
+            keep_left_to_right: false,
         }
     }
 }
@@ -738,6 +761,7 @@ impl Default for Style {
                 y: Overflow::Visible,
             },
             allow_concurrent_scroll: false,
+            keep_left_to_right: false,
             restrict_scroll_to_axis: false,
             scrollbar_width: AbsoluteLength::default(),
             position: Position::Relative,

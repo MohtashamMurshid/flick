@@ -31,6 +31,10 @@ pub struct TaffyLayoutEngine {
     taffy: TaffyTree<NodeContext>,
     absolute_layout_bounds: FxHashMap<LayoutId, Bounds<Pixels>>,
     computed_layouts: FxHashSet<LayoutId>,
+    // Flick: nodes whose descendants stay left to right in a mirrored
+    // layout, and whether each node asked about is inside one.
+    left_to_right: FxHashSet<LayoutId>,
+    inside_left_to_right: FxHashMap<LayoutId, bool>,
 }
 
 const EXPECT_MESSAGE: &str = "we should avoid taffy layout errors by construction if possible";
@@ -43,6 +47,8 @@ impl TaffyLayoutEngine {
             taffy,
             absolute_layout_bounds: FxHashMap::default(),
             computed_layouts: FxHashSet::default(),
+            left_to_right: FxHashSet::default(),
+            inside_left_to_right: FxHashMap::default(),
         }
     }
 
@@ -50,6 +56,8 @@ impl TaffyLayoutEngine {
         self.taffy.clear();
         self.absolute_layout_bounds.clear();
         self.computed_layouts.clear();
+        self.left_to_right.clear();
+        self.inside_left_to_right.clear();
     }
 
     pub fn request_layout(
@@ -61,7 +69,7 @@ impl TaffyLayoutEngine {
     ) -> LayoutId {
         let taffy_style = style.to_taffy(rem_size, scale_factor);
 
-        if children.is_empty() {
+        let id: LayoutId = if children.is_empty() {
             self.taffy
                 .new_leaf(taffy_style)
                 .expect(EXPECT_MESSAGE)
@@ -72,7 +80,28 @@ impl TaffyLayoutEngine {
                 .new_with_children(taffy_style, LayoutId::to_taffy_slice(children))
                 .expect(EXPECT_MESSAGE)
                 .into()
+        };
+        if style.keep_left_to_right {
+            self.left_to_right.insert(id);
         }
+        id
+    }
+
+    /// Flick: whether `id` or an ancestor keeps its contents left to right.
+    fn is_inside_left_to_right(&mut self, id: LayoutId) -> bool {
+        if self.left_to_right.is_empty() {
+            return false;
+        }
+        if let Some(&inside) = self.inside_left_to_right.get(&id) {
+            return inside;
+        }
+        let inside = self.left_to_right.contains(&id)
+            || self
+                .taffy
+                .parent(id.0)
+                .is_some_and(|parent| self.is_inside_left_to_right(parent.into()));
+        self.inside_left_to_right.insert(id, inside);
+        inside
     }
 
     pub fn request_measured_layout(
@@ -250,12 +279,33 @@ impl TaffyLayoutEngine {
 
         if let Some(parent_id) = self.taffy.parent(id.0) {
             let parent_bounds = self.layout_bounds(parent_id.into(), scale_factor);
+            // Flick: in a mirrored layout each element sits as far from its
+            // parent's right edge as Taffy placed it from the left.
+            if mirrored_layout() && !self.is_inside_left_to_right(parent_id.into()) {
+                bounds.origin.x = parent_bounds.size.width - bounds.origin.x - bounds.size.width;
+            }
             bounds.origin += parent_bounds.origin;
         }
         self.absolute_layout_bounds.insert(id, bounds);
 
         bounds
     }
+}
+
+static MIRRORED_LAYOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Flick: lays out every window mirrored, as right-to-left languages expect.
+/// Each element is placed as far from its parent's right edge as it would be
+/// from the left, so rows run right to left, padding and margins swap sides,
+/// and left-aligned text aligns right. Text, images, and custom painting
+/// keep their own orientation. Takes effect from the next frame.
+pub fn set_mirrored_layout(mirrored: bool) {
+    MIRRORED_LAYOUT.store(mirrored, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Flick: whether windows are laid out mirrored; see [`set_mirrored_layout`].
+pub fn mirrored_layout() -> bool {
+    MIRRORED_LAYOUT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A unique identifier for a layout node, generated when requesting a layout from Taffy

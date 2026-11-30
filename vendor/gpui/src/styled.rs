@@ -32,6 +32,18 @@ pub trait Styled: Sized {
     gpui_macros::border_style_methods!();
     gpui_macros::box_shadow_style_methods!();
 
+    /// Flick: keeps this element's contents left to right when the layout
+    /// is mirrored for a right-to-left language. The element itself is still
+    /// placed by the mirrored layout. For media controls and timelines, whose
+    /// direction is that of time rather than of reading.
+    fn keep_left_to_right(mut self) -> Self {
+        self.style().keep_left_to_right = Some(true);
+        self.text_style()
+            .get_or_insert_with(Default::default)
+            .keep_left_to_right = Some(true);
+        self
+    }
+
     /// Sets the display type of the element to `block`.
     /// [Docs](https://tailwindcss.com/docs/display)
     fn block(mut self) -> Self {

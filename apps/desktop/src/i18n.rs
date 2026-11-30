@@ -143,6 +143,25 @@ pub fn init(preference: Language) {
     });
 }
 
+/// Whether the interface language is written right to left, so windows are
+/// laid out mirrored, as on a system set to that language.
+/// `FLICK_LAYOUT=rtl` or `ltr` overrides it.
+pub fn right_to_left() -> bool {
+    match std::env::var("FLICK_LAYOUT").as_deref() {
+        Ok("rtl") => return true,
+        Ok("ltr") => return false,
+        _ => {}
+    }
+    is_right_to_left(ACTIVE.get().copied().unwrap_or_default().tag())
+}
+
+fn is_right_to_left(tag: &str) -> bool {
+    matches!(
+        tag.split('-').next().unwrap_or_default(),
+        "ar" | "ckb" | "dv" | "fa" | "he" | "ks" | "ps" | "sd" | "ug" | "ur" | "yi"
+    )
+}
+
 /// The interface language as the two-letter ISO 639-1 code a DVD's menus
 /// are chosen by.
 pub fn dvd_language() -> &'static str {
@@ -341,6 +360,29 @@ mod tests {
     use std::collections::BTreeSet;
     use std::fs;
     use std::path::Path;
+
+    #[test]
+    fn right_to_left_languages_mirror_the_layout() {
+        for language in [
+            Language::Arabic,
+            Language::Hebrew,
+            Language::Persian,
+            Language::Urdu,
+            Language::Uyghur,
+        ] {
+            assert!(is_right_to_left(language.tag()), "{}", language.tag());
+        }
+        for language in [
+            Language::English,
+            Language::System,
+            Language::Swahili,
+            Language::Amharic,
+        ] {
+            assert!(!is_right_to_left(language.tag()), "{}", language.tag());
+        }
+        assert!(is_right_to_left("ks-Arab"));
+        assert!(!is_right_to_left("ca-ES-valencia"));
+    }
 
     fn collect_calls(tokens: TokenStream, keys: &mut BTreeSet<String>) {
         let mut tokens = tokens.into_iter().peekable();

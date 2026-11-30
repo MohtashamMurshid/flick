@@ -201,6 +201,10 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
+        // The language decides the layout direction before any window opens,
+        // so the first frame and the traffic lights are already mirrored.
+        i18n::init(store::Store::load().data.appearance.language);
+        gpui::set_mirrored_layout(i18n::right_to_left());
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
