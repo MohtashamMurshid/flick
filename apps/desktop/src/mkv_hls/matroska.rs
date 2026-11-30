@@ -229,8 +229,8 @@ impl Index {
         Ok(index)
     }
 
-    pub fn subtitle_scan(&self) -> super::SubtitleScan {
-        super::SubtitleScan {
+    pub fn subtitle_scan(&self) -> super::subtitles::SubtitleScan {
+        super::subtitles::SubtitleScan {
             scale: self.scale,
             first_cluster: self.first_cluster,
             segment_data: self.segment_data,

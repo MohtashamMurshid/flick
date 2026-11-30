@@ -285,6 +285,9 @@ fn audio_entry(b: &mut Boxes, audio: &Audio) {
             b"ac-3" => b.atom(b"dac3", |b| b.bytes(&audio.config)),
             b"ec-3" => b.atom(b"dec3", |b| b.bytes(&audio.config)),
             b"Opus" => b.atom(b"dOps", |b| b.bytes(&audio.config)),
+            // QuickTime's MPEG audio entries, which AVPlayer takes in
+            // fMP4 HLS where it refuses `mp4a` with object type 0x6B.
+            b".mp3" | b".mp2" => {}
             _ => unreachable!(),
         }
     });

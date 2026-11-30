@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 const FIXTURES: [&str; 4] = ["avc-aac", "hevc-ac3", "avc-eac3", "tracks"];
 
-fn ffmpeg_tool(name: &str) -> PathBuf {
+pub(super) fn ffmpeg_tool(name: &str) -> PathBuf {
     let local = std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|home| home.join(".local/bin").join(name));
@@ -169,7 +169,7 @@ async fn real_mkv_hls_fragments_decode_in_isolation() -> Result<()> {
     Ok(())
 }
 
-fn assert_decodes(path: &Path) -> Result<()> {
+pub(super) fn assert_decodes(path: &Path) -> Result<()> {
     let decoded = Command::new(ffmpeg_tool("ffprobe"))
         .args([
             "-v",
@@ -199,7 +199,7 @@ fn assert_decodes(path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn compile_avplayer_tester(folder: &Path) -> Result<PathBuf> {
+pub(super) fn compile_avplayer_tester(folder: &Path) -> Result<PathBuf> {
     let tester = folder.join("avplayer-hls");
     let compile = Command::new("xcrun")
         .args(["swiftc", "-o"])
@@ -239,7 +239,7 @@ fn real_mkv_hls_avplayer_plays_seeks_and_resumes() -> Result<()> {
     Ok(())
 }
 
-fn run_ffmpeg(args: &[&str], input: Option<&Path>, output: &Path) -> Result<()> {
+pub(super) fn run_ffmpeg(args: &[&str], input: Option<&Path>, output: &Path) -> Result<()> {
     let mut cmd = Command::new(ffmpeg_tool("ffmpeg"));
     cmd.args(["-nostdin", "-v", "error"]);
     if let Some(input) = input {

@@ -66,6 +66,7 @@ librqbit.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+memchr = "2"
 tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

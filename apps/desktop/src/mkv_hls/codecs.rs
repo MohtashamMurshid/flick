@@ -362,7 +362,7 @@ fn legacy_aac(id: &str, rate: u32, output: u32, channels: u16) -> Result<Vec<u8>
 
 const AC3_RATES: [u32; 3] = [48000, 44100, 32000];
 
-fn ac3(frame: &[u8]) -> Result<(Vec<u8>, u32)> {
+pub(super) fn ac3(frame: &[u8]) -> Result<(Vec<u8>, u32)> {
     let mut b = Bits::new(frame);
     ensure!(b.get(16)? == 0x0b77, "Missing AC-3 sync word");
     b.get(16)?; // crc1

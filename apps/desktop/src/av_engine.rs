@@ -191,12 +191,17 @@ fn action(args: &[&str]) -> Action {
     }
 }
 
+/// Whether AVPlayer gets `path` remuxed to HLS rather than as a file.
 pub fn uses_hls(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("mkv") || extension.eq_ignore_ascii_case("webm")
-        })
+    #[cfg(target_os = "macos")]
+    {
+        crate::mkv_hls::remuxes(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 /// The engine slot in the player proxy.
@@ -631,7 +636,7 @@ impl Native {
             if self.is_mkv()
                 && let Some(PlayerEvent::Failed(message)) = events.first()
             {
-                tracing::warn!(%message, "Retrying MKV or WebM playback with libmpv");
+                tracing::warn!(%message, "Retrying remuxed playback with libmpv");
                 self.need_libmpv(None);
                 return Vec::new();
             }
@@ -731,7 +736,7 @@ pub(crate) mod mac {
     use crate::audio_dsp::volume_amplitude;
     use crate::audio_tap::Tap;
     use crate::gpu_present::CGSize;
-    use crate::mkv_hls::{Mkv, Server};
+    use crate::mkv_hls::{Local, Server};
     use crate::native_subtitles::{Subtitles, mov};
     use crate::playback::{Chapter, PlaybackSnapshot, PlayerEvent, Track, VideoLayer};
     use crate::player_prefs::AudioEffects;
@@ -959,11 +964,23 @@ pub(crate) mod mac {
         unsafe { VTIsHardwareDecodeSupported(codec) != 0 }
     }
 
-    fn open_mkv(path: &Path) -> anyhow::Result<Mkv> {
-        let mkv = Mkv::open(path)?;
+    thread_local! {
+        /// The file `can_play` last opened, for `Engine::open` to take
+        /// rather than reading a recording through again.
+        static OPENED: std::cell::RefCell<Option<(PathBuf, Local)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn open_mkv(path: &Path) -> anyhow::Result<Local> {
+        if let Some((opened, mkv)) = OPENED.take()
+            && opened == path
+        {
+            return Ok(mkv);
+        }
+        let mkv = Local::open(path)?;
         anyhow::ensure!(
             hardware_decode_supported(mkv.video_codec()),
-            "VideoToolbox does not support this Matroska video codec"
+            "VideoToolbox does not support this video codec"
         );
         Ok(mkv)
     }
@@ -971,9 +988,12 @@ pub(crate) mod mac {
     pub fn can_play(path: &Path) -> bool {
         if uses_hls(path) {
             match open_mkv(path) {
-                Ok(_) => true,
+                Ok(mkv) => {
+                    OPENED.set(Some((path.to_owned(), mkv)));
+                    true
+                }
                 Err(error) => {
-                    tracing::debug!(%error, "Using libmpv for MKV or WebM");
+                    tracing::debug!(%error, "Using libmpv for a file AVPlayer gets as HLS");
                     false
                 }
             }
@@ -1076,13 +1096,12 @@ pub(crate) mod mac {
             let (mkv, timeline_offset, mut tracks, chapters, mkv_probe, mkv_subtitles) =
                 if uses_hls(path) {
                     let mut mkv = open_mkv(path)?;
-                    let video = mkv
-                        .tracks
+                    let tracks = std::mem::take(mkv.tracks());
+                    let video = tracks
                         .iter()
                         .find(|track| track.kind == "video")
                         .context("Missing MKV video")?;
-                    let audio = mkv
-                        .tracks
+                    let audio = tracks
                         .iter()
                         .find(|track| track.kind == "audio" && track.selected)
                         .context("Missing MKV audio")?;
@@ -1094,7 +1113,7 @@ pub(crate) mod mac {
                             rotation: video.rotation,
                         },
                         fps: mkv.fps(),
-                        bitrate: mkv.bitrate,
+                        bitrate: mkv.bitrate(),
                         video_codec: codec_name(mkv.video_codec()),
                         audio: Some((
                             audio.codec.clone().unwrap_or_default(),
@@ -1102,17 +1121,16 @@ pub(crate) mod mac {
                         )),
                         subtitles: Vec::new(),
                     };
-                    let tracks = std::mem::take(&mut mkv.tracks);
-                    let chapters = std::mem::take(&mut mkv.chapters);
+                    let chapters = mkv.take_chapters();
                     let offset = mkv.time_offset();
-                    let subtitles = (mkv.subtitle_scan(), std::mem::take(&mut mkv.subtitles));
+                    let subtitles = mkv.take_subtitles();
                     (
                         Some(Server::start(mkv)?),
                         offset,
                         tracks,
                         chapters,
                         Some(probe),
-                        Some(subtitles),
+                        subtitles,
                     )
                 } else {
                     (None, 0., Vec::new(), Vec::new(), None, None)
