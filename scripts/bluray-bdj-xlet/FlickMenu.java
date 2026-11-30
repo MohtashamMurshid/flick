@@ -53,16 +53,25 @@ public class FlickMenu implements Xlet, KeyListener, MouseListener, MouseMotionL
             }
             g.setColor(PANEL);
             g.fillRect(240, 200, 1440, 680);
-            g.setColor(Color.white);
-            g.setFont(new Font("SansSerif", Font.BOLD, 72));
-            g.drawString("Flick BD-J menu", 640, 380);
-            g.setFont(new Font("SansSerif", Font.PLAIN, 56));
             for (int i = 0; i < BUTTONS.length; i++) {
                 int[] b = BUTTONS[i];
                 g.setColor(i == selected ? SELECTED : NORMAL);
                 g.fillRect(b[0], b[1], b[2], b[3]);
+            }
+            // Text needs a font libbluray can load: the disc ships none, so
+            // it uses the system's through fontconfig, which some builds of
+            // libbluray lack. The buttons work without their labels.
+            try {
+                g.setColor(Color.white);
+                g.setFont(new Font("SansSerif", Font.BOLD, 72));
+                g.drawString("Flick BD-J menu", 640, 380);
+                g.setFont(new Font("SansSerif", Font.PLAIN, 56));
                 g.setColor(Color.black);
-                g.drawString(LABELS[i], b[0] + 150, b[1] + 100);
+                for (int i = 0; i < BUTTONS.length; i++) {
+                    g.drawString(LABELS[i], BUTTONS[i][0] + 150, BUTTONS[i][1] + 100);
+                }
+            } catch (Throwable e) {
+                System.err.println("FlickMenu: no font for the labels: " + e);
             }
         }
     };

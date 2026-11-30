@@ -1469,6 +1469,8 @@ struct Worker {
     audio: u32,
     subtitle: u32,
     subtitles_on: bool,
+    /// Stream events not yet published.
+    streams_changed: bool,
     discontinuity: bool,
     /// Events that input raised while reading was paused.
     pending: VecDeque<Event>,
@@ -1505,6 +1507,7 @@ impl Worker {
             audio: NO_AUDIO,
             subtitle: NO_PG,
             subtitles_on: false,
+            streams_changed: false,
             discontinuity: true,
             pending: VecDeque::new(),
             titles,
@@ -1552,6 +1555,9 @@ impl Worker {
     }
 
     /// Applies a stream selection event. Returns false for other events.
+    /// libbluray reports one choice in several events (a stream, then
+    /// whether it shows), so they are published together; see
+    /// [`Self::flush_streams`].
     fn stream_event(&mut self, event: Event) -> bool {
         match event.event {
             EVENT_AUDIO_STREAM => self.audio = event.param,
@@ -1559,12 +1565,20 @@ impl Worker {
             EVENT_PG_TEXTST => self.subtitles_on = event.param != 0,
             _ => return false,
         }
-        self.publish_streams();
+        self.streams_changed = true;
         true
+    }
+
+    /// Publishes stream events applied since the last publication.
+    fn flush_streams(&mut self) {
+        if self.streams_changed {
+            self.publish_streams();
+        }
     }
 
     /// Publishes the chosen streams as PIDs of the playing clip.
     fn publish_streams(&mut self) {
+        self.streams_changed = false;
         let clip = self.playlist.clips.get(self.playitem);
         let pid = |streams: Option<&[ClipStream]>, number: u32| {
             let index = usize::try_from(number).ok()?.checked_sub(1)?;
@@ -1717,6 +1731,7 @@ impl Worker {
             while let Some(event) = self.pending.pop_front() {
                 self.event(event)?;
             }
+            self.flush_streams();
             let start = self.disc.time();
             let mut event = Event::default();
             // SAFETY: the buffer has READ bytes; libbluray fills the event.
@@ -1733,6 +1748,7 @@ impl Worker {
                     break;
                 }
             }
+            self.flush_streams();
             ensure!(read >= 0, "libbluray could not read the disc");
             if read > 0 {
                 idle = 0;
@@ -1749,6 +1765,13 @@ impl Worker {
     /// because input changed what libbluray is doing.
     fn event(&mut self, event: Event) -> Result<bool> {
         tracing::debug!(event = event.event, param = event.param, "libbluray event");
+        // Before anything that may wait, such as a still.
+        if !matches!(
+            event.event,
+            EVENT_AUDIO_STREAM | EVENT_PG_TEXTST_STREAM | EVENT_PG_TEXTST
+        ) {
+            self.flush_streams();
+        }
         match event.event {
             EVENT_ERROR => bail!("libbluray could not run the disc's menus"),
             EVENT_ENCRYPTED => {
@@ -2074,6 +2097,7 @@ impl Worker {
                 _ => self.pending.push_back(event),
             }
         }
+        self.flush_streams();
     }
 }
 

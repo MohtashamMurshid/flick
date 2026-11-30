@@ -18,7 +18,9 @@ const TEXT_OVERLAY: &str = "12";
 /// The transport stream's null packets.
 const NULL_PID: i64 = 0x1fff;
 /// Flick's menu ids for the disc's text subtitle streams, which aren't in
-/// the stream libmpv plays: this plus libbluray's stream number.
+/// the stream libmpv plays: this plus libbluray's stream number. Above
+/// `dvd_player::SUBPICTURE_TRACK`, so the second-subtitle list, which only
+/// libmpv's tracks belong in, leaves them out too.
 pub const TEXT_TRACK: i64 = 1 << 33;
 
 /// libbluray's stream number of one of those track ids.
@@ -246,11 +248,15 @@ impl Playback {
                 .map(|(number, language)| Track {
                     id: TEXT_TRACK + i64::from(*number),
                     kind: "sub".into(),
-                    title: if language.is_empty() {
-                        crate::i18n::trf("Track {0}", &[number])
-                    } else {
-                        String::new()
-                    },
+                    // Told apart from a PG track in the same language.
+                    title: crate::i18n::trf(
+                        "{0} (text)",
+                        &[&if language.is_empty() {
+                            crate::i18n::trf("Track {0}", &[number])
+                        } else {
+                            language.clone()
+                        }],
+                    ),
                     language: language.clone(),
                     selected: streams.text
                         && streams.subtitles_on

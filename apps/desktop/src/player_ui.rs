@@ -2974,8 +2974,9 @@ impl Flick {
                             )
                             .child(rates);
                         // A second track shown with the first, as IINA does.
-                        // libmpv draws it, so not a DVD's subpictures, which
-                        // Flick draws itself.
+                        // libmpv draws it, so not a DVD's subpictures or a
+                        // Blu-ray's text subtitles, which Flick draws itself
+                        // and numbers from SUBPICTURE_TRACK up.
                         let subs: Vec<_> = self
                             .snapshot
                             .tracks
