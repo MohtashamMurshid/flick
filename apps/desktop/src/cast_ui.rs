@@ -444,7 +444,10 @@ impl Flick {
             )
             .child(
                 self.cast_row(LOCAL_ROW.into(), local_label().into(), None, local, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.return_cast_here(window, cx))),
+                    .a11y_click(
+                        A11y::new(LOCAL_ROW, A11yRole::MenuItem, local_label()).selected(local),
+                        cx.listener(|this, _, window, cx| this.return_cast_here(window, cx)),
+                    ),
             );
         if let SessionState::Failed { device, message } = &self.cast.session.state {
             let device = device.clone();
@@ -500,9 +503,21 @@ impl Flick {
                         cx,
                     );
                     panel = panel.child(row.when(!pending, |row| {
-                        row.on_click(cx.listener(move |this, _, window, cx| {
-                            this.cast_to(device.clone(), window, cx)
-                        }))
+                        row.a11y_click(
+                            A11y::new(
+                                SharedString::from(format!(
+                                    "cast-{}-{}",
+                                    device.kind(),
+                                    device.id()
+                                )),
+                                A11yRole::MenuItem,
+                                device.name(),
+                            )
+                            .selected(selected),
+                            cx.listener(move |this, _, window, cx| {
+                                this.cast_to(device.clone(), window, cx)
+                            }),
+                        )
                     }));
                 }
             }
@@ -513,7 +528,7 @@ impl Flick {
             }
             Search::Failed(_) => {}
         }
-        panel.into_any_element()
+        A11y::new("cast-panel", A11yRole::Group, tr("Play on")).scope(panel)
     }
 
     fn cast_row(

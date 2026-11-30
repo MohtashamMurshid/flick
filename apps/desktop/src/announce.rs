@@ -1,8 +1,5 @@
-//! Spoken feedback for screen readers. GPUI 0.2.2 exposes no
-//! accessibility tree, so VoiceOver can't read Flick's controls; the native
-//! menu bar carries every player command, and this asks VoiceOver to speak
-//! what the screen shows as it changes: what is playing, pausing, the
-//! volume, status messages, and errors.
+//! Spoken feedback for screen readers. This supplements the accessibility
+//! tree with playback, volume, status, and error announcements.
 
 use crate::i18n::{tr, trf};
 use std::time::{Duration, Instant};
@@ -41,8 +38,7 @@ impl Announcer {
         {
             return on;
         }
-        let on = std::env::var_os("FLICK_SCREEN_READER").is_some_and(|value| value == "1")
-            || voice_over_running();
+        let on = screen_reader_active();
         self.checked = Some((Instant::now(), on));
         on
     }
@@ -97,6 +93,11 @@ pub fn speak(text: &str) {
     tracing::debug!(text, "Screen reader announcement");
     #[cfg(target_os = "macos")]
     mac::speak(text);
+}
+
+pub(super) fn screen_reader_active() -> bool {
+    std::env::var_os("FLICK_SCREEN_READER").is_some_and(|value| value == "1")
+        || voice_over_running()
 }
 
 fn voice_over_running() -> bool {

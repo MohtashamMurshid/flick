@@ -100,9 +100,14 @@ impl Flick {
                 .border_color(if selected { fill } else { rgba(0x00000000) })
                 .cursor_pointer()
                 .tooltip(move |_, cx| cx.new(|_| Hint(name.into())).into())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.set_appearance(|a| a.accent = color, window, cx)
-                }))
+                .a11y_click(
+                    A11y::new(id.clone(), A11yRole::Tab, name)
+                        .selected(selected)
+                        .focus(self.control_handle(&id, cx)),
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_appearance(|a| a.accent = color, window, cx)
+                    }),
+                )
                 .child(
                     div()
                         .size(px(18.))
@@ -121,6 +126,7 @@ impl Flick {
         }
         let autohide = self.switch(
             "autohide",
+            tr("Hide controls while playing"),
             appearance.autohide_controls,
             cx,
             |this, window, cx| {
@@ -129,6 +135,7 @@ impl Flick {
         );
         let autoplay = self.switch(
             "autoplay-next",
+            tr("Play the next video automatically"),
             appearance.autoplay_next,
             cx,
             |this, window, cx| {
@@ -180,6 +187,7 @@ impl Flick {
         );
         let labels = self.switch(
             "show-labels",
+            tr("Show button labels"),
             appearance.show_labels,
             cx,
             |this, window, cx| this.set_appearance(|a| a.show_labels = !a.show_labels, window, cx),
@@ -226,9 +234,14 @@ impl Flick {
                 })
                 .cursor_pointer()
                 .tooltip(move |_, cx| cx.new(|_| Hint(name.into())).into())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.set_appearance(|a| a.subtitles.color = color, window, cx)
-                }))
+                .a11y_click(
+                    A11y::new(id.clone(), A11yRole::Tab, name)
+                        .selected(subtitles.color == color)
+                        .focus(self.control_handle(&id, cx)),
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_appearance(|a| a.subtitles.color = color, window, cx)
+                    }),
+                )
                 .child(
                     div()
                         .size(px(18.))
@@ -269,6 +282,7 @@ impl Flick {
         );
         let subtitle_shadow = self.switch(
             "subtitle-shadow",
+            tr("Shadow"),
             subtitles.shadow,
             cx,
             |this, window, cx| {
@@ -277,6 +291,7 @@ impl Flick {
         );
         let subtitle_override = self.switch(
             "subtitle-override",
+            tr("Restyle styled subtitles"),
             subtitles.override_styled,
             cx,
             |this, window, cx| {
@@ -544,7 +559,7 @@ impl Flick {
                         tr("Check for updates"),
                         Some(trf("This is Flick {0}. Flick asks GitHub for the newest release when it opens and every 12 hours", &[&(env!("CARGO_PKG_VERSION"))])
                         .into()),
-                        self.switch("update-checks", self.store.data.updates.check, cx, |this, _, cx| {
+                        self.switch("update-checks", tr("Check for updates"), self.store.data.updates.check, cx, |this, _, cx| {
                             this.set_update_checks(!this.store.data.updates.check, cx)
                         }),
                     )
@@ -558,9 +573,13 @@ impl Flick {
     fn playback_rows(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = cx.theme().clone();
         let player = self.store.data.player.clone();
-        let queue = self.switch("queue-folder", player.queue_folder, cx, |this, _, cx| {
-            this.set_player(|p| p.queue_folder = !p.queue_folder, cx)
-        });
+        let queue = self.switch(
+            "queue-folder",
+            tr("Queue the rest of the folder"),
+            player.queue_folder,
+            cx,
+            |this, _, cx| this.set_player(|p| p.queue_folder = !p.queue_folder, cx),
+        );
         let steps: Vec<(u32, &'static str)> = SEEK_STEPS
             .into_iter()
             .zip(["5 s", "10 s", "15 s", "30 s"])
@@ -572,17 +591,23 @@ impl Flick {
             cx,
             |this, step, _, cx| this.set_player(|p| p.seek_step = step, cx),
         );
-        let exact = self.switch("exact-seek", player.exact_seek, cx, |this, _, cx| {
-            this.set_player(|p| p.exact_seek = !p.exact_seek, cx)
-        });
+        let exact = self.switch(
+            "exact-seek",
+            tr("Exact seeking"),
+            player.exact_seek,
+            cx,
+            |this, _, cx| this.set_player(|p| p.exact_seek = !p.exact_seek, cx),
+        );
         let float = self.switch(
             "float-while-playing",
+            tr("Float on top while playing"),
             player.float_while_playing,
             cx,
             |this, _, cx| this.set_player(|p| p.float_while_playing = !p.float_while_playing, cx),
         );
         let quality = self.switch(
             "high-quality-video",
+            tr("High-quality scaling"),
             player.high_quality_video,
             cx,
             |this, _, cx| this.set_player(|p| p.high_quality_video = !p.high_quality_video, cx),
@@ -643,7 +668,7 @@ impl Flick {
                         tr("H.264, HEVC, and ProRes videos without subtitles use a third of the power. Effects, subtitles, and audio effects switch to Flick's own engine in place")
                             .into(),
                     ),
-                    self.switch("system-player", player.system_player, cx, |this, _, cx| {
+                    self.switch("system-player", tr("Play with macOS's video engine when possible"), player.system_player, cx, |this, _, cx| {
                         this.set_player(|p| p.system_player = !p.system_player, cx)
                     }),
                 )
@@ -655,9 +680,13 @@ impl Flick {
                     Some("keyboard"),
                     tr("Control playback from any app"),
                     Some(crate::global_keys::description().into()),
-                    self.switch("global-keys", player.global_keys, cx, |this, _, cx| {
-                        this.set_player(|p| p.global_keys = !p.global_keys, cx)
-                    }),
+                    self.switch(
+                        "global-keys",
+                        tr("Control playback from any app"),
+                        player.global_keys,
+                        cx,
+                        |this, _, cx| this.set_player(|p| p.global_keys = !p.global_keys, cx),
+                    ),
                 )
                 .into_any_element(),
             );
@@ -695,16 +724,22 @@ impl Flick {
     fn web_remote_settings(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme().clone();
         let settings = self.store.data.web_remote.clone();
-        let enabled = self.switch("web-remote", settings.enabled, cx, |this, _, cx| {
-            let remote = &mut this.store.data.web_remote;
-            remote.enabled = !remote.enabled;
-            if remote.password.is_empty() {
-                remote.password = crate::web_remote::new_password();
-            }
-            this.persist();
-            this.apply_web_remote();
-            cx.notify();
-        });
+        let enabled = self.switch(
+            "web-remote",
+            tr("Control from a phone"),
+            settings.enabled,
+            cx,
+            |this, _, cx| {
+                let remote = &mut this.store.data.web_remote;
+                remote.enabled = !remote.enabled;
+                if remote.password.is_empty() {
+                    remote.password = crate::web_remote::new_password();
+                }
+                this.persist();
+                this.apply_web_remote();
+                cx.notify();
+            },
+        );
         let mut rows = vec![
             row(
                 &t,
@@ -877,9 +912,13 @@ impl Flick {
             cx,
             |this, channels, _, cx| this.set_player(|p| p.channels = channels, cx),
         );
-        let passthrough = self.switch("passthrough", player.passthrough, cx, |this, _, cx| {
-            this.set_player(|p| p.passthrough = !p.passthrough, cx)
-        });
+        let passthrough = self.switch(
+            "passthrough",
+            tr("Pass surround sound through"),
+            player.passthrough,
+            cx,
+            |this, _, cx| this.set_player(|p| p.passthrough = !p.passthrough, cx),
+        );
         rows.push(
             row(
                 &t,
@@ -906,9 +945,13 @@ impl Flick {
             .into_any_element(),
         );
         if cfg!(target_os = "macos") {
-            let spatial = self.switch("spatial-audio", player.spatial_audio, cx, |this, _, cx| {
-                this.set_player(|p| p.spatial_audio = !p.spatial_audio, cx)
-            });
+            let spatial = self.switch(
+                "spatial-audio",
+                tr("Spatial Audio"),
+                player.spatial_audio,
+                cx,
+                |this, _, cx| this.set_player(|p| p.spatial_audio = !p.spatial_audio, cx),
+            );
             rows.push(
                 row(
                     &t,
@@ -940,12 +983,14 @@ impl Flick {
         );
         let subtitles = self.switch(
             "screenshot-subtitles",
+            tr("Include subtitles"),
             player.screenshot_subtitles,
             cx,
             |this, _, cx| this.set_player(|p| p.screenshot_subtitles = !p.screenshot_subtitles, cx),
         );
         let button = self.switch(
             "screenshot-button",
+            tr("Show screenshot button"),
             player.screenshot_button,
             cx,
             |this, _, cx| this.set_player(|p| p.screenshot_button = !p.screenshot_button, cx),
@@ -1095,9 +1140,13 @@ impl Flick {
                         cx.reveal_path(&shown);
                     },
                 ))
-                .child(self.switch("scripts", player.scripts, cx, |this, _, cx| {
-                    this.set_player(|p| p.scripts = !p.scripts, cx)
-                })),
+                .child(self.switch(
+                    "scripts",
+                    tr("mpv scripts"),
+                    player.scripts,
+                    cx,
+                    |this, _, cx| this.set_player(|p| p.scripts = !p.scripts, cx),
+                )),
         )
         .into_any_element()
     }
@@ -1110,9 +1159,13 @@ impl Flick {
             Some("share-2"),
             tr("Control by other programs"),
             Some(trf("mpv's JSON IPC at {0}", &[&crate::scripts::ipc_path()]).into()),
-            self.switch("ipc", self.store.data.player.ipc, cx, |this, _, cx| {
-                this.set_player(|p| p.ipc = !p.ipc, cx)
-            }),
+            self.switch(
+                "ipc",
+                tr("Control by other programs"),
+                self.store.data.player.ipc,
+                cx,
+                |this, _, cx| this.set_player(|p| p.ipc = !p.ipc, cx),
+            ),
         )
         .into_any_element()
     }
@@ -1141,7 +1194,7 @@ impl Flick {
         let preferences = &self.store.data.transfers;
         let mut rows = vec![row(&t, Some("share-2"), tr("Keep sharing completed downloads"),
             Some(tr("When off, completed downloads pause. Explicit shares keep sharing. Transfers stop when Flick closes.").into()),
-            self.switch("seed-completed", preferences.seed_completed.unwrap_or(false), cx, |this, _, cx| {
+            self.switch("seed-completed", tr("Keep sharing completed downloads"), preferences.seed_completed.unwrap_or(false), cx, |this, _, cx| {
                 let enabled = !this.store.data.transfers.seed_completed.unwrap_or(false);
                 this.store.data.transfers.seed_completed = Some(enabled);
                 this.update_transfer_preferences(cx);
@@ -1338,6 +1391,7 @@ impl Flick {
                     ),
                     self.keyed_switch(
                         ("remote-auto-quality", index),
+                        tr("Automatic quality"),
                         auto,
                         cx,
                         move |this, _, cx| {
@@ -1464,10 +1518,16 @@ impl Flick {
                     tr("Let paired Flicks download to this computer")
                 },
                 Some(detail.into()),
-                self.switch("remote-allow-downloads", allow, cx, move |this, _, cx| {
-                    this.store.data.remote.allow_downloads = !allow;
-                    this.remote_downloads_changed(cx);
-                }),
+                self.switch(
+                    "remote-allow-downloads",
+                    tr("Let paired Flicks download to this computer"),
+                    allow,
+                    cx,
+                    move |this, _, cx| {
+                        this.store.data.remote.allow_downloads = !allow;
+                        this.remote_downloads_changed(cx);
+                    },
+                ),
             )
             .into_any_element(),
         ];
@@ -1609,12 +1669,18 @@ impl Flick {
                     Some("sun"),
                     tr("Keep this Mac awake while sharing"),
                     Some(detail.into()),
-                    self.switch("remote-serve-keep-awake", on, cx, move |this, _, cx| {
-                        this.store.data.remote.keep_awake = !on;
-                        this.serve.set_keep_awake(!on);
-                        this.persist();
-                        cx.notify();
-                    }),
+                    self.switch(
+                        "remote-serve-keep-awake",
+                        tr("Keep this Mac awake while sharing"),
+                        on,
+                        cx,
+                        move |this, _, cx| {
+                            this.store.data.remote.keep_awake = !on;
+                            this.serve.set_keep_awake(!on);
+                            this.persist();
+                            cx.notify();
+                        },
+                    ),
                 )
                 .into_any_element(),
             );
@@ -1829,11 +1895,12 @@ impl Flick {
     fn keyed_switch(
         &self,
         id: impl Into<ElementId>,
+        label: &str,
         on: bool,
         cx: &Context<Self>,
         on_toggle: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        self.switch(id, on, cx, on_toggle)
+        self.switch(id, label, on, cx, on_toggle)
     }
 
     /// Edits a server's name in place; every change is saved.
@@ -2120,9 +2187,15 @@ impl Flick {
             .w(px(152.))
             .gap_1()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.set_appearance(|a| a.style = choice, window, cx)
-            }))
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Tab, label)
+                    .selected(selected)
+                    .help(&detail)
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.set_appearance(|a| a.style = choice, window, cx)
+                }),
+            )
             .child(
                 div()
                     .p(px(3.))

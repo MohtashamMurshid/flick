@@ -1344,6 +1344,9 @@ impl Flick {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let t = cx.theme();
+        let node = A11y::new(id.clone(), A11yRole::Row, row.title)
+            .help(row.detail)
+            .focus(self.control_handle(&id, cx));
         let button = self
             .network_row_frame(t)
             .flex_1()
@@ -1353,12 +1356,15 @@ impl Flick {
             .hover(|style| style.bg(t.control_hover))
             .active(|style| style.bg(t.selection))
             .child(self.network_row_text(row, t))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.chosen_by = player_ui::Origin::of(event);
-                on_click(this, window, cx);
-                this.chosen_by = player_ui::Origin::Pointer;
-            }));
+            .a11y_click(
+                node,
+                cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.chosen_by = player_ui::Origin::of(event);
+                    on_click(this, window, cx);
+                    this.chosen_by = player_ui::Origin::Pointer;
+                }),
+            );
         self.focusable(button, &id, None, t.radius, (-3., -3.), cx)
     }
 

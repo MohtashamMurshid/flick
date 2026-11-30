@@ -476,6 +476,11 @@ impl Flick {
                         Style::Cloudflare | Style::Vercel | Style::Linear => FontWeight::SEMIBOLD,
                         _ => FontWeight::BOLD,
                     })
+                    .a11y(A11y::new(
+                        "setup-step-title",
+                        A11yRole::Heading,
+                        step.title(),
+                    ))
                     .child(step.title()),
             )
             .child(body)
@@ -582,7 +587,9 @@ impl Flick {
             ))
             .into_any_element()
         } else {
-            disabled_button(t, label).into_any_element()
+            disabled_button(t, label)
+                .a11y(A11y::button("onboarding-next", label).disabled(true))
+                .into_any_element()
         })
     }
 
@@ -624,10 +631,16 @@ impl Flick {
             })
             .cursor_pointer()
             .hover(|s| s.bg(t.control_hover))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                on_click(this, window, cx);
-            }))
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Tab, title)
+                    .selected(selected)
+                    .help(detail)
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    on_click(this, window, cx);
+                }),
+            )
             .child(icon(
                 icon_name,
                 20.,
@@ -836,11 +849,19 @@ impl Flick {
                 .child(destination.name.clone());
             let radius = segment_radius(t);
             if let Some(reason) = &destination.unavailable {
-                item = item.text_color(t.muted).opacity(0.6).child(
-                    div()
-                        .text_size(t.font(t.text_size - 2.))
-                        .child(format!("· {reason}")),
-                );
+                item = item
+                    .a11y(
+                        A11y::new(item_id.clone(), A11yRole::Tab, &destination.name)
+                            .disabled(true)
+                            .help(reason),
+                    )
+                    .text_color(t.muted)
+                    .opacity(0.6)
+                    .child(
+                        div()
+                            .text_size(t.font(t.text_size - 2.))
+                            .child(format!("· {reason}")),
+                    );
             } else {
                 let id = destination.id.clone();
                 item = item
@@ -849,12 +870,17 @@ impl Flick {
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.control_pressed = true),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.store.data.remote.default_destination = id.clone();
-                        this.persist();
-                        cx.notify();
-                    }));
+                    .a11y_click(
+                        A11y::new(item_id.clone(), A11yRole::Tab, &destination.name)
+                            .selected(on)
+                            .focus(self.control_handle(&item_id, cx)),
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.store.data.remote.default_destination = id.clone();
+                            this.persist();
+                            cx.notify();
+                        }),
+                    );
                 item = self.focusable(item, &item_id, None, radius, (0., 0.), cx);
             }
             let available = destination.unavailable.is_none();

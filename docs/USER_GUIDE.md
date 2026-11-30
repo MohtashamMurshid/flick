@@ -328,7 +328,9 @@ Flick draws its interface in a macOS, Windows 11, or GNOME style and matches the
 
 **Settings** also sets text size, contrast, and button labels under **Accessibility**, and subtitle size, color, background, and position under **Subtitles**. Auto contrast follows the system's increased-contrast setting on macOS, Windows, and GNOME. Colors meet WCAG AA contrast in every style, scheme, and accent.
 
-With VoiceOver on, Flick speaks what changes in the player: the title when a video or song starts, pausing and playing, the volume once it settles, status messages such as the speed, and errors. Every player command is in the menu bar (Playback, Video, Audio, and Subtitles), which VoiceOver reads, and has a key. VoiceOver can't yet move through the library or the player's own buttons.
+On macOS, VoiceOver can browse the Flick window, including the library sidebar, search, video and song rows, player controls, Settings, dialogs, and picture in picture. Use **VO–Space** to activate a button or open a library item. Interact with the position or volume slider to adjust it. Position uses the seek step from **Settings → Playback**, and volume changes by five percentage points. Flick keeps the player controls visible while VoiceOver is running.
+
+Flick also announces when a video or song starts, pauses, or resumes. It speaks volume changes once they settle, along with status messages and errors. Player commands are also available in the native menu bar.
 
 ## Updates
 

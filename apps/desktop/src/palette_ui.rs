@@ -967,9 +967,13 @@ impl Flick {
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    this.run_palette(index, palette_choice(Some(event)), window, cx)
-                }))
+                .a11y_click(
+                    A11y::new(("palette-item", index), A11yRole::MenuItem, &item.title)
+                        .selected(index == selected),
+                    cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.run_palette(index, palette_choice(Some(event)), window, cx)
+                    }),
+                )
                 .child(leading)
                 .child(
                     v_flex()
@@ -1081,7 +1085,7 @@ impl Flick {
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
                     )
-                    .child(panel),
+                    .child(A11y::new("palette", A11yRole::Dialog, tr("Commands")).scope(panel)),
             )
             .with_priority(4)
             .into_any_element(),

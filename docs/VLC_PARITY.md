@@ -128,7 +128,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | Skins | Better | Built-in styles (macOS, Windows 11, GNOME) and themes. VLC's skins are Windows and Linux only; its macOS bundle has no skins module. Neither loads skin files on a Mac. |
 | Media library | Better | Continue Watching, Shows with next-episode play, Music by album and artist, History. |
 | Translations | Partial | Eleven languages: English, Spanish, French, German, Brazilian Portuguese, Italian, Japanese, Simplified Chinese, Korean, Russian, and Dutch, from the system's language or Settings › Appearance. VLC has about 100. |
-| Screen readers | Partial | VoiceOver speaks the title, pausing, the volume, status messages, and errors, and reads the menu bar, which has every player command. It can't move through the library or the player's buttons: GPUI 0.2.2 exposes no accessibility tree. VLC's Cocoa controls are readable. |
+| Screen readers | Partial | On macOS, Flick exposes an AppKit accessibility tree for the library, player HUD and panels, Settings, dialogs, downloads, remote-library controls, and picture in picture. Buttons, seek and volume sliders, and editable fields support accessibility actions. Playback announcements and the native menu bar are also available. Windows and Linux have no screen reader bridge. |
 
 ## Streaming, sharing, and control
 

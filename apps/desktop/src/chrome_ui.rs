@@ -1166,6 +1166,7 @@ impl Flick {
         let look = button_look(t, primary);
         let fg = look.fg;
         let id = id.into();
+        let label = label.into();
         let el = button_frame(t, div().id(id.clone()), &look)
             .when(!self.hud_inert.get(), |d| {
                 d.cursor_pointer()
@@ -1173,14 +1174,17 @@ impl Flick {
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.control_pressed = true),
                     )
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.overlays.clicked(event);
-                        cx.stop_propagation();
-                        // What it opens knows whether the keyboard chose it.
-                        this.chosen_by = player_ui::Origin::of(event);
-                        on_click(this, window, cx);
-                        this.chosen_by = player_ui::Origin::Pointer;
-                    }))
+                    .a11y_click(
+                        A11y::button(id.clone(), &label).focus(self.control_handle(&id, cx)),
+                        cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.overlays.clicked(event);
+                            cx.stop_propagation();
+                            // What it opens knows whether the keyboard chose it.
+                            this.chosen_by = player_ui::Origin::of(event);
+                            on_click(this, window, cx);
+                            this.chosen_by = player_ui::Origin::Pointer;
+                        }),
+                    )
             })
             .when_some(icon_name, |d, name| d.child(icon(name, 16., fg)))
             .child(t.case(label));
@@ -1215,14 +1219,28 @@ impl Flick {
         cx: &Context<Self>,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
+        self.icon_button_with_event(id, name, tooltip, cx, move |this, _, window, cx| {
+            on_click(this, window, cx)
+        })
+    }
+
+    pub(super) fn icon_button_with_event(
+        &self,
+        id: impl Into<ElementId>,
+        name: &'static str,
+        tooltip: impl Into<SharedString>,
+        cx: &Context<Self>,
+        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
         let t = cx.theme();
-        self.tinted_icon_button(
+        self.tinted_icon_button_with_state(
             id,
             name,
             tooltip,
             t.spec.icon_button,
             t.text,
             t.control_hover,
+            None,
             None,
             cx,
             on_click,
@@ -1240,7 +1258,7 @@ impl Flick {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let t = cx.theme();
-        self.tinted_icon_button(
+        self.tinted_icon_button_with_state(
             id,
             name,
             tooltip,
@@ -1248,8 +1266,9 @@ impl Flick {
             t.text,
             t.control_hover,
             on.then(|| pressed(t).into()),
+            Some(on),
             cx,
-            on_click,
+            move |this, _, window, cx| on_click(this, window, cx),
         )
     }
 
@@ -1271,6 +1290,34 @@ impl Flick {
         cx: &Context<Self>,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
+        self.tinted_icon_button_with_state(
+            id,
+            name,
+            tooltip,
+            size,
+            fg,
+            hover,
+            fill,
+            None,
+            cx,
+            move |this, _, window, cx| on_click(this, window, cx),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn tinted_icon_button_with_state(
+        &self,
+        id: impl Into<ElementId>,
+        name: &'static str,
+        tooltip: impl Into<SharedString>,
+        size: f32,
+        fg: impl Into<Hsla>,
+        hover: impl Into<Hsla>,
+        fill: Option<Hsla>,
+        state: Option<bool>,
+        cx: &Context<Self>,
+        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
         let t = cx.theme();
         let id = id.into();
         let tooltip = tooltip.into();
@@ -1285,6 +1332,10 @@ impl Flick {
         let group = SharedString::from(format!("icon-button-{id}"));
         let hint = tooltip.clone();
         let live = !self.hud_inert.get();
+        let node = match state {
+            Some(on) => A11y::new(id.clone(), A11yRole::Toggle, &tooltip).checked(on),
+            None => A11y::button(id.clone(), &tooltip),
+        };
         let el = div()
             .id(id.clone())
             .relative()
@@ -1301,11 +1352,14 @@ impl Flick {
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.control_pressed = true),
                     )
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.overlays.clicked(event);
-                        cx.stop_propagation();
-                        on_click(this, window, cx);
-                    }))
+                    .a11y_click(
+                        node.focus(self.control_handle(&id, cx)),
+                        cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.overlays.clicked(event);
+                            cx.stop_propagation();
+                            on_click(this, event, window, cx);
+                        }),
+                    )
             })
             .child(
                 div()
@@ -1353,11 +1407,14 @@ impl Flick {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.control_pressed = true),
             )
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.overlays.clicked(event);
-                cx.stop_propagation();
-                on_click(this, window, cx);
-            }))
+            .a11y_click(
+                A11y::button(id.clone(), &label).focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.overlays.clicked(event);
+                    cx.stop_propagation();
+                    on_click(this, window, cx);
+                }),
+            )
             .child(icon(name, 18., t.text))
             .map(|d| {
                 if show_label {
@@ -1768,10 +1825,15 @@ impl Flick {
                     MouseButton::Left,
                     cx.listener(|this, _, _, _| this.control_pressed = true),
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    on_select(this, value, window, cx);
-                }));
+                .a11y_click(
+                    A11y::new(item_id.clone(), A11yRole::Tab, label)
+                        .selected(on)
+                        .focus(self.control_handle(&item_id, cx)),
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        on_select(this, value, window, cx);
+                    }),
+                );
             let item = self.focusable(item, &item_id, None, segment_radius(t), (0., 0.), cx);
             // macOS divides two unselected segments with a short line.
             if t.style == Style::Mac && index > 0 && !on && options[index - 1].0 != selected {
@@ -1794,6 +1856,7 @@ impl Flick {
     pub(super) fn switch(
         &self,
         id: impl Into<ElementId>,
+        label: &str,
         on: bool,
         cx: &Context<Self>,
         on_toggle: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -1864,19 +1927,24 @@ impl Flick {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.control_pressed = true),
             )
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                // Keyboard toggles and reduced motion snap, even mid-slide.
-                let instant = event.is_keyboard() || cx.theme().reduce_motion;
-                this.switch_slide = SwitchSlide::after_toggle(
-                    this.switch_slide.take(),
-                    toggled.clone(),
-                    !on,
-                    instant,
-                    Instant::now(),
-                );
-                on_toggle(this, window, cx);
-            }))
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Toggle, label)
+                    .checked(on)
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    // Keyboard toggles and reduced motion snap, even mid-slide.
+                    let instant = event.is_keyboard() || cx.theme().reduce_motion;
+                    this.switch_slide = SwitchSlide::after_toggle(
+                        this.switch_slide.take(),
+                        toggled.clone(),
+                        !on,
+                        instant,
+                        Instant::now(),
+                    );
+                    on_toggle(this, window, cx);
+                }),
+            )
             .child(knob_el);
         self.focusable(el, &id, None, radius, (0., 0.), cx)
     }
@@ -1917,7 +1985,9 @@ impl Flick {
                 on_change(this, next, window, cx);
             }
         });
-        let (down, moved, keyed) = (on_change.clone(), on_change.clone(), on_change);
+        let (down, moved, keyed) = (on_change.clone(), on_change.clone(), on_change.clone());
+        let label = label.into();
+        let entity = cx.weak_entity();
         let at_move = at.clone();
         let element_id = ElementId::from(id);
         let el = div()
@@ -1935,6 +2005,21 @@ impl Flick {
                     .size_full(),
             )
             .child(slider_track(t, fraction))
+            .a11y(
+                A11y::new(element_id.clone(), A11yRole::Slider, &label)
+                    .focus(self.control_handle(&element_id, cx))
+                    .number(f64::from(value), (f64::from(min), f64::from(max)), None)
+                    .adjust(move |request, window, cx| {
+                        let next = match *request {
+                            A11yRequest::Increment => value + step,
+                            A11yRequest::Decrement => value - step,
+                            A11yRequest::Number(value) => value as f32,
+                            _ => return,
+                        };
+                        let _ =
+                            entity.update(cx, |this, cx| on_change(this, snap(next), window, cx));
+                    }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
@@ -1961,7 +2046,7 @@ impl Flick {
                 this.keyboard_nav = true;
                 keyed(this, snap(next), window, cx);
             }));
-        self.focusable(el, &element_id, Some(label.into()), 12., (2., -2.), cx)
+        self.focusable(el, &element_id, Some(label), 12., (2., -2.), cx)
     }
 
     /// Wraps the window in a shadow and resize border when Linux uses
@@ -2069,6 +2154,7 @@ pub(super) fn dialog(
     motion: DialogMotion,
 ) -> AnyElement {
     let title = t.case(title);
+    let a11y_title = title.clone();
     // Kumo dims with its recessed color and places dialogs near the top;
     // the others center them over black.
     let backdrop = match t.style {
@@ -2202,6 +2288,11 @@ pub(super) fn dialog(
             opacity,
         ),
     };
+    let panel = if matches!(motion, DialogMotion::Open(_)) {
+        A11y::new(id, A11yRole::Dialog, &a11y_title).scope(panel)
+    } else {
+        panel.into_any_element()
+    };
     let overlay = overlay
         .child(panel)
         .when(opacity < 1., |d| d.opacity(opacity));
@@ -2278,6 +2369,7 @@ pub(super) fn row(
         Style::Linear => (Some(FontWeight::MEDIUM), 12.),
         Style::PostHog => (Some(FontWeight::SEMIBOLD), 13.),
     };
+    let title = title.into();
     h_flex()
         .w_full()
         .gap_3()
@@ -2292,11 +2384,15 @@ pub(super) fn row(
             v_flex()
                 .flex_1()
                 .min_w(px(100.))
+                .a11y(
+                    A11y::new(title.clone(), A11yRole::Text, &title)
+                        .help(detail.as_ref().map_or("", AsRef::<str>::as_ref)),
+                )
                 .gap_0p5()
                 .child(
                     div()
                         .when_some(title_weight, |d, weight| d.font_weight(weight))
-                        .child(title.into()),
+                        .child(title),
                 )
                 .when_some(detail, |d, detail| {
                     d.child(
@@ -2312,7 +2408,10 @@ pub(super) fn row(
 
 /// A group heading above a grouped list or grid.
 pub(super) fn section_title(t: &Theme, text: impl Into<SharedString>) -> Div {
-    let heading = div().mb_2();
+    let text = text.into();
+    let heading = div()
+        .mb_2()
+        .a11y(A11y::new(text.clone(), A11yRole::Heading, &text));
     match t.style {
         Style::Mac => heading
             .px_1()
@@ -2365,8 +2464,16 @@ pub(super) fn spinner(
 
 /// An inline message: an InfoBar on Windows, Kumo's Banner, Geist's Note,
 /// Lemon UI's LemonBanner, or a banner elsewhere.
+#[track_caller]
 pub(super) fn notice(t: &Theme, error: bool, text: impl Into<SharedString>) -> Div {
-    notice_frame(t, error, notice_text(t).child(text.into()))
+    let text = text.into();
+    notice_frame(
+        t,
+        error,
+        notice_text(t)
+            .a11y(A11y::new("notice", A11yRole::Text, &text))
+            .child(text),
+    )
 }
 
 /// A notice whose words scroll past `max_height`, so a long message (many
@@ -2380,6 +2487,7 @@ pub(super) fn capped_notice(
     text: impl Into<SharedString>,
     max_height: Pixels,
 ) -> Div {
+    let text = text.into();
     notice_frame(
         t,
         error,
@@ -2388,7 +2496,8 @@ pub(super) fn capped_notice(
             .max_h(max_height)
             .overflow_y_scroll()
             .track_scroll(scroll)
-            .child(text.into()),
+            .a11y(A11y::new(id, A11yRole::Text, &text))
+            .child(text),
     )
 }
 
