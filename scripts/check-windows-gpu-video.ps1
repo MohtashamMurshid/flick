@@ -23,6 +23,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Say where a failure happened; the step's own message names only this script.
+trap {
+    Write-Host "::error::$($_.Exception.Message)"
+    Write-Host $_.InvocationInfo.PositionMessage
+    Write-Host $_.ScriptStackTrace
+    break
+}
 # A runner without a desktop can't show windows at all; say so instead of
 # failing.
 if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
