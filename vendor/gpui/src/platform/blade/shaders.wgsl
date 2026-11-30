@@ -1294,3 +1294,43 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
 
     return ycbcr_to_RGB * y_cb_cr;
 }
+
+// --- shared textures (Flick, Linux) --- //
+// An RGBA8 texture OpenGL draws video into; see `shared_texture.rs`. The
+// part painted is its top-left `source_size` texels.
+
+struct SharedTextureParams {
+    bounds: Bounds,
+    content_mask: Bounds,
+    texture_size: vec2<f32>,
+    source_size: vec2<f32>,
+}
+
+var<uniform> shared_locals: SharedTextureParams;
+var t_shared: texture_2d<f32>;
+var s_shared: sampler;
+
+@vertex
+fn vs_shared_texture(@builtin(vertex_index) vertex_id: u32) -> SurfaceVarying {
+    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
+
+    var out = SurfaceVarying();
+    out.position = to_device_position(unit_vertex, shared_locals.bounds);
+    out.texture_position = unit_vertex * shared_locals.source_size / shared_locals.texture_size;
+    out.clip_distances = distance_from_clip_rect(unit_vertex, shared_locals.bounds, shared_locals.content_mask);
+    return out;
+}
+
+@fragment
+fn fs_shared_texture(input: SurfaceVarying) -> @location(0) vec4<f32> {
+    if (any(input.clip_distances < vec4<f32>(0.0))) {
+        return vec4<f32>(0.0);
+    }
+    // Filtering stays inside the source, never reaching texels beyond it.
+    let half_texel = vec2<f32>(0.5) / shared_locals.texture_size;
+    let last_texel = (shared_locals.source_size - vec2<f32>(0.5)) / shared_locals.texture_size;
+    let position = clamp(input.texture_position, half_texel, max(half_texel, last_texel));
+    let color = textureSampleLevel(t_shared, s_shared, position, 0.0);
+    // Video is opaque, whatever OpenGL left in alpha.
+    return vec4<f32>(color.rgb, 1.0);
+}

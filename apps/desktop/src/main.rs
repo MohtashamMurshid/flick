@@ -79,6 +79,8 @@ mod web_remote;
 mod window_ext;
 #[cfg(target_os = "windows")]
 mod windows_video;
+#[cfg(target_os = "linux")]
+mod x11_video;
 
 use gpui::{
     App, AppContext, Application, Bounds, KeyBinding, WindowBackgroundAppearance, WindowBounds,

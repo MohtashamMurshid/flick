@@ -1097,6 +1097,11 @@ impl PlatformWindow for WaylandWindow {
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.borrow().renderer.gpu_specs().into()
     }
+
+    #[cfg(target_os = "linux")]
+    fn shared_texture_allocator(&self) -> Option<crate::SharedTextureAllocator> {
+        Some(self.borrow().renderer.shared_texture_allocator())
+    }
 }
 
 fn update_window(mut state: RefMut<WaylandWindowState>) {

@@ -8,7 +8,8 @@
 //! - **AVFoundation** (macOS, see `video_geometry`): Core Animation
 //!   places the picture and applies the supported Core Image filters.
 //! - **GPU presentation** (macOS, see `gpu_present`; Wayland, see
-//!   `wayland_video`; and Windows, see `windows_video`): libmpv's OpenGL or
+//!   `wayland_video`; X11, see `x11_video`; and Windows, see
+//!   `windows_video`): libmpv's OpenGL or
 //!   Direct3D 11 renderer applies the color equalizer, rotation
 //!   (`video-rotate`), crop (`video-crop`), zoom, and pan itself, and the
 //!   effects, flip, and mirror are small GLSL shaders at its `OUTPUT` hook,
@@ -30,8 +31,8 @@ use crate::i18n::tr;
 use crate::video_geometry::Geometry;
 
 /// The deinterlacer that works on the GPU decoder's frames where they are:
-/// VideoToolbox's Yadif on macOS, VAAPI's on Linux (Wayland, where frames
-/// reach the GPU renderer; see `wayland_video`), and Direct3D 11's video
+/// VideoToolbox's Yadif on macOS, VAAPI's on Linux (where frames reach the
+/// GPU renderer; see `wayland_video` and `x11_video`), and Direct3D 11's video
 /// processor on Windows.
 const GPU_DEINTERLACER: &str = if cfg!(target_os = "linux") {
     "vavpp"

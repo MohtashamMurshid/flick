@@ -28,8 +28,10 @@
 //! video. Both threads commit the video surface, so a lock keeps their
 //! commits apart.
 //!
-//! X11 has no way to put a window under GPUI's own drawing, so it keeps the
-//! software renderer, as does any compositor or driver this can't start on.
+//! X11 has no way to put a window under GPUI's own drawing, so there GPUI
+//! paints the video from textures it shares with OpenGL (see `x11_video`).
+//! Any compositor or driver this can't start on keeps the software
+//! renderer; the shared textures are not tried on Wayland.
 
 use anyhow::{Context, Result, bail, ensure};
 use libloading::Library;

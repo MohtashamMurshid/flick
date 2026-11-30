@@ -6,8 +6,8 @@
 //! GPUI's DirectComposition content, which libmpv draws into with Direct3D 11
 //! (see `windows_video`). The player places it over the video area, shows it
 //! once the load's first picture is on it, and paints nothing opaque there.
-//! Elsewhere, X11 included, there is none, and frames arrive as images
-//! instead.
+//! X11 has none: frames arrive as textures GPUI paints (see `x11_video`), or
+//! as images in software, as they do elsewhere.
 
 use crate::playback::VideoLayer;
 use gpui::{Bounds, Pixels, Window};
@@ -53,9 +53,17 @@ impl NativeVideo {
         }
         #[cfg(target_os = "linux")]
         {
+            if wayland::is_x11(window) {
+                // X11 has no surface beneath GPUI's drawing; `x11_video`
+                // decides how video is drawn there.
+                return None;
+            }
             let made = wayland::handles(window).and_then(|(display, surface)| {
                 let (layer, subsurface) = crate::wayland_video::connect(display, surface)?;
-                Ok(Self { layer, subsurface })
+                Ok(Self {
+                    layer: Arc::new(VideoLayer::Wayland(layer)),
+                    subsurface,
+                })
             });
             match made {
                 Ok(native) => Some(native),
@@ -224,6 +232,14 @@ mod wayland {
     use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
     use std::ffi::c_void;
     use std::ptr::NonNull;
+
+    /// Whether the window is on X11.
+    pub(super) fn is_x11(window: &Window) -> bool {
+        matches!(
+            HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()),
+            Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
+        )
+    }
 
     /// The window's `wl_display` and `wl_surface`, or why it has none.
     pub(super) fn handles(window: &Window) -> Result<(NonNull<c_void>, NonNull<c_void>)> {

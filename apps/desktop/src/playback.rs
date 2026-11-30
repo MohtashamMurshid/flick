@@ -7,10 +7,11 @@
 //! Core Animation layer (`gpu_present`), and VideoToolbox frames are never
 //! copied back to memory. On Wayland it draws through EGL into a sub-surface
 //! beneath GPUI's window (`wayland_video`), and VAAPI frames stay on the GPU
-//! the same way. On Windows libmpv draws into a child window with its own
-//! Direct3D 11 output (`windows_video`). Elsewhere, X11 included, and for
-//! posters and previews, decoding copies frames back, libmpv scales them on
-//! the CPU, and GPUI uploads the final BGRA image.
+//! the same way. On X11 it draws through EGL into textures shared with GPUI,
+//! which paints them (`x11_video`). On Windows libmpv draws into a child
+//! window with its own Direct3D 11 output (`windows_video`). Elsewhere, and
+//! for posters and previews, decoding copies frames back, libmpv scales them
+//! on the CPU, and GPUI uploads the final BGRA image.
 //!
 //! Keep this object on its creating thread (the desktop uses a control worker).
 //! Advanced render control is deliberately disabled: synchronous client calls
@@ -38,9 +39,14 @@ use std::time::{Duration, Instant};
 /// The layer GPU frames are shown on; see [`Player::render_in_background`].
 #[cfg(target_os = "macos")]
 pub use crate::gpu_present::SharedLayer as VideoLayer;
-/// The Wayland surface GPU frames are shown on.
+/// What GPU frames are drawn for on Linux.
 #[cfg(target_os = "linux")]
-pub use crate::wayland_video::SharedSurface as VideoLayer;
+pub enum VideoLayer {
+    /// A sub-surface beneath the window, on Wayland; see `wayland_video`.
+    Wayland(Arc<crate::wayland_video::SharedSurface>),
+    /// Textures GPUI paints, on X11; see `x11_video`.
+    X11(crate::x11_video::TextureLayer),
+}
 /// The window libmpv draws into; see [`Player::render_in_background`].
 #[cfg(target_os = "windows")]
 pub use crate::windows_video::VideoHost as VideoLayer;
@@ -50,8 +56,14 @@ pub struct VideoLayer;
 /// What the render thread draws GPU frames into.
 #[cfg(target_os = "macos")]
 type GpuPresenter = crate::gpu_present::Presenter;
+/// A frame on the GPU that the player paints itself: on X11, a texture
+/// shared with GPUI (see `x11_video`).
 #[cfg(target_os = "linux")]
-type GpuPresenter = crate::wayland_video::Presenter;
+pub type VideoTexture = crate::x11_video::Frame;
+/// Only X11 has frames the player paints from the GPU.
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Debug)]
+pub enum VideoTexture {}
 
 #[derive(Clone, Debug)]
 pub struct PlaybackSnapshot {
@@ -346,6 +358,9 @@ pub struct VideoFrame {
     /// empty. Such frames are reported only when what is shown changes:
     /// a load's first picture, a new size, or a picture again after none.
     pub native: bool,
+    /// In a texture on the GPU for the player to paint, not in `pixels`,
+    /// which is empty. Every such frame is reported.
+    pub texture: Option<VideoTexture>,
 }
 
 // These C declarations follow libmpv/client.h and libmpv/render.h. Function
@@ -2157,7 +2172,9 @@ impl Player {
     /// With a `layer` on macOS or Wayland, the thread draws with libmpv's
     /// OpenGL renderer into surfaces shown on that layer instead, and
     /// decodes without copying frames back (see `gpu_present` and
-    /// `wayland_video`). On Windows the layer is a window libmpv draws into
+    /// `wayland_video`). On X11 it draws the same way into textures it
+    /// sends as frames, which the player paints (see `x11_video`). On
+    /// Windows the layer is a window libmpv draws into
     /// itself, and the thread only reports each load's picture (see
     /// [`Player::start_window_output`]). If that can't start, it falls back
     /// to software.
@@ -2235,6 +2252,8 @@ impl Player {
             (self.api.render_free)(self.renderer);
         }
         self.renderer = ptr::null_mut();
+        #[cfg(target_os = "linux")]
+        let x11 = matches!(*layer, VideoLayer::X11(_));
         let (ready, started) = std::sync::mpsc::channel();
         let frames = self.start_render_thread(Start::Gpu {
             handle: SendPointer(self.handle.as_ptr()),
@@ -2260,9 +2279,13 @@ impl Player {
         self.gpu.set(true);
         #[cfg(target_os = "macos")]
         tracing::info!("Presenting video on the GPU");
-        // CI looks for this line; see package-windows-linux.yml.
+        // CI looks for these lines; see package-windows-linux.yml.
         #[cfg(target_os = "linux")]
-        tracing::info!(%hwdec, "Presenting video on the GPU, on a Wayland subsurface");
+        if x11 {
+            tracing::info!(%hwdec, "Presenting video through a shared GPU texture on X11");
+        } else {
+            tracing::info!(%hwdec, "Presenting video on the GPU, on a Wayland subsurface");
+        }
         Ok(frames)
     }
 
@@ -2814,9 +2837,10 @@ fn render_thread(
                 }
                 frame.picture = pictured == Some(generation);
                 // Until this load's picture, a GPU render is only a black
-                // fill; the layer keeps what it had, hidden by the player.
+                // fill; the layer keeps what it had, hidden by the player,
+                // and the player keeps the texture it had.
                 if frame.picture && shared.generation.load(Ordering::Acquire) == generation {
-                    backend.present();
+                    backend.present(&mut frame);
                     if backend.native() {
                         presented.0 += 1;
                         if presented.1.elapsed() >= Duration::from_secs(5) {
@@ -2844,7 +2868,9 @@ fn render_thread(
         if current_target != target || shared.generation.load(Ordering::Acquire) != generation {
             continue;
         }
-        if backend.native() {
+        // A layer shows each frame by itself; a texture is painted by the
+        // player, so every one is sent.
+        if backend.on_layer() {
             match &message {
                 Ok(frame) => {
                     let report = (generation, frame.picture, target);
@@ -2911,6 +2937,7 @@ fn report_window_pictures(shared: &RenderShared, frames: &mut FrameSender) {
             pixels: Vec::new(),
             picture: true,
             native: true,
+            texture: None,
         };
         if frames.send(epoch, (generation, Ok(frame))).is_err() {
             return;
@@ -3022,6 +3049,7 @@ unsafe fn render_frame(
             // The caller knows; see `shows_picture`.
             picture: false,
             native: false,
+            texture: None,
         },
         pending,
     )))
@@ -3063,7 +3091,14 @@ unsafe fn render_gpu_frame(
     }
     // SAFETY: guaranteed by the caller.
     let pending = unsafe { pending_frame(api, renderer, updates) };
+    #[cfg(target_os = "macos")]
+    let framebuffer = Some(presenter.begin((width, height))?);
+    #[cfg(target_os = "linux")]
     let framebuffer = presenter.begin((width, height))?;
+    // No texture is free on X11: libmpv's frame is skipped.
+    let Some(framebuffer) = framebuffer else {
+        return Ok(None);
+    };
     let mut fbo = Fbo {
         fbo: framebuffer as c_int,
         w,
@@ -3072,9 +3107,13 @@ unsafe fn render_gpu_frame(
     };
     // libmpv's unflipped output puts the top of the picture in the
     // framebuffer's first row, which is the IOSurface's first row, the top
-    // row Core Animation shows. A window's framebuffer, as on Wayland,
+    // row Core Animation shows, and a shared texture's first row, the top
+    // row GPUI samples on X11. A window's framebuffer, as on Wayland,
     // starts at the bottom row, so it needs a flip.
-    let mut flip: c_int = c_int::from(cfg!(target_os = "linux"));
+    #[cfg(target_os = "macos")]
+    let mut flip: c_int = 0;
+    #[cfg(target_os = "linux")]
+    let mut flip: c_int = c_int::from(presenter.flip_y());
     let mut block_for_time: c_int = 0;
     let mut params = [
         RenderParam {
@@ -3103,10 +3142,74 @@ unsafe fn render_gpu_frame(
             height,
             pixels: Vec::new(),
             picture: false,
+            #[cfg(target_os = "macos")]
             native: true,
+            #[cfg(target_os = "linux")]
+            native: presenter.on_layer(),
+            // Added once the frame is known to be a picture; see
+            // `Backend::present`.
+            texture: None,
         },
         pending,
     )))
+}
+
+/// What the render thread draws GPU frames into on Linux.
+#[cfg(target_os = "linux")]
+enum GpuPresenter {
+    /// The video's Wayland sub-surface.
+    Wayland(crate::wayland_video::Presenter),
+    /// Textures shared with GPUI, on X11.
+    X11(Box<crate::x11_video::Presenter>),
+}
+
+#[cfg(target_os = "linux")]
+impl GpuPresenter {
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Self::Wayland(presenter) => presenter.size(),
+            Self::X11(presenter) => presenter.size(),
+        }
+    }
+
+    /// The framebuffer to draw into at `size`, or None to skip the frame.
+    fn begin(&mut self, size: (u32, u32)) -> Result<Option<u32>> {
+        match self {
+            Self::Wayland(presenter) => presenter.begin(size).map(Some),
+            Self::X11(presenter) => presenter.begin(size),
+        }
+    }
+
+    fn finish(&self) {
+        match self {
+            Self::Wayland(presenter) => presenter.finish(),
+            Self::X11(presenter) => presenter.finish(),
+        }
+    }
+
+    /// Whether frames show on a layer by themselves, rather than being
+    /// painted by the player.
+    fn on_layer(&self) -> bool {
+        matches!(self, Self::Wayland(_))
+    }
+
+    /// Whether libmpv draws upside down: a window's framebuffer starts at
+    /// the bottom row, a texture's at the top.
+    fn flip_y(&self) -> bool {
+        matches!(self, Self::Wayland(_))
+    }
+
+    /// Shows the frame just drawn on the layer, or hands it on as a texture.
+    fn present(&mut self, layer: &VideoLayer) -> Option<VideoTexture> {
+        match (self, layer) {
+            (Self::Wayland(presenter), VideoLayer::Wayland(surface)) => {
+                presenter.present(surface);
+                None
+            }
+            (Self::X11(presenter), _) => presenter.present(),
+            (Self::Wayland(_), VideoLayer::X11(_)) => None,
+        }
+    }
 }
 
 /// Where the render thread draws.
@@ -3116,8 +3219,9 @@ enum Backend {
         renderer: *mut c_void,
         buffer: RenderBuffer,
     },
-    /// libmpv's OpenGL renderer, into surfaces shown on a native layer.
-    /// The presenter drops before the layer it draws into.
+    /// libmpv's OpenGL renderer, into surfaces shown on a native layer, or
+    /// on X11 into textures the player paints. The presenter drops before
+    /// the layer it draws into.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Gpu {
         renderer: *mut c_void,
@@ -3143,8 +3247,21 @@ impl Backend {
         }
     }
 
+    /// Whether frames are drawn on the GPU.
     fn native(&self) -> bool {
         !matches!(self, Backend::Software { .. })
+    }
+
+    /// Whether frames show on a native layer by themselves, so the player
+    /// needs to hear only when what is shown changes.
+    fn on_layer(&self) -> bool {
+        match self {
+            Backend::Software { .. } => false,
+            #[cfg(target_os = "macos")]
+            Backend::Gpu { .. } => true,
+            #[cfg(target_os = "linux")]
+            Backend::Gpu { presenter, .. } => presenter.on_layer(),
+        }
     }
 
     /// # Safety
@@ -3170,15 +3287,25 @@ impl Backend {
         }
     }
 
-    /// Puts the frame just rendered on screen, when it goes to a layer.
-    fn present(&self) {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+    /// Puts the frame just rendered on screen, when it goes to a layer, or
+    /// gives `frame` its texture, when the player paints it.
+    fn present(&mut self, frame: &mut VideoFrame) {
+        #[cfg(target_os = "macos")]
         if let Backend::Gpu {
             presenter, layer, ..
         } = self
         {
             presenter.present(layer);
         }
+        #[cfg(target_os = "linux")]
+        if let Backend::Gpu {
+            presenter, layer, ..
+        } = self
+        {
+            frame.texture = presenter.present(layer);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = frame;
     }
 
     /// Releases the render context, then what it drew into.
@@ -3241,7 +3368,8 @@ fn start_gpu_backend(
 }
 
 /// Makes libmpv's OpenGL renderer for `handle`, drawing through EGL into
-/// `layer`'s Wayland surface, with its context current on this thread.
+/// `layer`'s Wayland surface, or on X11 into textures shared with GPUI, with
+/// its context current on this thread.
 #[cfg(target_os = "linux")]
 fn start_gpu_backend(api: &Api, handle: *mut c_void, layer: Arc<VideoLayer>) -> Result<Backend> {
     #[repr(C)]
@@ -3249,10 +3377,35 @@ fn start_gpu_backend(api: &Api, handle: *mut c_void, layer: Arc<VideoLayer>) -> 
         get_proc_address: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
         context: *mut c_void,
     }
-    // Dropped on failure, on this thread, as it must be.
-    let presenter = crate::wayland_video::Presenter::new(&layer)?;
+    // Dropped on failure, on this thread, as it must be. The display is
+    // the one libmpv's VAAPI decoder opens its own on, so decoded frames
+    // can be imported into OpenGL without a copy: GPUI's wl_display
+    // (WL_DISPLAY) on Wayland, and the render thread's Xlib display
+    // (X11_DISPLAY) on X11.
+    let (presenter, proc_address, display) = match &*layer {
+        VideoLayer::Wayland(surface) => (
+            GpuPresenter::Wayland(crate::wayland_video::Presenter::new(surface)?),
+            crate::wayland_video::proc_address as extern "C" fn(_, _) -> _,
+            RenderParam {
+                kind: 9,
+                data: surface.display(),
+            },
+        ),
+        VideoLayer::X11(textures) => {
+            let presenter = crate::x11_video::Presenter::new(textures)?;
+            let display = RenderParam {
+                kind: 8,
+                data: presenter.x_display(),
+            };
+            (
+                GpuPresenter::X11(Box::new(presenter)),
+                crate::x11_video::proc_address as extern "C" fn(_, _) -> _,
+                display,
+            )
+        }
+    };
     let mut init = GlInit {
-        get_proc_address: crate::wayland_video::proc_address,
+        get_proc_address: proc_address,
         context: ptr::null_mut(),
     };
     let mut params = [
@@ -3264,19 +3417,14 @@ fn start_gpu_backend(api: &Api, handle: *mut c_void, layer: Arc<VideoLayer>) -> 
             kind: 2, // OPENGL_INIT_PARAMS: mpv_opengl_init_params*
             data: (&raw mut init).cast(),
         },
-        // WL_DISPLAY: struct wl_display*, which libmpv's VAAPI decoder
-        // opens its display on, so decoded frames can be imported into
-        // OpenGL without a copy.
-        RenderParam {
-            kind: 9,
-            data: layer.display(),
-        },
+        display,
         RenderParam::end(),
     ];
     let mut renderer = ptr::null_mut();
     // SAFETY: the handle is live; params outlive the call; the context is
-    // current on this thread, as libmpv requires. GPUI's display outlives
-    // the renderer.
+    // current on this thread, as libmpv requires. Each display outlives
+    // the renderer: GPUI's for the app's life, the X display until the
+    // presenter drops, after the renderer is freed.
     let code = unsafe { (api.render_create)(&mut renderer, handle, params.as_mut_ptr()) };
     api.check(code, "Create the OpenGL video renderer")?;
     ensure!(!renderer.is_null(), "libmpv returned no OpenGL renderer");
@@ -3472,6 +3620,7 @@ mod tests {
                 pixels: vec![generation as u8, 2, 3, 255],
                 picture: true,
                 native: false,
+                texture: None,
             }),
         )
     }

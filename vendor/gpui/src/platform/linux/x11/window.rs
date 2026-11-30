@@ -1688,4 +1688,9 @@ impl PlatformWindow for X11Window {
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.0.state.borrow().renderer.gpu_specs().into()
     }
+
+    #[cfg(target_os = "linux")]
+    fn shared_texture_allocator(&self) -> Option<crate::SharedTextureAllocator> {
+        Some(self.0.state.borrow().renderer.shared_texture_allocator())
+    }
 }
