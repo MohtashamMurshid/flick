@@ -6,6 +6,24 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Windows, Wayland, and X11 video in CI on 2026-11-30
+
+From CI runs on `e01d01f` (packaging workflow, run 46413192593), whose artifacts were downloaded and looked at.
+
+- **Windows, Direct3D 11 (WARP).** The GPU video check passed. The CPU comparison in `windows-cpu-comparison` measured 20 s after a 6 s warm-up, one player at a time, in the same 800 × 500 window, on a 1080p30 H.264 file:
+
+  | Player | Process CPU | Desktop Window Manager | Working set |
+  | --- | --- | --- | --- |
+  | Flick, Direct3D 11 | 56.6% | 5.3% | 187 MB |
+  | Flick, software | 209.6% | 11% | 167 MB |
+  | VLC 3.0.24, Direct3D 11 | 144.7% | 4% | 219 MB |
+
+  Its screenshots show each player's picture.
+- **Wayland subsurface (sway, Mesa software rendering).** The check passed and its screenshot shows the test pattern. In the CPU comparison, VLC 3.0.23 logged "video output creation failed … window not available" and its screenshot is sway's bare background: VLC 3.0 opens Wayland windows only through xdg-shell v6, which current sway doesn't offer. Its 10% only decoded, so it isn't comparable. The script now reports such a player as showing no picture.
+- **X11 shared textures, first run (Xvfb, llvmpipe and lavapipe).** Flick logged "Presenting video through a shared GPU texture on X11". The screenshot with the pointer over the window shows the test pattern with the right colors, upright, its clock reading left to right, and the player's controls drawn over it. The two screenshots taken before the pointer moved are entirely black: under Xvfb with no window manager, the window showed nothing until an input event.
+- **Linux AT-SPI.** With debug logs, the click on Settings reached Flick, was performed, and changed the page ("Showing a library page page=Settings"), but no tree update was published afterwards: one at startup, none after. That fits the X11 observation: no new frame was drawn. The next run captures the screen around the click and moves the pointer if Settings doesn't appear.
+- **Not covered.** Real GPUs, hardware decoding, and power on any of the three.
+
 ### Right-to-left sentences that start with a Latin word, and the shortcut hint, on 2026-11-30
 
 On the Mac mini (macOS 27.2, screen locked), an unbundled debug build against the shipping libmpv, `FLICK_AUDIO=null`, and a throwaway profile set to Urdu.
