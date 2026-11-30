@@ -83,6 +83,18 @@ jobs:
         with:
           toolchain: 1.99.0
 
+      # libbluray's Java classes for BD-J menus, built once from its source
+      # and copied into each package beside libbluray.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build libbluray's Java classes
+        run: |
+          bash scripts/build-libbluray-jar.sh "$RUNNER_TEMP/bdj"
+          echo "FLICK_BDJ_CLASSES=$RUNNER_TEMP/bdj" >> "$GITHUB_ENV"
+
       - name: Import the Developer ID certificate
         if: env.HAS_DEVELOPER_ID == 'true'
         env:
@@ -224,13 +236,20 @@ jobs:
         shell: bash
         run: scripts/make-test-video.sh "$RUNNER_TEMP/flick-test.mp4"
 
+      # package-windows.ps1 builds libbluray's Java classes for BD-J menus
+      # from its source with this JDK.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - name: Package and play the test video
         shell: pwsh
         run: scripts/package-windows.ps1 -OutputDir "$env:RUNNER_TEMP/out" -SmokeVideo "$env:RUNNER_TEMP/flick-test.mp4"
 
       # Disc menus fall back to the main title when Flick can't load
       # libdvdnav or libbluray. Fails unless both load from the unzipped
-      # package, beside flick.exe.
+      # package, beside flick.exe, with libbluray's Java classes for BD-J.
       - name: Check Flick finds its DVD and Blu-ray libraries
         shell: pwsh
         run: |
@@ -252,6 +271,14 @@ jobs:
             }
             Write-Host "$library $($probe.$library.version) from $path"
           }
+          # BD-J menus need libbluray's Java classes beside it.
+          $jar = $probe.libbluray.bdj_classes
+          if (-not $jar) { throw "libbluray's Java classes for BD-J menus are missing" }
+          $jar = [IO.Path]::GetFullPath($jar)
+          if (-not $jar.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "libbluray's Java classes are at $jar, not in the package"
+          }
+          Write-Host "BD-J classes: $jar"
 
       - name: Stage the release files
         shell: bash

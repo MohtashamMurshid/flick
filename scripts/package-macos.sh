@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build Flick.app with libmpv, libdvdnav, and their dylib closures, sign it, optionally
-# notarize it, and wrap it in a DMG. See docs/PACKAGING.md.
+# Build Flick.app with libmpv, libdvdnav, and their dylib closures, and libbluray's
+# Java classes for BD-J menus, sign it, optionally notarize it, and wrap it in a DMG.
+# See docs/PACKAGING.md.
 #
 # Written for macOS's /bin/bash 3.2: no associative arrays, and no expansion of
 # arrays that may be empty. Install the libraries with `brew install mpv libdvdnav`.
@@ -13,6 +14,9 @@ libmpv_names='libmpv.2.dylib libmpv.1.dylib libmpv.dylib'
 libdvdnav_name=libdvdnav.4.dylib
 # Blu-ray menus load the libbluray libmpv links against.
 libbluray_name=libbluray.4.dylib
+# libbluray's BD-J support looks for its Java classes beside itself, by a
+# name that includes its version: libbluray-j2se-VERSION.jar, with
+# libbluray-awt-j2se-VERSION.jar.
 
 usage() {
   cat <<'USAGE'
@@ -33,6 +37,11 @@ Options:
   --min-macos X.Y     LSMinimumSystemVersion. Default and lower bound: the
                       highest minimum found in the bundled binaries.
   --entitlements FILE Override the entitlements plist (see docs/PACKAGING.md).
+  --bdj-classes DIR   Folder holding libbluray's Java classes for BD-J menus
+                      (libbluray-j2se-VERSION.jar and libbluray-awt-j2se-VERSION.jar,
+                      matching the bundled libbluray). Default: build them with
+                      scripts/build-libbluray-jar.sh, which needs a JDK.
+                      Env: FLICK_BDJ_CLASSES.
   --skip-build        Package the existing release binary instead of running
                       `cargo build --locked --release --package flick`.
   --no-dmg            Stop after the signed (and notarized) app.
@@ -98,6 +107,7 @@ libmpv=${FLICK_MPV_DYLIB:-}
 output_dir=''
 min_macos_request=''
 entitlements=''
+bdj_classes=${FLICK_BDJ_CLASSES:-}
 
 need_value() {
   if [[ $# -lt 2 || -z $2 ]]; then usage_error "$1 needs a value"; fi
@@ -119,6 +129,8 @@ while [[ $# -gt 0 ]]; do
     --min-macos=*) min_macos_request=${1#*=} ;;
     --entitlements) need_value "$@"; entitlements=$2; shift ;;
     --entitlements=*) entitlements=${1#*=} ;;
+    --bdj-classes) need_value "$@"; bdj_classes=$2; shift ;;
+    --bdj-classes=*) bdj_classes=${1#*=} ;;
     --verify) need_value "$@"; verify_app=$2; shift ;;
     --verify=*) verify_app=${1#*=} ;;
     -h|--help) usage; exit 0 ;;
@@ -218,9 +230,15 @@ lowercase() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 # Check a bundle's dylib closure. Prints problems and returns non-zero if any.
 # Callers use `|| die`, which disables set -e here, so check each command.
+# The Java classes a libbluray loads for BD-J, by name, or nothing when it
+# was built without BD-J.
+bdj_jar_name() {
+  LC_ALL=C grep -aoE 'libbluray-j2se-[0-9][0-9.]*[0-9]\.jar' "$1" | awk 'NR == 1'
+}
+
 verify_closure() {
   local app=$1 frameworks="$1/Contents/Frameworks" failures=0 file dep name rpath found_mpv=false
-  local deps="$work/verify-deps" rpaths="$work/verify-rpaths" libmpv_name
+  local deps="$work/verify-deps" rpaths="$work/verify-rpaths" libmpv_name jar name
   [[ -d $app/Contents/MacOS ]] || { printf 'not an app bundle: %s\n' "$app" >&2; return 1; }
   for libmpv_name in $libmpv_names; do
     if [[ -f $frameworks/$libmpv_name ]]; then found_mpv=true; fi
@@ -240,6 +258,14 @@ verify_closure() {
   if [[ ! -f $frameworks/$libbluray_name ]]; then
     printf 'missing: Contents/Frameworks/%s\n' "$libbluray_name"
     failures=$((failures + 1))
+  else
+    jar=$(bdj_jar_name "$frameworks/$libbluray_name")
+    for name in ${jar:+"$jar" "${jar/libbluray-/libbluray-awt-}"}; do
+      if [[ ! -s $frameworks/$name ]]; then
+        printf 'missing: Contents/Frameworks/%s, which %s loads for BD-J menus\n' "$name" "$libbluray_name"
+        failures=$((failures + 1))
+      fi
+    done
   fi
   for file in "$app"/Contents/MacOS/* "$frameworks"/*; do
     [[ -f $file ]] || continue
@@ -635,8 +661,10 @@ Plan
      executable), and delete rpaths outside the OS.
   6. Check that every binary's architectures include $arch, and set
      LSMinimumSystemVersion to the highest minimum macOS in the bundle$( [[ -n $min_macos_request ]] && printf ' (requested: %s)' "$min_macos_request").
-  7. Verify the closure: no dependency outside the bundle or the OS, no rpath
-     outside the OS, and no /opt/homebrew or /usr/local path in otool -L.
+  7. Copy libbluray's Java classes for BD-J menus beside it, from
+     ${bdj_classes:-the build of scripts/build-libbluray-jar.sh}, then verify
+     the closure: no dependency outside the bundle or the OS, no rpath outside
+     the OS, no /opt/homebrew or /usr/local path in otool -L, and the jars present.
   8. Write Info.plist (below), PkgInfo, and Flick.icns (sips and iconutil from
      $icon_source).
   9. Copy Flick's license and notices, and each bundled library's license files
@@ -937,6 +965,25 @@ if [[ -n $min_macos_request ]]; then
 fi
 note "LSMinimumSystemVersion $min_macos (highest requirement: $min_source)"
 
+# After the architecture check, which reads only binaries.
+log "Adding libbluray's Java classes for BD-J menus"
+bdj_jar=''
+if [[ -f $frameworks/$libbluray_name ]]; then bdj_jar=$(bdj_jar_name "$frameworks/$libbluray_name"); fi
+if [[ -n $bdj_jar ]]; then
+  if [[ -z $bdj_classes ]]; then
+    bdj_classes=$work/bdj
+    "$script_dir/build-libbluray-jar.sh" "$bdj_classes" \
+      || die "could not build libbluray's Java classes; pass --bdj-classes with a folder holding $bdj_jar"
+  fi
+  for name in "$bdj_jar" "${bdj_jar/libbluray-/libbluray-awt-}"; do
+    [[ -s $bdj_classes/$name ]] || die "$bdj_classes has no $name, the version the bundled libbluray loads"
+    cp "$bdj_classes/$name" "$frameworks/$name"
+    note "$name"
+  done
+else
+  warn "the bundled libbluray was built without BD-J; BD-J discs will play their main title"
+fi
+
 log "Verifying the closure"
 verify_closure "$app" || die "the bundle still depends on files outside itself and the OS"
 note "Every non-system dependency resolves inside Contents/Frameworks."
@@ -1060,6 +1107,11 @@ notices are in Flick-THIRD_PARTY_NOTICES.md, with the Inter and Geist font
 licenses (Inter-OFL.txt, Geist-OFL.txt), and the icon licenses
 (Hugeicons-LICENSE.txt, Phosphor-LICENSE.txt, Lucide-LICENSE.txt,
 PostHog-Icons-LICENSE.txt, PostHog-LICENSE.txt).
+
+Contents/Frameworks also holds libbluray's Java classes for BD-J menus
+($bdj_jar and its awt jar), built from libbluray's release source with
+scripts/build-libbluray-jar.sh; they are under libbluray's license (LGPL-2.1).
+Java itself is not included.
 
 Contents/Frameworks holds libmpv, libdvdnav, and the libraries they need, copied unmodified
 except for install names and code signatures from $([[ -n $cellar ]] && printf 'the Homebrew installation in %s' "$prefix" || printf '%s' "$(dirname "$libmpv_real")").

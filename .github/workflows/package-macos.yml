@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/package-macos.sh'
+      - 'scripts/build-libbluray-jar.sh'
       - 'scripts/make-test-video.sh'
       - 'packaging/macos/**'
       - 'apps/desktop/src/playback.rs' # where Flick looks for the bundled libmpv
@@ -20,6 +21,7 @@ on:
   pull_request:
     paths:
       - 'scripts/package-macos.sh'
+      - 'scripts/build-libbluray-jar.sh'
       - 'scripts/make-test-video.sh'
       - 'packaging/macos/**'
       - 'apps/desktop/src/playback.rs' # where Flick looks for the bundled libmpv
@@ -74,7 +76,7 @@ jobs:
 
       - name: Check the packaging scripts
         run: |
-          shellcheck scripts/package-macos.sh scripts/install-macos.sh packaging/macos/test-package-script.sh
+          shellcheck scripts/package-macos.sh scripts/build-libbluray-jar.sh scripts/install-macos.sh packaging/macos/test-package-script.sh
           /bin/bash -n scripts/package-macos.sh
           /bin/bash -n scripts/install-macos.sh
           /bin/bash scripts/package-macos.sh --dry-run
@@ -86,6 +88,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # libbluray's Java classes for BD-J menus, built once from its source
+      # and copied into each package beside libbluray.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build libbluray's Java classes
+        run: |
+          bash scripts/build-libbluray-jar.sh "$RUNNER_TEMP/bdj"
+          echo "FLICK_BDJ_CLASSES=$RUNNER_TEMP/bdj" >> "$GITHUB_ENV"
 
       # /bin/bash is the 3.2 release that ships with macOS, which most users run.
       - name: Package an ad-hoc signed app and DMG

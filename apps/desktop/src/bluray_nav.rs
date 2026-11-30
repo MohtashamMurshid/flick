@@ -452,6 +452,38 @@ pub fn library() -> Option<(String, PathBuf)> {
     })
 }
 
+/// libbluray's Java classes for BD-J, found where libbluray looks for them:
+/// `LIBBLURAY_CP`, then beside the library or in `../share/java` from it,
+/// then the system's Java folders.
+pub fn java_classes() -> Option<PathBuf> {
+    let (version, library) = library()?;
+    let name = format!("libbluray-j2se-{version}.jar");
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("LIBBLURAY_CP").map(PathBuf::from) {
+        let directory = path.as_os_str().to_string_lossy().ends_with(['/', '\\']);
+        candidates.push(if directory { path.join(&name) } else { path });
+    }
+    if let Some(directory) = library.parent().filter(|d| !d.as_os_str().is_empty()) {
+        candidates.push(directory.join(&name));
+        candidates.push(directory.join("../share/java").join(&name));
+    }
+    #[cfg(unix)]
+    for directory in ["/usr/share/java", "/usr/share/libbluray/lib"] {
+        candidates.push(Path::new(directory).join(&name));
+    }
+    // libbluray needs the AWT classes beside the others too.
+    candidates.into_iter().find(|jar| {
+        jar.is_file()
+            && jar
+                .file_name()
+                .and_then(|file| file.to_str())
+                .is_some_and(|file| {
+                    jar.with_file_name(file.replacen("libbluray-", "libbluray-awt-", 1))
+                        .is_file()
+                })
+    })
+}
+
 #[derive(Debug)]
 pub enum OpenError {
     MissingLibrary,

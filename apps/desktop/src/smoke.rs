@@ -101,11 +101,16 @@ pub fn probe_disc_libraries() -> Result<()> {
         }
         None => serde_json::json!({"loaded": false}),
     };
+    let mut libbluray = entry(bluray.clone().map(|(version, path)| (Some(version), path)));
+    if bluray.is_some() {
+        // BD-J menus need these too, and a Java runtime, which isn't Flick's.
+        libbluray["bdj_classes"] = serde_json::json!(crate::bluray_nav::java_classes());
+    }
     println!(
         "{}",
         serde_json::json!({
             "libdvdnav": entry(dvd.clone()),
-            "libbluray": entry(bluray.clone().map(|(version, path)| (Some(version), path))),
+            "libbluray": libbluray,
         })
     );
     let missing = [
