@@ -1803,10 +1803,10 @@ pub(crate) mod mac {
         fn seek_to(&mut self, target: f64, exact: bool) {
             let target = target.clamp(0., self.probe.duration);
             self.ended = false;
-            if let Some(software) = &self.software {
-                software.seek(target + self.timeline_offset);
-            }
             let complete = Arc::new(AtomicBool::new(false));
+            if let Some(software) = &self.software {
+                software.seek(target + self.timeline_offset, complete.clone());
+            }
             self.seeking = Some((target, Instant::now(), complete.clone()));
             let completion = block2::RcBlock::new(move |_: objc2::runtime::Bool| {
                 complete.store(true, Ordering::Release);

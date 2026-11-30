@@ -439,7 +439,9 @@ impl Remux {
         // A recording's sound can stop before its picture, and AVPlayer
         // stalls where its sound runs out before the playlist ends, so the
         // playlists end where the sound does: segments without any are
-        // left out, and the last ends with its last frame.
+        // left out, and the last ends with its last frame. Alternate
+        // renditions share that timeline, as HLS has every rendition of a
+        // group do; a broadcast's tracks end together.
         let cuts = self.demux.cuts().to_vec();
         let (mut segments, mut end) = (cuts.len(), self.duration);
         while segments > 0 {
@@ -468,22 +470,44 @@ impl Remux {
         }
     }
 
-    /// Where the first audio stream's frames in segment `number` end, in
-    /// ns, read as the main part reads them: `Some(None)` when it has
-    /// none, and `None` for decoded sound, whose decoder only runs forward.
+    /// Where the first audio stream's sound in segment `number` ends, in
+    /// ns, read as the main part reads it: `Some(None)` when it has none,
+    /// `None` when it can't be read.
     fn sound_until(&mut self, number: usize) -> Option<Option<i64>> {
         self.output(0).ok()?;
-        let rate = match &self.outputs[0] {
-            Some(Output::Copy { entry, .. }) => i64::from(entry.rate),
-            _ => return None,
-        };
         let read = self.demux.read(number, true, Some(0)).ok()?;
-        let (samples, last) = self.audio_samples(0, number, Some(read.audio)).ok()?;
-        Some(
-            samples
-                .last()
-                .map(|sample| (sample.pts + i64::from(last)) * NS / rate),
-        )
+        if let Some(Output::Copy { entry, .. }) = &self.outputs[0] {
+            let rate = i64::from(entry.rate);
+            let (samples, last) = self.audio_samples(0, number, Some(read.audio)).ok()?;
+            return Some(
+                samples
+                    .last()
+                    .map(|sample| (sample.pts + i64::from(last)) * NS / rate),
+            );
+        }
+        // Decoded sound's decoder only runs forward, so its packets' times
+        // stand in: the start of the last packet that starts in the
+        // segment (the end, for constant-rate AVI), which leaves out at
+        // most that packet's sound.
+        let cuts = self.demux.cuts();
+        let span = cuts[number]..cuts.get(number + 1).copied().unwrap_or(i64::MAX);
+        let times: Vec<i64> = read
+            .audio
+            .iter()
+            .filter_map(|unit| match unit.stamp {
+                Stamp::Frame(ns) => Some(ns),
+                Stamp::Byte(ns, per_byte) => Some(ns + (unit.data.len() as f64 * per_byte) as i64),
+                Stamp::Follows => None,
+            })
+            .collect();
+        match times.iter().copied().filter(|ns| span.contains(ns)).max() {
+            Some(last) => Some(Some(last)),
+            // No sound here only when every timed packet came before it.
+            None if times.len() == read.audio.len() && times.iter().all(|&ns| ns < span.start) => {
+                Some(None)
+            }
+            None => None,
+        }
     }
 
     pub fn has_video(&self) -> bool {

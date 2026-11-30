@@ -606,10 +606,18 @@ fn real_avplayer_plays_sound_alone_when_flick_decodes_the_video() -> Result<()> 
             .into_iter()
             .filter(|path| path.extension().is_some_and(|extension| extension != "mkv")),
     );
-    // 12 s of picture with 7.9 s of sound, cut every 4 s.
-    let short = folder.path().join("short-sound.ts");
-    ffmpeg(
-        &[
+    // 12 s of picture with 7.9 s of sound, cut every 4 s: AAC, copied,
+    // and DTS, decoded.
+    let mut short = Vec::new();
+    for (name, audio) in [
+        ("short-sound.ts", &["-c:a", "aac"][..]),
+        (
+            "short-dts.ts",
+            &["-c:a", "dca", "-strict", "-2", "-b:a", "768k"][..],
+        ),
+    ] {
+        let path = folder.path().join(name);
+        let mut args = vec![
             "-f",
             "lavfi",
             "-i",
@@ -628,21 +636,21 @@ fn real_avplayer_plays_sound_alone_when_flick_decodes_the_video() -> Result<()> 
             "tff=1:interlaced=1",
             "-g",
             "50",
-            "-c:a",
-            "aac",
-        ],
-        &short,
-    )?;
-    paths.push(short.clone());
+        ];
+        args.extend(audio);
+        ffmpeg(&args, &path)?;
+        paths.push(path.clone());
+        short.push(path);
+    }
     let mut switched = 0;
     for path in paths {
         let mut local = Local::open(&path)?;
         let picture = local.duration();
         local.without_video();
         ensure!(!local.has_video(), "{}: still has video", path.display());
-        if path == short {
+        if short.contains(&path) {
             ensure!(
-                picture > 11.5 && (7.9..=10.).contains(&local.duration()),
+                picture > 11.5 && (7.5..=10.).contains(&local.duration()),
                 "{}: {picture:.2} s of picture, served {:.2} s",
                 path.display(),
                 local.duration()
@@ -1190,6 +1198,7 @@ fn real_interlaced_video_decodes_with_libavcodec() -> Result<()> {
         let mut again = Vec::new();
         decoder.flush();
         decode(&mut decoder, local.video_frames(1)?, &mut again)?;
+        ensure!(!again.is_empty(), "{name}: no pictures after a flush");
         let cut = local.cuts()[1];
         let expected: Vec<i64> = times
             .iter()

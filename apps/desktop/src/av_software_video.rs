@@ -104,6 +104,11 @@ struct State {
     /// Counts the seeks the decoder has taken, so the showing thread shows
     /// the first picture after one even while paused.
     seeks: AtomicU64,
+    /// Whether AVPlayer has finished the latest seek, and when it began:
+    /// until then its clock can still read the old position, which would
+    /// show the pictures around it (a step back would show the frame it
+    /// stepped from).
+    seeking: Mutex<Option<(Arc<AtomicBool>, Instant)>>,
     frames: Mutex<VecDeque<Frame>>,
     /// Wakes the decoder when a picture leaves the queue or a seek comes.
     room: Condvar,
@@ -138,12 +143,20 @@ impl SoftwareVideo {
             unsafe {
                 let layer: *mut AnyObject = msg_send![class!(CALayer), new];
                 let _: () = msg_send![layer, setOpaque: true];
+                // Built first, so that if a thread can't start, Drop stops
+                // the other before the caller releases the item.
+                let mut video = Self {
+                    layer,
+                    state: state.clone(),
+                    threads: Vec::new(),
+                };
                 let decoder = {
                     let (path, state, item) = (path.to_owned(), state.clone(), Item(item));
                     std::thread::Builder::new()
                         .name("flick-video-decode".into())
                         .spawn(move || decode(path, item, frame, &state))?
                 };
+                video.threads.push(decoder);
                 let shower = {
                     let _: *mut AnyObject = msg_send![layer, retain];
                     let (state, item, owned) = (state.clone(), Item(item), Owned(layer.cast()));
@@ -151,11 +164,8 @@ impl SoftwareVideo {
                         .name("flick-video-show".into())
                         .spawn(move || show(gpu, item, owned, &state))?
                 };
-                Ok(Self {
-                    layer,
-                    state,
-                    threads: vec![decoder, shower],
-                })
+                video.threads.push(shower);
+                Ok(video)
             }
         })
     }
@@ -179,8 +189,11 @@ impl SoftwareVideo {
         self.state.deinterlace.store(automatic, Ordering::Release);
     }
 
-    /// Decodes from `time` on, in item seconds, for a seek.
-    pub fn seek(&self, time: f64) {
+    /// Decodes from `time` on, in item seconds, for a seek that AVPlayer
+    /// marks `done` when its clock has got there.
+    pub fn seek(&self, time: f64, done: Arc<AtomicBool>) {
+        *self.state.seeking.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((done, Instant::now()));
         *self.state.seek.lock().unwrap_or_else(|e| e.into_inner()) = Some(time);
         self.state.room.notify_all();
     }
@@ -374,10 +387,20 @@ fn show(mut gpu: Gpu, item: Item, layer: Owned, state: &State) {
                     return 0.01;
                 };
                 let seeks = state.seeks.load(Ordering::Acquire);
+                // Until AVPlayer's seek is done (or 3 s pass), the clock
+                // may still read the old position.
+                let settled = state
+                    .seeking
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .is_none_or(|(done, since)| {
+                        done.load(Ordering::Acquire) || since.elapsed() > Duration::from_secs(3)
+                    });
                 let (due, next) = {
                     let mut frames = state.frames.lock().unwrap_or_else(|e| e.into_inner());
                     let mut due = None;
-                    while frames.front().is_some_and(|f| f.time <= now + 0.002) {
+                    while settled && frames.front().is_some_and(|f| f.time <= now + 0.002) {
                         due = frames.pop_front();
                     }
                     // After opening or a seek, the first picture shows at

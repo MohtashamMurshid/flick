@@ -43,6 +43,12 @@ This also records the MPEG-2 and interlaced work merged in `2817c92` (pull reque
   | 576i MPEG-2 `.mpg` | **5.5%** [5.6, 5.5, 5.5] | 13.1%: 5.8% and its decoder 7.3% [13.1, 13.0, 13.1] | 11.9% [12.1, 11.9, 11.9] | 19.2% [19.2, 19.2, 19.3] |
 
   VLC ran with `--zoom` for Flick's picture size (0.573 for 1080, 1.074 for 16:9 576i); at the video's own size it measured 70.0%, 57.6%, and 19.3%. "AVPlayer decoding" is the same build with `FLICK_AV_SOFTWARE_VIDEO=0`, and libmpv is `FLICK_ENGINE=mpv` with the new automatic deinterlacing. No `VTDecoderXPCService` started for Flick's own decoder or for VLC. WindowServer's rate over its idle swung from below idle to +15 points in the same configuration, so it isn't compared. An earlier round, which counted every decoder process but the wallpaper's, measured VLC at 22.6%, 51.3%, and 40.9% on the H.264 file: VLC's cost on it varies, and Flick's decoder stayed below every run.
+- **After review** (CodeRabbit on pull request #41):
+  - The showing thread no longer takes AVPlayer's clock at its word until AVPlayer reports the seek done: a step back could otherwise show the frame it stepped from. Paused on a 576i H.264 file with field motion, three steps forward and three back read frames 108, 110, 112, 114, then 112, 110, 108 (each frame holds two of the 50 fps source's pictures).
+  - Decoded sound now ends the playlists too, by its packets' times. A generated 12 s file with 7.9 s of DTS was served as 7.89 s and played to its end; its AAC twin was served as 8 s.
+  - If the second of the decoder's two threads can't start, the first is stopped and joined before the item is released.
+  - The flush check in `real_interlaced_video_decodes_with_libavcodec` fails if the re-decoded segment is empty.
+  - Alternate audio renditions keep the default rendition's timeline, as HLS has every rendition in a group do.
 - **CI on `main` at `f865d39`** (packaging run 46494141723): the Orca check on Linux and the NVDA check on Windows passed, with the GPU video and CPU comparison steps. On the pull request's last commit, `0c90917` (run 46493759689), the Windows GPU check failed once with "You cannot call a method on a null-valued expression" at `(Read-Log).Contains(...)`: Windows PowerShell's `Read-Log` gave `$null` despite its `[string]` cast. It now reads the log into a variable, with `-ErrorAction SilentlyContinue` for a read that races Flick's first write, and returns `"$text"`, always a string. That change hasn't run in CI yet.
 
 ### Drawing under Xvfb, and the Linux AT-SPI check passing, on 2026-12-01
