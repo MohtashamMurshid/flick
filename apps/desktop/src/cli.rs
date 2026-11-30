@@ -69,6 +69,7 @@ Options:
   -h, --help             Show this help
   -V, --version          Show the version
       --smoke-test VIDEO
+      --probe-disc-libraries  Report whether DVD and Blu-ray menus can load
       --benchmark VIDEO [--seconds N] [--size WxH] [--interval-ms N]";
 
 /// Parses the arguments after the program name.

@@ -1,9 +1,13 @@
-# Builds Flick for Windows and packs it with libmpv as a portable zip:
-#   Flick\flick.exe, Flick\libmpv-2.dll, Flick\LICENSE.txt, Flick\NOTICE.txt
+# Builds Flick for Windows and packs it with libmpv and the disc menu
+# libraries as a portable zip:
+#   Flick\flick.exe, Flick\libmpv-2.dll, Flick\libdvdnav-4.dll,
+#   Flick\libbluray-4.dll and the DLLs they import, Flick\licenses\,
+#   Flick\LICENSE.txt, Flick\NOTICE.txt
 #
 # libmpv comes from shinchiro's mpv-winbuild-cmake release below, pinned by
-# SHA-256; it is one DLL with FFmpeg and its other libraries built in. Flick
-# finds it beside flick.exe.
+# SHA-256; it is one DLL with FFmpeg and its other libraries built in.
+# libdvdnav and libbluray come from MSYS2 packages pinned by SHA-256 in
+# fetch-windows-disc-libraries.ps1. Flick finds them all beside flick.exe.
 #
 # Usage: scripts/package-windows.ps1 [-OutputDir out] [-SmokeVideo clip.mp4]
 # With -SmokeVideo, the packed flick.exe plays the video headless with only
@@ -48,6 +52,11 @@ New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item 'target/release/flick.exe' $stage
 Copy-Item (Join-Path $work 'libmpv-2.dll') $stage
 Copy-Item 'LICENSE' (Join-Path $stage 'LICENSE.txt')
+
+Write-Host 'Adding the DVD and Blu-ray menu libraries'
+$discPackages = & (Join-Path $PSScriptRoot 'fetch-windows-disc-libraries.ps1') `
+    -Destination $stage -Work (Join-Path $work 'disc-libraries')
+$discList = ($discPackages | ForEach-Object { "  $_" }) -join "`r`n"
 @"
 Flick $version for Windows
 
@@ -60,6 +69,18 @@ in, from shinchiro's mpv-winbuild-cmake release $MpvRelease
 mpv and FFmpeg are under the GPL version 2 or later and the LGPL; their
 source code is at https://github.com/mpv-player/mpv and https://ffmpeg.org,
 and the exact versions and build recipe are in the release above.
+
+The other DLLs are DVD and Blu-ray menu support: libdvdnav, libdvdread,
+libdvdcss and libbluray with the libraries they load, unmodified from
+these MSYS2 UCRT64 packages (https://packages.msys2.org):
+$discList
+Each package's license is in licenses\<package>. libdvdnav, libdvdread
+and libdvdcss are under the GPL version 2 or later, libbluray under the
+LGPL version 2.1 or later. Their source code, with MSYS2's build recipes,
+is at https://repo.msys2.org/mingw/sources/ as mingw-w64-NAME-VERSION
+(libgcc and libstdc++ from gcc, gettext-runtime from gettext, and
+libwinpthread from winpthreads), and at
+https://github.com/msys2/MINGW-packages.
 "@ | Set-Content -Encoding utf8 (Join-Path $stage 'NOTICE.txt')
 
 if ($SmokeVideo) {

@@ -2,7 +2,8 @@ name: Windows and Linux packages
 
 # Builds the Windows zip and the Linux tarball and .deb, and has each packed
 # Flick play a generated video headless with only its own libmpv (Windows)
-# or the system's (Linux). Also reads each desktop accessibility tree from
+# or the system's (Linux). The Windows zip must also load its own libdvdnav
+# and libbluray. Also reads each desktop accessibility tree from
 # an external client; on Linux it plays the video under a headless Wayland
 # compositor to check it is drawn on the GPU, and on Windows it plays the
 # video on the desktop through libmpv's Direct3D 11 output and captures the
@@ -13,8 +14,11 @@ on:
     branches: [main]
     paths:
       - 'scripts/package-windows.ps1'
+      - 'scripts/fetch-windows-disc-libraries.ps1'
       - 'scripts/package-linux.sh'
       - 'apps/desktop/src/playback.rs' # where Flick looks for libmpv
+      - 'apps/desktop/src/dvd_nav.rs' # and libdvdnav
+      - 'apps/desktop/src/bluray_nav.rs' # and libbluray
       - 'apps/desktop/src/wayland_video.rs' # video on the GPU on Wayland
       - 'apps/desktop/src/smoke.rs' # --smoke-test, which the jobs run
       - 'apps/desktop/src/a11y*.rs'
@@ -29,8 +33,11 @@ on:
   pull_request:
     paths:
       - 'scripts/package-windows.ps1'
+      - 'scripts/fetch-windows-disc-libraries.ps1'
       - 'scripts/package-linux.sh'
       - 'apps/desktop/src/playback.rs'
+      - 'apps/desktop/src/dvd_nav.rs'
+      - 'apps/desktop/src/bluray_nav.rs'
       - 'apps/desktop/src/wayland_video.rs'
       - 'apps/desktop/src/smoke.rs'
       - 'apps/desktop/src/a11y*.rs'
@@ -106,6 +113,31 @@ jobs:
       - name: Package and play the test video
         shell: pwsh
         run: scripts/package-windows.ps1 -OutputDir "$env:RUNNER_TEMP/out" -SmokeVideo "$env:RUNNER_TEMP/flick-test.mp4"
+
+      # Disc menus fall back to the main title when Flick can't load
+      # libdvdnav or libbluray. Fails unless both load from the unzipped
+      # package, beside flick.exe.
+      - name: Check Flick finds its DVD and Blu-ray libraries
+        shell: pwsh
+        run: |
+          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
+          $package = Join-Path $env:RUNNER_TEMP 'flick-disc-package'
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
+          $exe = Join-Path $package 'Flick/flick.exe'
+          $json = & $exe --probe-disc-libraries
+          $code = $LASTEXITCODE
+          Write-Host $json
+          if ($code -ne 0) { throw "Flick could not load its disc libraries ($code)" }
+          $probe = $json | ConvertFrom-Json
+          $folder = (Resolve-Path (Split-Path $exe)).Path
+          foreach ($library in 'libdvdnav', 'libbluray') {
+            if (-not $probe.$library.loaded) { throw "$library did not load" }
+            $path = [IO.Path]::GetFullPath($probe.$library.path)
+            if (-not $path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "$library loaded from $path, not from the package"
+            }
+            Write-Host "$library $($probe.$library.version) from $path"
+          }
 
       # Reads the tree from outside Flick and opens Settings through UI
       # Automation. Pull requests fail when the tree is missing; elsewhere a

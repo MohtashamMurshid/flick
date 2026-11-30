@@ -87,3 +87,38 @@ pub fn run(path: &Path) -> Result<()> {
         frames
     )
 }
+
+/// Reports, as one line of JSON, whether the DVD and Blu-ray menu libraries
+/// load, their versions, and where they are. Fails when either is missing,
+/// so a package check can tell its disc menus would fall back to the main
+/// title.
+pub fn probe_disc_libraries() -> Result<()> {
+    let dvd = crate::dvd_nav::library();
+    let bluray = crate::bluray_nav::library();
+    let entry = |library: Option<(Option<String>, std::path::PathBuf)>| match library {
+        Some((version, path)) => {
+            serde_json::json!({"loaded": true, "version": version, "path": path})
+        }
+        None => serde_json::json!({"loaded": false}),
+    };
+    println!(
+        "{}",
+        serde_json::json!({
+            "libdvdnav": entry(dvd.clone()),
+            "libbluray": entry(bluray.clone().map(|(version, path)| (Some(version), path))),
+        })
+    );
+    let missing = [
+        ("libdvdnav", dvd.is_none()),
+        ("libbluray", bluray.is_none()),
+    ]
+    .into_iter()
+    .filter_map(|(name, missing)| missing.then_some(name))
+    .collect::<Vec<_>>();
+    ensure!(
+        missing.is_empty(),
+        "Could not load {}",
+        missing.join(" or ")
+    );
+    Ok(())
+}

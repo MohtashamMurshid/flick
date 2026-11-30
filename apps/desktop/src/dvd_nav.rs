@@ -165,11 +165,12 @@ macro_rules! api {
         struct Api {
             $($(#[$attr])* $name: $ty,)*
             $($optional: Option<$optional_ty>,)*
+            path: PathBuf,
             _library: Library,
         }
 
         impl Api {
-            fn bind(library: Library) -> Result<Self> {
+            fn bind(library: Library, path: &Path) -> Result<Self> {
                 Ok(Self {
                     $($(#[$attr])* $name: {
                         // SAFETY: names and signatures are from dvdnav.h.
@@ -184,6 +185,7 @@ macro_rules! api {
                                 .map(|symbol| *symbol)
                         }
                     },)*
+                    path: path.to_owned(),
                     _library: library,
                 })
             }
@@ -229,6 +231,7 @@ api! {
     get_video_resolution: unsafe extern "C" fn(Handle, *mut u32, *mut u32) -> Status,
     err_to_string: unsafe extern "C" fn(Handle) -> *const c_char;
     optional {
+        version: unsafe extern "C" fn() -> *const c_char,
         // Despite their names, these two map a logical stream number to
         // its physical stream in the current program chain.
         get_audio_logical_stream: unsafe extern "C" fn(Handle, u8) -> i8,
@@ -273,7 +276,7 @@ impl Api {
             // relative to the installed binary or Homebrew prefix.
             match unsafe { Library::new(&path) }
                 .map_err(anyhow::Error::from)
-                .and_then(Self::bind)
+                .and_then(|library| Self::bind(library, &path))
             {
                 Ok(api) => {
                     let _ = API.set(api);
@@ -284,6 +287,23 @@ impl Api {
         }
         None
     }
+}
+
+/// The libdvdnav Flick uses, if it loads: its version, when it reports
+/// one, and where it is.
+pub fn library() -> Option<(Option<String>, PathBuf)> {
+    let api = Api::load()?;
+    // SAFETY: dvdnav_version returns a static string.
+    let version = api
+        .version
+        .map(|version| unsafe { version() })
+        .filter(|version| !version.is_null())
+        .map(|version| {
+            unsafe { CStr::from_ptr(version) }
+                .to_string_lossy()
+                .into_owned()
+        });
+    Some((version, api.path.clone()))
 }
 
 /// One of the disc's audio or subpicture streams in the playing title.

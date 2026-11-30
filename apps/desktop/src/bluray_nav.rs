@@ -279,11 +279,13 @@ macro_rules! api {
             chapter_stride: usize,
             clip_stride: usize,
             stream_stride: usize,
+            version: (c_int, c_int, c_int),
+            path: PathBuf,
             _library: Library,
         }
 
         impl Api {
-            fn bind(library: Library) -> Result<Self> {
+            fn bind(library: Library, path: &Path) -> Result<Self> {
                 let mut api = Self {
                     $($name: {
                         // SAFETY: names and signatures are from bluray.h.
@@ -292,12 +294,15 @@ macro_rules! api {
                     chapter_stride: 0,
                     clip_stride: 0,
                     stream_stride: 0,
+                    version: (0, 0, 0),
+                    path: path.to_owned(),
                     _library: library,
                 };
                 let (mut major, mut minor, mut micro) = (0, 0, 0);
                 // SAFETY: bd_get_version only writes the three integers.
                 unsafe { (api.get_version)(&mut major, &mut minor, &mut micro) };
                 ensure!(major >= 1, "libbluray {major}.{minor}.{micro} is too old");
+                api.version = (major, minor, micro);
                 // 1.5.0 appended a chapter name, Dolby Vision clip streams,
                 // and four bytes of HDR flags to each stream.
                 let current = (major, minor) >= (1, 5);
@@ -347,8 +352,10 @@ impl Api {
         }
         #[cfg(target_os = "macos")]
         let names: &[&str] = &["libbluray.4.dylib"];
+        // MSYS2's libbluray 1.5.0, which the Windows package carries, and
+        // the name earlier builds used.
         #[cfg(target_os = "windows")]
-        let names: &[&str] = &["libbluray-2.dll"];
+        let names: &[&str] = &["libbluray-4.dll", "libbluray-2.dll"];
         // Newer libbluray releases have a newer soname; try each.
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let names: &[&str] = &["libbluray.so.3", "libbluray.so.2", "libbluray.so"];
@@ -374,7 +381,7 @@ impl Api {
             // relative to the installed binary or Homebrew prefix.
             match unsafe { Library::new(&path) }
                 .map_err(anyhow::Error::from)
-                .and_then(Self::bind)
+                .and_then(|library| Self::bind(library, &path))
             {
                 Ok(api) => {
                     let _ = API.set(api);
@@ -385,6 +392,14 @@ impl Api {
         }
         None
     }
+}
+
+/// The libbluray Flick uses, if it loads: its version and where it is.
+pub fn library() -> Option<(String, PathBuf)> {
+    Api::load().map(|api| {
+        let (major, minor, micro) = api.version;
+        (format!("{major}.{minor}.{micro}"), api.path.clone())
+    })
 }
 
 #[derive(Debug)]

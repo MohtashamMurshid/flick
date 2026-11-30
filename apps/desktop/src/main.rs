@@ -98,7 +98,15 @@ fn main() -> anyhow::Result<()> {
     let command_line = first.as_deref().is_some_and(|s| {
         matches!(
             s.to_str(),
-            Some("--help" | "-h" | "--version" | "-V" | "--smoke-test" | "--benchmark")
+            Some(
+                "--help"
+                    | "-h"
+                    | "--version"
+                    | "-V"
+                    | "--smoke-test"
+                    | "--benchmark"
+                    | "--probe-disc-libraries"
+            )
         )
     });
     match (!command_line).then(logs::open).flatten() {
@@ -135,6 +143,12 @@ fn main() -> anyhow::Result<()> {
         return smoke::run(&PathBuf::from(args.next().ok_or_else(|| {
             anyhow::anyhow!("Supply a video path after --smoke-test")
         })?));
+    }
+    if first
+        .as_deref()
+        .is_some_and(|s| s == "--probe-disc-libraries")
+    {
+        return smoke::probe_disc_libraries();
     }
     if first.as_deref().is_some_and(|s| s == "--benchmark") {
         return benchmark::run(benchmark::Options::parse(args)?);

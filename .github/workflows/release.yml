@@ -228,6 +228,31 @@ jobs:
         shell: pwsh
         run: scripts/package-windows.ps1 -OutputDir "$env:RUNNER_TEMP/out" -SmokeVideo "$env:RUNNER_TEMP/flick-test.mp4"
 
+      # Disc menus fall back to the main title when Flick can't load
+      # libdvdnav or libbluray. Fails unless both load from the unzipped
+      # package, beside flick.exe.
+      - name: Check Flick finds its DVD and Blu-ray libraries
+        shell: pwsh
+        run: |
+          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
+          $package = Join-Path $env:RUNNER_TEMP 'flick-disc-package'
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
+          $exe = Join-Path $package 'Flick/flick.exe'
+          $json = & $exe --probe-disc-libraries
+          $code = $LASTEXITCODE
+          Write-Host $json
+          if ($code -ne 0) { throw "Flick could not load its disc libraries ($code)" }
+          $probe = $json | ConvertFrom-Json
+          $folder = (Resolve-Path (Split-Path $exe)).Path
+          foreach ($library in 'libdvdnav', 'libbluray') {
+            if (-not $probe.$library.loaded) { throw "$library did not load" }
+            $path = [IO.Path]::GetFullPath($probe.$library.path)
+            if (-not $path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "$library loaded from $path, not from the package"
+            }
+            Write-Host "$library $($probe.$library.version) from $path"
+          }
+
       - name: Stage the release files
         shell: bash
         run: |
