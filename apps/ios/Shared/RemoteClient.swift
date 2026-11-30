@@ -113,6 +113,41 @@ struct RemoteVideo: Decodable, Identifiable {
     let subtitles: [Sidecar]
     let embeddedSubtitles: [EmbeddedSubtitle]?
     let resume: PlaybackProgress?
+
+    /// The line shown under the title in a library.
+    var detail: String? {
+        if !complete { return String(localized: "Waiting for server download") }
+        if let episode {
+            return String(localized: "Season \(episode.season), Episode \(episode.number)")
+        }
+        if duration > 0 {
+            return Duration.seconds(duration).formatted(.time(pattern: .hourMinuteSecond))
+        }
+        return nil
+    }
+}
+
+extension RemoteLibrary {
+    struct Show: Identifiable {
+        let name: String
+        let episodes: [RemoteVideo]
+
+        var id: String { name }
+    }
+
+    /// Videos that are not episodes, in the server's order.
+    var films: [RemoteVideo] { videos.filter { $0.episode == nil } }
+
+    /// Episodes grouped by show. Shows sort as Finder does; episodes by season, then number.
+    var shows: [Show] {
+        Dictionary(grouping: videos.filter { $0.episode != nil }) { $0.episode?.show ?? "" }
+            .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+            .map { name, episodes in
+                Show(name: name, episodes: episodes.sorted {
+                    ($0.episode?.season ?? 0, $0.episode?.number ?? 0) < ($1.episode?.season ?? 0, $1.episode?.number ?? 0)
+                })
+            }
+    }
 }
 
 struct PlaybackProgress: Codable {
@@ -127,6 +162,13 @@ struct PlaybackProgress: Codable {
     var fraction: Double? {
         guard !finished, position > 0, duration > 0 else { return nil }
         return min(position / duration, 1)
+    }
+
+    /// The most recently updated positions, at most `limit` of them.
+    static func newest(_ positions: [String: PlaybackProgress], limit: Int) -> [String: PlaybackProgress] {
+        guard positions.count > limit else { return positions }
+        let kept = positions.sorted { ($0.value.updated, $0.key) > ($1.value.updated, $1.key) }.prefix(limit)
+        return Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
     }
 }
 

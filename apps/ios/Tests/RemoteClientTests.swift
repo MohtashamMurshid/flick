@@ -1,6 +1,10 @@
 import Foundation
 import XCTest
+#if os(tvOS)
+@testable import FlickTV
+#else
 @testable import Flick
+#endif
 
 final class RemoteClientTests: XCTestCase {
     func testDecodesCapturedHelloAndLibrary() async throws {
@@ -103,6 +107,46 @@ final class RemoteClientTests: XCTestCase {
         XCTAssertEqual(styled.text(at: 2), "One, two\nThree")
     }
 
+    func testLibraryGroupsFilmsAndShows() throws {
+        let captured = try JSONDecoder.flick.decode(RemoteLibrary.self, from: fixture("library"))
+        XCTAssertEqual(captured.films.map(\.title), ["Generated Film.mp4"])
+        XCTAssertEqual(captured.shows.map(\.name), ["Flick Test"])
+        XCTAssertEqual(captured.shows.first?.episodes.first?.detail, "Season 1, Episode 2")
+
+        func video(_ id: String, show: String? = nil, season: Int = 1, number: Int = 1, duration: Double = 0, complete: Bool = true) -> RemoteVideo {
+            RemoteVideo(
+                id: id, title: id, duration: duration,
+                episode: show.map { RemoteVideo.Episode(show: $0, season: season, number: number) },
+                complete: complete, poster: false, subtitles: [], embeddedSubtitles: nil, resume: nil
+            )
+        }
+        let library = RemoteLibrary(version: 1, serverName: "Server", qualities: [], videos: [
+            video("b-film", duration: 3_725),
+            video("show10-s2e1", show: "Show 10", season: 2, number: 1),
+            video("show2-s1e10", show: "Show 2", season: 1, number: 10),
+            video("a-film", complete: false),
+            video("show10-s1e3", show: "Show 10", season: 1, number: 3),
+            video("show2-s1e2", show: "Show 2", season: 1, number: 2)
+        ])
+        XCTAssertEqual(library.films.map(\.id), ["b-film", "a-film"], "Films keep the server's order")
+        XCTAssertEqual(library.shows.map(\.name), ["Show 2", "Show 10"], "Shows sort numerically")
+        XCTAssertEqual(library.shows.map { $0.episodes.map(\.id) }, [
+            ["show2-s1e2", "show2-s1e10"], ["show10-s1e3", "show10-s2e1"]
+        ])
+        XCTAssertEqual(library.films.first?.detail, "1:02:05")
+        XCTAssertEqual(library.films.last?.detail, "Waiting for server download")
+    }
+
+    func testNewestPositionsKeepTheMostRecentlyUpdated() {
+        func progress(_ updated: UInt64) -> PlaybackProgress {
+            PlaybackProgress(position: 10, duration: 100, finished: false, updated: updated)
+        }
+        let positions = ["a": progress(3), "b": progress(1), "c": progress(2), "d": progress(2)]
+        XCTAssertEqual(PlaybackProgress.newest(positions, limit: 4).count, 4)
+        XCTAssertEqual(Set(PlaybackProgress.newest(positions, limit: 3).keys), ["a", "c", "d"])
+        XCTAssertEqual(Set(PlaybackProgress.newest(positions, limit: 2).keys), ["a", "d"], "Ties keep the later key")
+    }
+
     private func client(handler: @escaping StubURLProtocol.Handler) throws -> RemoteClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubURLProtocol.self]
@@ -113,6 +157,14 @@ final class RemoteClientTests: XCTestCase {
 
     private func fixture(_ name: String) throws -> Data {
         try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "json")))
+    }
+}
+
+private extension JSONDecoder {
+    static var flick: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return decoder
     }
 }
 

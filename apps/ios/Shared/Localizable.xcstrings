@@ -71,6 +71,16 @@
         }
       }
     },
+    "Close": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close"
+          }
+        }
+      }
+    },
     "Could not reach the server. Check its address, network and Local Network access.": {
       "localizations": {
         "en": {
@@ -367,6 +377,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pairing…"
+          }
+        }
+      }
+    },
+    "Play at %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play at %@"
           }
         }
       }
