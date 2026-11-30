@@ -30,6 +30,13 @@ macro_rules! languages {
                 }
             }
 
+            fn dvd_language(self) -> &'static str {
+                match self {
+                    Self::System | Self::English => "en",
+                    $(Self::$variant => $tag,)+
+                }
+            }
+
             fn catalog(self) -> Option<&'static Catalog> {
                 match self {
                     Self::System | Self::English => None,
@@ -66,6 +73,10 @@ pub fn init(preference: Language) {
         Language::System => select(system_languages().iter().map(String::as_str)),
         language => language,
     });
+}
+
+pub fn dvd_language() -> &'static str {
+    ACTIVE.get().copied().unwrap_or_default().dvd_language()
 }
 
 /// Match regional variants of supported languages. An explicit English

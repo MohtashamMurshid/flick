@@ -5,6 +5,7 @@ use crate::playback::{
     OperationId, OperationResult, PlaybackSnapshot, Player, PlayerEvent, RenderedFrames,
     StreamOpener, VideoLayer,
 };
+use crate::{dvd_nav, dvd_player};
 use anyhow::{Result, anyhow, ensure};
 use std::{
     collections::VecDeque,
@@ -26,6 +27,7 @@ pub type FramesReady = oneshot::Receiver<std::result::Result<RenderedFrames, Str
 
 enum Work {
     Load(String),
+    LoadDvd(Arc<dvd_nav::Navigator>),
     /// The file to play after the loaded one without a gap, or none.
     Next(Option<String>),
     Command(Vec<String>),
@@ -53,7 +55,8 @@ impl Queue {
             match (&old.work, &job.work) {
                 // Only adjacent loads may supersede one another. Never remove
                 // a load across a property, command, seek or stop barrier.
-                (Work::Load(_), Work::Load(_)) | (Work::Next(_), Work::Next(_)) => true,
+                (Work::Load(_) | Work::LoadDvd(_), Work::Load(_) | Work::LoadDvd(_))
+                | (Work::Next(_), Work::Next(_)) => true,
                 (Work::Seek(..), Work::Seek(..)) => old.request == job.request,
                 (
                     Work::Property(old_name, _, old_optional),
@@ -109,6 +112,7 @@ struct State {
     queue: Queue,
     snapshot: PlaybackSnapshot,
     facts: Facts,
+    dvd: Option<dvd_player::View>,
     events: VecDeque<Event>,
     requested: u64,
     accepted_generation: u64,
@@ -124,6 +128,7 @@ impl Default for State {
             queue: Queue::default(),
             snapshot: PlaybackSnapshot::default(),
             facts: Facts::default(),
+            dvd: None,
             events: VecDeque::new(),
             requested: 0,
             accepted_generation: NO_GENERATION,
@@ -147,6 +152,7 @@ impl State {
             ..PlaybackSnapshot::default()
         };
         self.facts = Facts::default();
+        self.dvd = None;
         self.accepted_generation = NO_GENERATION;
     }
 
@@ -329,6 +335,19 @@ impl PlayerProxy {
             .transition(Work::Load(source.to_owned()))?;
         self.shared.wake.notify_one();
         Ok(())
+    }
+
+    pub fn load_dvd(&self, disc: dvd_nav::Navigator) -> Result<()> {
+        self.native.close();
+        self.shared
+            .lock()
+            .transition(Work::LoadDvd(Arc::new(disc)))?;
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn dvd(&self) -> Option<dvd_player::View> {
+        self.shared.lock().dvd.clone()
     }
 
     /// Whether AVFoundation can play `path` as Flick needs; see `av_engine`.
@@ -709,6 +728,11 @@ fn run(
     if let Some(error) = &protocol_error {
         tracing::warn!(%error);
     }
+    let dvd_protocol = Arc::new(dvd_player::Protocol::default());
+    let dvd_protocol_error = player
+        .register_protocol(dvd_nav::PROTOCOL, dvd_protocol.opener())
+        .err();
+    let mut dvd: Option<dvd_player::Playback> = None;
     let frames = match player.render_in_background(layer) {
         Ok(frames) => frames,
         Err(error) => {
@@ -859,23 +883,43 @@ fn run(
         if let Some(Job { request, work }) = job {
             // A load libmpv refuses never plays; a refused command leaves
             // playback as it was.
-            let load = matches!(work, Work::Load(_));
+            let load = matches!(work, Work::Load(_) | Work::LoadDvd(_));
             let result = match work {
-                Work::Load(source) => {
+                work @ (Work::Load(_) | Work::LoadDvd(_)) => {
+                    if let Some(mut previous) = dvd.take() {
+                        previous.clear(&player);
+                    }
                     seek_fence = None;
                     active_request = request;
                     has_source = false;
                     file_loaded = false;
                     loaded_snapshot = None;
                     final_snapshot = None;
-                    let result = if let Some(error) = &protocol_error
-                        && source.starts_with(&format!("{}://", crate::services::STREAM_PROTOCOL))
-                    {
-                        Err(anyhow!(error.clone()))
-                    } else {
-                        player.load(&source)
+                    let result = match work {
+                        Work::Load(source) => {
+                            if let Some(error) = &protocol_error
+                                && source.starts_with(&format!(
+                                    "{}://",
+                                    crate::services::STREAM_PROTOCOL
+                                ))
+                            {
+                                Err(anyhow!(error.clone()))
+                            } else {
+                                player.load(&source)
+                            }
+                        }
+                        Work::LoadDvd(disc) => {
+                            if let Some(error) = &dvd_protocol_error {
+                                Err(anyhow!(crate::i18n::trf("DVD navigation: {0}", &[error])))
+                            } else {
+                                let _ = player.command(&["stop"]);
+                                dvd = Some(dvd_player::Playback::new(disc, dvd_protocol.clone()));
+                                Ok(())
+                            }
+                        }
+                        _ => unreachable!(),
                     };
-                    if result.is_ok() {
+                    if result.is_ok() && dvd.is_none() {
                         has_source = true;
                         let mut state = shared.lock();
                         if !state.queue.stopped && state.requested == request {
@@ -887,12 +931,22 @@ fn run(
                     }
                     result
                 }
+                Work::Next(_) if dvd.is_some() => Ok(()),
                 Work::Next(source) => player.set_next(source.as_deref()),
+                Work::Command(args)
+                    if args == ["cycle", "pause"]
+                        && dvd.as_ref().is_some_and(dvd_player::Playback::resume_still) =>
+                {
+                    Ok(())
+                }
                 Work::Command(args) => {
                     if command_changes_position(&args) {
                         seek_fence = None;
                     }
                     if args.first().is_some_and(|name| name == "stop") {
+                        if let Some(mut previous) = dvd.take() {
+                            previous.clear(&player);
+                        }
                         has_source = false;
                         file_loaded = false;
                         loaded_snapshot = None;
@@ -931,6 +985,12 @@ fn run(
                             optional_property,
                             format!("{error:#}"),
                         ),
+                    }
+                    Ok(())
+                }
+                Work::Seek(seconds, _) if dvd.is_some() => {
+                    if let Some(dvd) = &dvd {
+                        dvd.seek(seconds);
                     }
                     Ok(())
                 }
@@ -993,6 +1053,9 @@ fn run(
                     })
                 }
                 Work::Stop(reply) => {
+                    if let Some(mut previous) = dvd.take() {
+                        previous.clear(&player);
+                    }
                     seek_fence = None;
                     active_request = request;
                     has_source = false;
@@ -1026,6 +1089,52 @@ fn run(
                         PlayerEvent::Error(error)
                     },
                 );
+            }
+        }
+        let current_request = shared.lock().requested;
+        if let Some(active) = &mut dvd
+            && active_request == current_request
+        {
+            let next = active.next_segment(&player);
+            let failure = match next {
+                Ok(true) => {
+                    has_source = true;
+                    file_loaded = false;
+                    loaded_snapshot = None;
+                    final_snapshot = None;
+                    let mut state = shared.lock();
+                    if active_request == state.requested {
+                        state.dvd = None;
+                        state.accepted_generation = player.frame_generation();
+                    }
+                    None
+                }
+                Ok(false) => {
+                    if file_loaded {
+                        let view = active.present(&player, &player.cached_snapshot());
+                        let mut state = shared.lock();
+                        if active_request == state.requested {
+                            state.dvd = view;
+                        }
+                    }
+                    active.error()
+                }
+                Err(error) => Some((true, format!("{error:#}"))),
+            };
+            if let Some((failed, error)) = failure {
+                let message = crate::i18n::trf("DVD navigation: {0}", &[&error]);
+                shared.lock().event(
+                    Some(active_request),
+                    if failed {
+                        PlayerEvent::Failed(message)
+                    } else {
+                        PlayerEvent::Error(message)
+                    },
+                );
+                if failed {
+                    active.clear(&player);
+                    dvd = None;
+                }
             }
         }
         let (request, revision, target, publish) = {
@@ -1071,6 +1180,9 @@ fn run(
                 // still describes the state before the accepted exact seek.
                 snapshot.position = fence.target;
             }
+            if let Some(dvd) = &dvd {
+                dvd.augment(&mut snapshot);
+            }
             shared.lock().publish(request, revision, snapshot);
         }
         if facts_at.elapsed() >= Duration::from_secs(1) && has_source && active_request == request {
@@ -1091,7 +1203,7 @@ fn run(
         let pending = player.operations_pending() || stopping.is_some();
         let delay = if pending {
             Duration::from_millis(2)
-        } else if has_source && !state.snapshot.paused {
+        } else if dvd.is_some() || (has_source && !state.snapshot.paused) {
             Duration::from_millis(10)
         } else {
             Duration::from_millis(100)

@@ -4,8 +4,8 @@
 //! it works whatever has keyboard focus. Shortcuts stay with Flick's own
 //! rebindable keys rather than menu key equivalents.
 
-use crate::i18n::tr;
-use gpui::{AnyWindowHandle, App, Global, Menu, MenuItem, WeakEntity, actions};
+use crate::i18n::{tr, trf};
+use gpui::{AnyWindowHandle, App, BorrowAppContext, Global, Menu, MenuItem, WeakEntity, actions};
 
 use crate::ui::Flick;
 
@@ -40,6 +40,8 @@ commands!(
     NormalSpeed,
     PreviousChapter,
     NextChapter,
+    DvdTitleMenu,
+    DvdRootMenu,
     PreviousVideo,
     NextVideo,
     Repeat,
@@ -102,19 +104,63 @@ struct Target {
 
 impl Global for Target {}
 
+#[derive(Default)]
+struct MenuLists {
+    recent: Vec<String>,
+    dvd: Option<(i32, i32)>,
+}
+
+impl Global for MenuLists {}
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = flick, no_json)]
+struct DvdChoice {
+    number: i32,
+    chapter: bool,
+}
+
 /// Registers the commands and, on macOS, shows the menu bar.
 pub fn init(cx: &mut App) {
     register(cx);
+    cx.on_action(|choice: &DvdChoice, cx| {
+        let command = if choice.chapter {
+            crate::dvd_nav::Command::Chapter(choice.number)
+        } else {
+            crate::dvd_nav::Command::Title(choice.number)
+        };
+        with_target(cx, |flick, _, cx| flick.dvd_command(command, cx));
+    });
     if cfg!(target_os = "macos") {
-        cx.set_menus(menus(&[]));
+        let lists = MenuLists::default();
+        cx.set_menus(menus(&lists));
+        cx.set_global(lists);
     }
 }
 
 /// Lists `titles`, the most recent videos first, under File › Open Recent.
 pub fn set_recent(cx: &mut App, titles: &[String]) {
     if cfg!(target_os = "macos") {
-        cx.set_menus(menus(titles));
+        cx.update_global::<MenuLists, _>(|lists, cx| {
+            lists.recent = titles.to_vec();
+            cx.set_menus(menus(lists));
+        });
     }
+}
+
+/// Available title and chapter choices in the Playback menu.
+pub fn set_dvd(cx: &mut App, dvd: Option<(i32, i32)>) -> bool {
+    if !cfg!(target_os = "macos")
+        || cx
+            .try_global::<MenuLists>()
+            .is_none_or(|lists| lists.dvd == dvd)
+    {
+        return false;
+    }
+    cx.update_global::<MenuLists, _>(|lists, cx| {
+        lists.dvd = dvd;
+        cx.set_menus(menus(lists));
+    });
+    true
 }
 
 /// The Open Recent command for row `index`.
@@ -169,18 +215,56 @@ pub fn set_target(root: WeakEntity<Flick>, window: AnyWindowHandle, cx: &mut App
 }
 
 fn run(cx: &mut App, command: Command) {
+    with_target(cx, |flick, window, cx| {
+        flick.menu_command(command, window, cx)
+    });
+}
+
+fn with_target(
+    cx: &mut App,
+    run: impl FnOnce(&mut Flick, &mut gpui::Window, &mut gpui::Context<Flick>),
+) {
     let Some(target) = cx.try_global::<Target>() else {
         return;
     };
     let (root, window) = (target.root.clone(), target.window);
     let _ = window.update(cx, |_, window, cx| {
         if let Some(root) = root.upgrade() {
-            root.update(cx, |flick, cx| flick.menu_command(command, window, cx));
+            root.update(cx, |flick, cx| run(flick, window, cx));
         }
     });
 }
 
-fn menus(recent: &[String]) -> Vec<Menu> {
+fn menus(lists: &MenuLists) -> Vec<Menu> {
+    let mut dvd = vec![
+        MenuItem::action(tr("DVD Title Menu"), DvdTitleMenu),
+        MenuItem::action(tr("DVD Root Menu"), DvdRootMenu),
+    ];
+    if let Some((titles, chapters)) = lists.dvd {
+        for (count, chapter) in [(titles, false), (chapters, true)] {
+            if count > 0 {
+                let name = if chapter {
+                    tr("DVD Chapters")
+                } else {
+                    tr("DVD Titles")
+                };
+                let items = (1..=count)
+                    .map(|number| {
+                        let label = if chapter {
+                            trf("Chapter {0}", &[&number])
+                        } else {
+                            trf("DVD Title {0}", &[&number])
+                        };
+                        MenuItem::action(label, DvdChoice { number, chapter })
+                    })
+                    .collect();
+                dvd.push(MenuItem::submenu(Menu {
+                    name: name.into(),
+                    items,
+                }));
+            }
+        }
+    }
     vec![
         Menu {
             name: "Flick".into(),
@@ -199,7 +283,7 @@ fn menus(recent: &[String]) -> Vec<Menu> {
                 MenuItem::action(tr("Open Capture Device…"), OpenCapture),
                 MenuItem::submenu(Menu {
                     name: tr("Open Recent").into(),
-                    items: recent_items(recent),
+                    items: recent_items(&lists.recent),
                 }),
                 MenuItem::separator(),
                 MenuItem::action(tr("Add Videos to Library…"), AddVideos),
@@ -211,7 +295,7 @@ fn menus(recent: &[String]) -> Vec<Menu> {
         },
         Menu {
             name: tr("Playback").into(),
-            items: vec![
+            items: [
                 MenuItem::action(tr("Play or Pause"), PlayPause),
                 MenuItem::action(tr("Seek Back"), SeekBack),
                 MenuItem::action(tr("Seek Forward"), SeekForward),
@@ -227,6 +311,11 @@ fn menus(recent: &[String]) -> Vec<Menu> {
                 MenuItem::action(tr("Next Video"), NextVideo),
                 MenuItem::action(tr("Queue and Chapters"), ShowQueue),
                 MenuItem::separator(),
+            ]
+            .into_iter()
+            .chain(dvd)
+            .chain([
+                MenuItem::separator(),
                 MenuItem::action(tr("Repeat This Video"), Repeat),
                 MenuItem::action(tr("A–B Loop"), AbLoop),
                 MenuItem::separator(),
@@ -234,7 +323,8 @@ fn menus(recent: &[String]) -> Vec<Menu> {
                 MenuItem::action(tr("Add Bookmark"), AddBookmark),
                 MenuItem::action(tr("Bookmarks…"), Bookmarks),
                 MenuItem::action(tr("Sleep Timer…"), SleepTimer),
-            ],
+            ])
+            .collect(),
         },
         Menu {
             name: tr("Video").into(),

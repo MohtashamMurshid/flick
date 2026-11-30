@@ -110,6 +110,7 @@ enum Action {
     Control(Control),
     /// Choose a disc, its folder, or an image to play.
     OpenDisc,
+    Dvd(crate::dvd_nav::Command),
     /// Play what this AVFoundation device captures.
     Capture(String),
     Quit,
@@ -596,6 +597,43 @@ impl Flick {
             None,
             Action::OpenDisc,
         ));
+        if let Some(dvd) = self.dvd_view() {
+            use crate::dvd_nav::Command as Dvd;
+            items.extend([
+                command(
+                    "play",
+                    tr("DVD Title Menu"),
+                    None,
+                    Action::Dvd(Dvd::TitleMenu),
+                ),
+                command(
+                    "play",
+                    tr("DVD Root Menu"),
+                    None,
+                    Action::Dvd(Dvd::RootMenu),
+                ),
+            ]);
+            let titles = dvd.info.titles.len() as i32;
+            let chapters = dvd.info.title_info().map_or(0, |title| title.parts);
+            for (count, chapter) in [(titles, false), (chapters, true)] {
+                for number in 1..=count {
+                    let (title, action) = if chapter {
+                        (trf("DVD Chapter {0}", &[&number]), Dvd::Chapter(number))
+                    } else {
+                        (trf("DVD Title {0}", &[&number]), Dvd::Title(number))
+                    };
+                    items.push(Item {
+                        section: tr("Commands"),
+                        icon: "play",
+                        title: title.into(),
+                        detail: None,
+                        keys: None,
+                        verb: tr("Run"),
+                        action: Action::Dvd(action),
+                    });
+                }
+            }
+        }
         for device in super::media_open::capture_devices_cached() {
             items.push(Item {
                 section: tr("Commands"),
@@ -788,6 +826,7 @@ impl Flick {
             Action::Control(control) => self.handle(control, window, cx),
             Action::Quit => cx.defer(crate::shutdown::request),
             Action::OpenDisc => self.choose_disc(window, cx),
+            Action::Dvd(command) => self.dvd_command(command, cx),
             Action::Capture(device) => self.open_capture(device, window, cx),
             Action::SearchOnline => {}
         }

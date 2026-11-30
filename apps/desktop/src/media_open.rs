@@ -4,9 +4,10 @@
 //! - **Blu-ray**: a `BDMV` folder, a disc's mount, or an ISO image plays
 //!   its main title through libbluray (`bd://`, with `bluray-device`).
 //!   Discs with AACS or BD+ encryption need keys libbluray finds itself.
-//! - **DVD**: libmpv here has no DVD navigation, so a `VIDEO_TS` folder
-//!   plays its main title: the largest title set's VOB files joined with
-//!   FFmpeg's `concat` protocol. There are no DVD menus.
+//! - **DVD**: libdvdnav navigates a `VIDEO_TS` folder or DVD ISO and
+//!   Flick feeds its MPEG program stream to libmpv. Without libdvdnav,
+//!   a folder still plays the largest title set through FFmpeg's
+//!   `concat` protocol.
 //! - **Audio CD**: macOS mounts one as a folder of AIFF files, which plays
 //!   like any folder.
 //! - **Capture devices**: cameras, microphones, and screens through
@@ -284,37 +285,11 @@ impl Flick {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         match disc(&path) {
-            Some(Disc::Bluray(device)) => {
-                let Some(device) = device.to_str() else {
-                    return;
-                };
-                if let Some(player) = &self.player
-                    && let Err(error) = player.set_optional_property("bluray-device", device)
-                {
-                    self.error = Some(trf(
-                        "This libmpv can't play Blu-ray discs. {0}",
-                        &[&format_args!("{:#}", error)],
-                    ));
-                    cx.notify();
-                    return;
-                }
-                self.open_titled_stream(
-                    "bd://".into(),
-                    format!("{name} (Blu-ray)"),
-                    player_ui::Origin::Pointer,
-                    window,
-                    cx,
-                );
+            Some(Disc::Bluray(device)) if device.is_file() => {
+                self.open_dvd(device, None, window, cx);
             }
-            Some(Disc::Dvd(parts)) => {
-                self.open_titled_stream(
-                    concat_url(&parts),
-                    format!("{name} (DVD)"),
-                    player_ui::Origin::Pointer,
-                    window,
-                    cx,
-                );
-            }
+            Some(Disc::Bluray(device)) => self.open_bluray(&device, &name, window, cx),
+            Some(Disc::Dvd(parts)) => self.open_dvd(path, Some(parts), window, cx),
             Some(Disc::Audio(folder)) => {
                 self.import_paths(vec![folder], window, cx);
             }
@@ -326,6 +301,35 @@ impl Flick {
                 cx.notify();
             }
         }
+    }
+
+    pub(super) fn open_bluray(
+        &mut self,
+        device: &Path,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(device) = device.to_str() else {
+            return;
+        };
+        if let Some(player) = &self.player
+            && let Err(error) = player.set_optional_property("bluray-device", device)
+        {
+            self.error = Some(trf(
+                "This libmpv can't play Blu-ray discs. {0}",
+                &[&format_args!("{:#}", error)],
+            ));
+            cx.notify();
+            return;
+        }
+        self.open_titled_stream(
+            "bd://".into(),
+            trf("{0} (Blu-ray)", &[&name]),
+            player_ui::Origin::Pointer,
+            window,
+            cx,
+        );
     }
 
     /// Plays the first video or song in an archive and queues the rest, as

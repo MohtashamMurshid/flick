@@ -1303,6 +1303,21 @@ impl Player {
     }
 
     pub fn load(&self, path: &str) -> Result<()> {
+        self.load_with_options(path, None)
+    }
+
+    pub fn load_dvd_segment(&self, path: &str) -> Result<()> {
+        self.load_with_options(
+            path,
+            Some(concat!(
+                "demuxer-lavf-format=mpeg,demuxer-lavf-probesize=32768,",
+                "demuxer-lavf-analyzeduration=0.3,cache=no,cache-pause=no,",
+                "demuxer-readahead-secs=0.2,sid=no,sub-auto=no,keep-open=yes,ytdl=no"
+            )),
+        )
+    }
+
+    fn load_with_options(&self, path: &str, options: Option<&str>) -> Result<()> {
         let advanced = self.advanced.borrow_mut().take();
         if let Some((source, loaded)) = advanced
             && source == path
@@ -1330,7 +1345,17 @@ impl Player {
             .into_iter()
             .filter(|event| matches!(event, PlayerEvent::OperationCompleted { .. }));
         self.operations.borrow_mut().completed.extend(completions);
-        self.command(&["loadfile", path, "replace"])?;
+        if let Some(options) = options {
+            // mpv 0.38 added the insertion index before the options argument.
+            if self
+                .command(&["loadfile", path, "replace", "-1", options])
+                .is_err()
+            {
+                self.command(&["loadfile", path, "replace", options])?;
+            }
+        } else {
+            self.command(&["loadfile", path, "replace"])?;
+        }
         let entry = self
             .property("playlist/0/id")
             .and_then(|value| value.parse().ok())

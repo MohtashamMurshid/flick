@@ -931,6 +931,9 @@ impl Flick {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if this.dvd_pointer(event.position, false) {
+                    return;
+                }
                 let Some(last) = this.look_drag else {
                     return;
                 };
@@ -952,6 +955,9 @@ impl Flick {
             }))
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 this.focus.focus(window);
+                if this.dvd_pointer(event.position(), true) {
+                    return;
+                }
                 // The puzzle takes single clicks on the picture.
                 if event.click_count() == 1
                     && let Some(place) = this.puzzle_place(event.position())
@@ -2988,7 +2994,36 @@ impl Flick {
                         .child(text)
                 };
                 let chapters = self.snapshot.chapters.clone();
-                if !chapters.is_empty() {
+                let dvd = self.dvd_view();
+                let dvd_parts = dvd
+                    .as_ref()
+                    .and_then(|dvd| dvd.info.title_info())
+                    .map_or(0, |title| title.parts);
+                if let Some(dvd) = dvd.filter(|_| dvd_parts > 0) {
+                    panel = panel.child(heading(tr("Chapters")));
+                    for number in 1..=dvd_parts {
+                        let title = trf("Chapter {0}", &[&number]);
+                        let label = usize::try_from(number - 1)
+                            .ok()
+                            .and_then(|index| chapters.get(index))
+                            .map_or_else(
+                                || title.clone(),
+                                |chapter| format!("{title} · {}", format_time(chapter.time)),
+                            );
+                        panel = panel.child(
+                            option(
+                                format!("chapter-{number}").into(),
+                                label,
+                                dvd.info.chapter == number,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.dvd_command(crate::dvd_nav::Command::Chapter(number), cx);
+                                },
+                            )),
+                        );
+                    }
+                } else if !chapters.is_empty() {
                     let position = self.snapshot.position;
                     let current = chapters
                         .iter()
@@ -3109,7 +3144,7 @@ impl Flick {
                             })),
                     );
                 }
-                if count == 0 && self.snapshot.chapters.is_empty() {
+                if count == 0 && self.snapshot.chapters.is_empty() && dvd_parts == 0 {
                     panel = panel.child(
                         div()
                             .px_2()
