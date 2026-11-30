@@ -1,8 +1,6 @@
 package org.flickplayer.android.ui
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
+import android.graphics.Rect
 import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
@@ -82,13 +80,17 @@ fun PlayerScreen(
     session: PlaybackSession,
     inPictureInPicture: Boolean,
     onClose: () -> Unit,
-    onPictureInPicture: (Rational?, Boolean) -> Unit,
+    onPictureInPicture: (Rational?, Boolean, Rect?) -> Unit,
 ) {
     var controlsVisible by remember { mutableStateOf(true) }
+    // An open menu keeps the bar, and its menu, on screen past the controls' timeout.
+    var menuOpen by remember { mutableStateOf(false) }
+    var playerView by remember { mutableStateOf<PlayerView?>(null) }
+    var videoRect by remember { mutableStateOf<Rect?>(null) }
     BackHandler(onBack = onClose)
     ImmersiveMode()
-    LaunchedEffect(session, session.videoAspect, session.isPlaying) {
-        onPictureInPicture(session.videoAspect, session.isPlaying)
+    LaunchedEffect(session, session.videoAspect, session.isPlaying, videoRect) {
+        onPictureInPicture(session.videoAspect, session.isPlaying, videoRect)
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -108,11 +110,18 @@ fun PlayerScreen(
                         setUserDefaultStyle()
                         setUserDefaultTextSize()
                     }
-                    (subtitleView?.parent as? ViewGroup)?.addView(
+                    val frame = subtitleView?.parent as? ViewGroup
+                    frame?.addView(
                         captions,
                         ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
                     )
+                    // The frame takes the video's shape: Picture in Picture starts from it.
+                    frame?.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                        val rect = Rect()
+                        videoRect = if (view.getGlobalVisibleRect(rect)) rect else null
+                    }
                     tag = captions
+                    playerView = this
                 }
             },
             update = { view ->
@@ -123,18 +132,25 @@ fun PlayerScreen(
                     session.caption?.let { listOf(Cue.Builder().setText(it).build()) } ?: emptyList(),
                 )
             },
-            onRelease = { it.player = null },
+            onRelease = {
+                it.player = null
+                playerView = null
+            },
             modifier = Modifier.fillMaxSize().testTag("player"),
         )
 
         if (!inPictureInPicture) {
             AnimatedVisibility(
-                visible = controlsVisible || session.error != null,
+                visible = controlsVisible || menuOpen || session.error != null,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                PlayerTopBar(session, onClose)
+                PlayerTopBar(session, onClose) { open ->
+                    menuOpen = open
+                    // Restart the controls' timeout once a menu closes.
+                    if (!open) playerView?.showController()
+                }
             }
             val error = session.error
             if (error != null) {
@@ -167,7 +183,7 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun PlayerTopBar(session: PlaybackSession, onClose: () -> Unit) {
+private fun PlayerTopBar(session: PlaybackSession, onClose: () -> Unit, onMenu: (Boolean) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -197,6 +213,7 @@ private fun PlayerTopBar(session: PlaybackSession, onClose: () -> Unit) {
                 options = listOf(stringResource(R.string.subtitles_off) to (session.selectedSubtitle == null)) +
                     subtitles.map { it.name to (it == session.selectedSubtitle) },
                 onSelect = { index -> session.selectSubtitle(if (index == 0) null else subtitles[index - 1]) },
+                onMenu = onMenu,
             )
         }
         val audio = session.audioTracks
@@ -210,9 +227,10 @@ private fun PlayerTopBar(session: PlaybackSession, onClose: () -> Unit) {
                 tag = "audio-track",
                 options = audio.mapIndexed { index, track -> names[index] to (track.track == current) },
                 onSelect = { index -> session.selectAudio(audio[index].track) },
+                onMenu = onMenu,
             )
         }
-        if (session.request.isRemote) QualityMenu(session)
+        if (session.request.isRemote) QualityMenu(session, onMenu)
     }
 }
 
@@ -224,22 +242,27 @@ private fun ChoiceMenu(
     tag: String,
     options: List<Pair<String, Boolean>>,
     onSelect: (Int) -> Unit,
+    onMenu: (Boolean) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    fun show(value: Boolean) {
+        open = value
+        onMenu(value)
+    }
     Box {
         IconButton(
-            onClick = { open = true },
+            onClick = { show(true) },
             modifier = Modifier.testTag(tag).semantics { stateDescription = value },
         ) {
             Icon(painterResource(icon), contentDescription = label, tint = Color.White)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DropdownMenu(expanded = open, onDismissRequest = { show(false) }) {
             options.forEachIndexed { index, (name, selected) ->
                 DropdownMenuItem(
                     text = { Text(name) },
                     leadingIcon = { CheckMark(selected) },
                     onClick = {
-                        open = false
+                        show(false)
                         onSelect(index)
                     },
                 )
@@ -249,14 +272,18 @@ private fun ChoiceMenu(
 }
 
 @Composable
-private fun QualityMenu(session: PlaybackSession) {
+private fun QualityMenu(session: PlaybackSession, onMenu: (Boolean) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    fun show(value: Boolean) {
+        open = value
+        onMenu(value)
+    }
     val qualities = session.request.qualities
     val current = qualityLabel(session.quality)
     val description = stringResource(R.string.quality)
     Box {
         TextButton(
-            onClick = { open = true },
+            onClick = { show(true) },
             modifier = Modifier.testTag("quality").semantics {
                 contentDescription = description
                 stateDescription = current
@@ -264,13 +291,13 @@ private fun QualityMenu(session: PlaybackSession) {
         ) {
             Text(current, color = Color.White)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DropdownMenu(expanded = open, onDismissRequest = { show(false) }) {
             qualities.forEach { quality ->
                 DropdownMenuItem(
                     text = { Text(qualityLabel(quality)) },
                     leadingIcon = { CheckMark(quality == session.quality) },
                     onClick = {
-                        open = false
+                        show(false)
                         session.selectQuality(quality)
                     },
                 )
@@ -332,10 +359,4 @@ private fun ImmersiveMode() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
         onDispose { controller.show(WindowInsetsCompat.Type.systemBars()) }
     }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }

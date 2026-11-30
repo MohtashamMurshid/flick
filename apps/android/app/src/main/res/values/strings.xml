@@ -69,6 +69,8 @@
     <string name="error_throttled">Too many requests. Wait a moment and try again.</string>
     <string name="error_invalid_response">The server did not return a valid Flick response.</string>
     <string name="error_unavailable">Could not reach the server. Check its address and your network.</string>
+    <string name="error_local_network">Flick could not reach the server. To reach a server on your local network, allow Flick to access devices on it, then try again.</string>
+    <string name="allow_access">Allow Access</string>
     <string name="error_protocol_version">Flick protocol version %1$d is unsupported. Update Flick on both devices.</string>
     <string name="error_http_status">The server returned HTTP %1$d.</string>
     <string name="error_subtitle_unreadable">Flick could not read this subtitle file.</string>

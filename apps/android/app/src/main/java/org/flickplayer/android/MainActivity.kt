@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
@@ -29,6 +30,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: FlickViewModel by viewModels()
     private var inPictureInPicture by mutableStateOf(false)
     private var pictureAspect: Rational? = null
+    private var pictureSource: Rect? = null
     private var playing = false
     private val supportsPictureInPicture by lazy {
         packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
@@ -83,9 +85,10 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    /** Called by the player screen as the video's shape and playing state change; null when closed. */
-    private fun updatePictureInPicture(aspect: Rational?, playing: Boolean) {
+    /** Called by the player screen as the video's shape, place, and playing state change; null when closed. */
+    private fun updatePictureInPicture(aspect: Rational?, playing: Boolean, source: Rect?) {
         pictureAspect = aspect
+        pictureSource = source
         this.playing = playing
         if (supportsPictureInPicture) setPictureInPictureParams(pictureInPictureParams())
     }
@@ -93,8 +96,10 @@ class MainActivity : ComponentActivity() {
     private fun pictureInPictureParams(): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
         pictureAspect?.let { builder.setAspectRatio(clamp(it)) }
+        // Where the video is on screen, so the window shrinks from the picture itself.
+        builder.setSourceRectHint(pictureSource)
         val toggle = RemoteAction(
-            Icon.createWithResource(this, if (playing) R.drawable.ic_pause else R.drawable.ic_play),
+            Icon.createWithResource(this, if (playing) R.drawable.ic_pip_pause else R.drawable.ic_pip_play),
             getString(if (playing) R.string.pip_pause else R.string.pip_play),
             getString(if (playing) R.string.pip_pause else R.string.pip_play),
             PendingIntent.getBroadcast(

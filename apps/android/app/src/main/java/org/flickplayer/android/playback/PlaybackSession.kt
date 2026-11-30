@@ -20,6 +20,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -42,6 +43,7 @@ import org.flickplayer.android.remote.RemoteVideo
 import org.flickplayer.android.remote.SubtitleCues
 import org.flickplayer.android.remote.SubtitleTrack
 import org.flickplayer.android.ui.describe
+import org.flickplayer.android.ui.describeConnection
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -156,7 +158,9 @@ class PlaybackSession(
         // A transcode segment that is not ready yet answers 504; give it time.
         val mediaSources = DefaultMediaSourceFactory(dataSources)
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
-        player = ExoPlayer.Builder(context)
+        // If a hardware decoder fails to start, try the next one, such as Android's software decoder.
+        val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+        player = ExoPlayer.Builder(context, renderers)
             .setMediaSourceFactory(mediaSources)
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
@@ -258,6 +262,9 @@ class PlaybackSession(
         if (ready) {
             preferredPosition = if (ended) 0.0 else position
             checkpoint(force = true)
+        } else if (player.currentPosition > 0) {
+            // After a failure, carry on from where it stopped.
+            preferredPosition = position
         }
         change()
         open(preferredPosition, play)
@@ -330,7 +337,7 @@ class PlaybackSession(
         return when (error.errorCode) {
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-            -> if (remote != null) RemoteError.Unavailable().describe(context) else unsupported()
+            -> if (remote != null) RemoteError.Unavailable().describeConnection(context) else unsupported()
             PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
             PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
             -> if (remote == null) context.getString(R.string.error_local_file_gone) else unsupported()

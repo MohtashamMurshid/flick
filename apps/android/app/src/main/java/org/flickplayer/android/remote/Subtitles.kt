@@ -36,7 +36,7 @@ class SubtitleCues private constructor(val cues: List<Cue>) {
 
     companion object {
         fun parse(data: ByteArray, fileExtension: String): SubtitleCues {
-            val text = decodeText(data).replace("\r\n", "\n").replace('\r', '\n').replace("﻿", "")
+            val text = decodeText(data).replace("\r\n", "\n").replace('\r', '\n').replace("\uFEFF", "")
             val lines = text.split('\n')
             val parsed = when (fileExtension.lowercase()) {
                 "srt", "vtt" -> timedText(lines)

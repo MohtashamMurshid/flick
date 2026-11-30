@@ -43,7 +43,7 @@ import org.flickplayer.android.library.Thumbnails
 @Composable
 fun LocalLibraryScreen(viewModel: FlickViewModel) {
     val store = viewModel.store
-    val context = LocalContext.current
+    val noPicker = stringResource(R.string.no_file_picker)
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var refreshing by remember { mutableStateOf(false) }
@@ -54,7 +54,7 @@ fun LocalLibraryScreen(viewModel: FlickViewModel) {
         try {
             picker.launch(arrayOf("video/*"))
         } catch (_: ActivityNotFoundException) {
-            viewModel.notice = context.getString(R.string.no_file_picker)
+            viewModel.notice = noPicker
         }
     }
 

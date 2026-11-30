@@ -5,6 +5,17 @@ import org.flickplayer.android.R
 import org.flickplayer.android.remote.RemoteError
 import org.flickplayer.android.remote.SubtitleCues
 
+/**
+ * What to tell the person when a server could not be reached, naming Android's
+ * local network permission when it is the likely cause.
+ */
+fun Throwable.describeConnection(context: Context): String =
+    if (this is RemoteError.Unavailable && LocalNetwork.blocked(context)) {
+        context.getString(R.string.error_local_network)
+    } else {
+        describe(context)
+    }
+
 /** What to tell the person when something fails. */
 fun Throwable.describe(context: Context): String = when (this) {
     is RemoteError.InvalidAddress -> context.getString(R.string.error_invalid_address)

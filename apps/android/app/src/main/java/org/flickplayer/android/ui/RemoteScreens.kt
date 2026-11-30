@@ -198,6 +198,7 @@ private fun PairServerDialog(
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
+    val requestLocalNetwork = rememberLocalNetworkRequest()
     var address by rememberSaveable { mutableStateOf(server?.address?.label.orEmpty()) }
     var code by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -207,15 +208,17 @@ private fun PairServerDialog(
         focus.clearFocus()
         error = null
         busy = true
-        scope.launch {
-            try {
-                onPaired(viewModel.pair(address, code))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                error = failure.describe(context)
-            } finally {
-                busy = false
+        requestLocalNetwork {
+            scope.launch {
+                try {
+                    onPaired(viewModel.pair(address, code))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    error = failure.describeConnection(context)
+                } finally {
+                    busy = false
+                }
             }
         }
     }
@@ -286,6 +289,7 @@ private fun RemoteLibraryScreen(
 ) {
     val scope = rememberCoroutineScope()
     val state = viewModel.libraries[server.id]
+    val allowLocalNetwork = rememberLocalNetworkSettings { scope.launch { viewModel.refreshLibrary(server) } }
     LifecycleResumeEffect(server.id, viewModel.pairingRevision) {
         val job = scope.launch { viewModel.refreshLibrary(server) }
         onPauseOrDispose { job.cancel() }
@@ -314,6 +318,7 @@ private fun RemoteLibraryScreen(
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (state.unpaired) Button(onClick = onPairAgain) { Text(stringResource(R.string.pair_again)) }
+                    if (state.localNetwork) Button(onClick = allowLocalNetwork) { Text(stringResource(R.string.allow_access)) }
                     OutlinedButton(onClick = { scope.launch { viewModel.refreshLibrary(server) } }) {
                         Text(stringResource(R.string.retry))
                     }

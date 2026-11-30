@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import androidx.core.net.toUri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -99,7 +100,7 @@ class LibraryStore(
     suspend fun refreshLocal() {
         val videos = localVideos
         val missing = withContext(Dispatchers.IO) {
-            videos.filterNot { readable(context.contentResolver, Uri.parse(it.uri)) }.map { it.uri }.toSet()
+            videos.filterNot { readable(context.contentResolver, it.uri.toUri()) }.map { it.uri }.toSet()
         }
         unavailable = missing
     }
@@ -108,7 +109,7 @@ class LibraryStore(
     fun removeLocal(video: LocalVideo) {
         try {
             context.contentResolver.releasePersistableUriPermission(
-                Uri.parse(video.uri),
+                video.uri.toUri(),
                 Intent.FLAG_GRANT_READ_URI_PERMISSION,
             )
         } catch (_: SecurityException) {

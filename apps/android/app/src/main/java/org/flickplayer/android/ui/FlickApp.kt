@@ -1,5 +1,6 @@
 package org.flickplayer.android.ui
 
+import android.graphics.Rect
 import android.util.Rational
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
@@ -27,10 +28,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import org.flickplayer.android.FlickViewModel
 import org.flickplayer.android.R
 
@@ -47,14 +50,14 @@ private enum class Tab(@param:StringRes val label: Int, @param:DrawableRes val i
 fun FlickApp(
     viewModel: FlickViewModel,
     inPictureInPicture: Boolean,
-    onPictureInPicture: (Rational?, Boolean) -> Unit,
+    onPictureInPicture: (Rational?, Boolean, Rect?) -> Unit,
 ) {
     val holder = rememberSaveableStateHolder()
     val session = viewModel.playback
     if (session != null) {
         PlayerScreen(session, inPictureInPicture, onClose = viewModel::closePlayback, onPictureInPicture = onPictureInPicture)
     } else {
-        LaunchedEffect(Unit) { onPictureInPicture(null, false) }
+        LaunchedEffect(Unit) { onPictureInPicture(null, false, null) }
         holder.SaveableStateProvider("library") { LibraryTabs(viewModel) }
     }
 }
@@ -62,7 +65,7 @@ fun FlickApp(
 @Composable
 private fun LibraryTabs(viewModel: FlickViewModel) {
     var tab by rememberSaveable { mutableStateOf(Tab.LOCAL) }
-    val wide = LocalConfiguration.current.screenWidthDp >= 600
+    val wide = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } >= 600.dp
     val content: @Composable () -> Unit = {
         when (tab) {
             Tab.LOCAL -> LocalLibraryScreen(viewModel)

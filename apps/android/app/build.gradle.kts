@@ -16,8 +16,9 @@ android {
         applicationId = "org.flickplayer.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        // A release build passes -PflickVersionCode and -PflickVersionName.
+        versionCode = providers.gradleProperty("flickVersionCode").orNull?.toInt() ?: 1
+        versionName = providers.gradleProperty("flickVersionName").orNull ?: "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

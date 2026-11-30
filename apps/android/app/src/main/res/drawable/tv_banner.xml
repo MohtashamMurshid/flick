@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android TV banner from packages/brand/flick-horizontal-reversed.svg. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:width="320dp"
     android:height="180dp"
     android:viewportWidth="320"
-    android:viewportHeight="180">
+    android:viewportHeight="180"
+    tools:ignore="VectorRaster,VectorPath">
     <path
         android:fillColor="#27132F"
         android:pathData="M0,0h320v180h-320z" />

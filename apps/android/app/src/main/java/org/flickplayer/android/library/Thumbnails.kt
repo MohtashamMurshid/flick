@@ -4,9 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.os.Build
 import android.util.LruCache
+import androidx.core.graphics.scale
+import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.flickplayer.android.remote.RemoteClient
@@ -33,7 +34,7 @@ object Thumbnails {
     suspend fun local(context: Context, uri: String): Bitmap? = load(localKey(uri)) {
         val retriever = MediaMetadataRetriever()
         try {
-            retriever.setDataSource(context, Uri.parse(uri))
+            retriever.setDataSource(context, uri.toUri())
             val time = 200_000L
             val option = MediaMetadataRetriever.OPTION_CLOSEST_SYNC
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -78,11 +79,9 @@ object Thumbnails {
     private fun scaled(bitmap: Bitmap): Bitmap {
         val scale = max(WIDTH.toFloat() / bitmap.width, HEIGHT.toFloat() / bitmap.height).coerceAtMost(1f)
         if (scale >= 1f) return bitmap
-        return Bitmap.createScaledBitmap(
-            bitmap,
+        return bitmap.scale(
             (bitmap.width * scale).roundToInt().coerceAtLeast(1),
             (bitmap.height * scale).roundToInt().coerceAtLeast(1),
-            true,
         )
     }
 }

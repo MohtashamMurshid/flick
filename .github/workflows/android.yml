@@ -1,0 +1,75 @@
+name: Android
+
+# Builds Flick for Android (apps/android), runs its JVM unit tests and lint,
+# and uploads the debug APK. The unit tests decode responses captured from
+# flick-serve, so changes to the remote protocol start it too. Emulator tests
+# need a flick-serve on loopback and run by hand (apps/android/README.md).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/android/**'
+      - 'crates/flick-remote/src/protocol.rs'
+      - 'crates/flick-remote/src/server.rs'
+      - 'crates/flick-remote/src/hls.rs'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'apps/android/**'
+      - 'crates/flick-remote/src/protocol.rs'
+      - 'crates/flick-remote/src/server.rs'
+      - 'crates/flick-remote/src/hls.rs'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test Flick for Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Checks the committed wrapper JAR against Gradle's published checksums
+      # and caches downloaded dependencies.
+      - uses: gradle/actions/setup-gradle@v6
+
+      # The runner image ships the Android SDK with its licenses accepted;
+      # Gradle fetches the compile SDK and build tools it is missing.
+      - name: Build the debug APK, run unit tests and lint
+        run: ./gradlew --console=plain :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+
+      - name: Upload the debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: flick-android-debug
+          path: apps/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload test and lint reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: flick-android-reports
+          path: |
+            apps/android/app/build/reports/
+            apps/android/app/build/test-results/
+          if-no-files-found: ignore

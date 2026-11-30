@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -22,7 +23,8 @@ import org.flickplayer.android.remote.RemoteClient
 import org.flickplayer.android.remote.RemoteError
 import org.flickplayer.android.remote.RemoteLibrary
 import org.flickplayer.android.remote.RemoteVideo
-import org.flickplayer.android.ui.describe
+import org.flickplayer.android.ui.LocalNetwork
+import org.flickplayer.android.ui.describeConnection
 
 /** What a remote library screen shows: the listing, or why there is none. */
 data class RemoteLibraryState(
@@ -30,6 +32,8 @@ data class RemoteLibraryState(
     val client: RemoteClient? = null,
     val error: String? = null,
     val unpaired: Boolean = false,
+    /** Android's local network permission is missing and probably the cause. */
+    val localNetwork: Boolean = false,
     val refreshing: Boolean = false,
 )
 
@@ -67,7 +71,7 @@ class FlickViewModel(application: Application) : AndroidViewModel(application) {
         play(
             PlaybackRequest(
                 video.title,
-                PlaybackRequest.Source.Local(Uri.parse(video.uri)),
+                PlaybackRequest.Source.Local(video.uri.toUri()),
                 store.progress(video)?.resumePosition ?: 0.0,
             ) { store.record(it, video) },
         )
@@ -109,7 +113,11 @@ class FlickViewModel(application: Application) : AndroidViewModel(application) {
             libraries[server.id] = current.copy(refreshing = false)
             throw cancelled
         } catch (failure: Exception) {
-            RemoteLibraryState(error = failure.describe(app), unpaired = failure is RemoteError.Unpaired)
+            RemoteLibraryState(
+                error = failure.describeConnection(app),
+                unpaired = failure is RemoteError.Unpaired,
+                localNetwork = failure is RemoteError.Unavailable && LocalNetwork.blocked(app),
+            )
         }
     }
 
