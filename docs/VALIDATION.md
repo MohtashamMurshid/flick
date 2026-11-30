@@ -37,7 +37,7 @@ On the Mac mini (Apple M6, macOS 27.2, screen locked), branch `t3/screen-readers
   - **Windows, "Check what NVDA says in Flick"** (`scripts/check-windows-screen-reader.ps1`).
     - It downloads NV Access's NVDA 2026.3.1 launcher (`nvda_2026.3.1.exe`, 69,896,584 bytes). It checks its SHA-256, `6f80a5b0ca720a7d0d314b5be212f37388bbe81a1107ac3298c1821a1cd3f052`, the value in NV Access's release notes and GitHub's asset digest; the same hash was computed here from the download, which was then deleted.
     - It makes a portable copy with `--create-portable-silent`, then runs that copy with `--minimal --log-level=12`. Level 12 is input/output, which logs each utterance as `Speaking [...]`.
-    - Its `nvda.ini` selects the silence synthesizer and turns off start sounds, the welcome dialog, usage-stats questions, and update checks. NVDA sets the system's screen reader flag, which Flick reads.
+    - Its `nvda.ini` selects the silence synthesizer and turns off start sounds, the welcome dialog, usage-stats questions, and update checks. NVDA sets the system's screen reader flag, which Flick reads. The script clears that flag afterwards in case NVDA was killed, so the later GPU check's Flick still hides its controls.
     - Keys are sent with `keybd_event`. Before each key, Flick's window is brought to the front with the Alt-key-then-`SetForegroundWindow` method.
     - Guidepup's setup action installs its own NVDA build with an add-on and reads speech from it; this uses NV Access's release and NVDA's own log instead, so no add-on and no registry changes.
   - **Checks of the scripts.**

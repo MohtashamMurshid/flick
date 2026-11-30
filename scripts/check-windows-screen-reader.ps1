@@ -56,7 +56,16 @@ public static class FlickKeys {
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, IntPtr value, uint flags);
     const uint KeyUp = 2;
+
+    // NVDA sets the system's screen reader flag while it runs and clears it
+    // when it quits, but not if it is killed. Later steps' Flick would then
+    // keep its player controls up.
+    public static void ClearScreenReaderFlag() {
+        // SPI_SETSCREENREADER, off, sending WM_SETTINGCHANGE.
+        SystemParametersInfo(0x0047, 0, IntPtr.Zero, 2);
+    }
 
     static void Key(byte vk, bool down) {
         keybd_event(vk, (byte)MapVirtualKey(vk, 0), down ? 0 : KeyUp, UIntPtr.Zero);
@@ -402,6 +411,7 @@ finally {
         Start-Process -FilePath $nvdaExe -ArgumentList '-q' -Wait -ErrorAction SilentlyContinue
         if (-not $nvda.WaitForExit(15000)) { Stop-Process -Id $nvda.Id -Force }
     }
+    [FlickKeys]::ClearScreenReaderFlag()
     $null = Read-Speech
     $script:transcript | Set-Content -LiteralPath (Join-Path $OutputDir 'transcript.txt') -Encoding UTF8
     $script:heard | Set-Content -LiteralPath (Join-Path $OutputDir 'speech.txt') -Encoding UTF8
