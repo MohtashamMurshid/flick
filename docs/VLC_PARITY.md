@@ -10,7 +10,7 @@ Both play through FFmpeg, so they open the same formats. Flick also has things V
 
 Measured on 2026-11-30 on an Apple M6 Mac mini running macOS 27.2, at a 1920×1080 display, with each pair run back to back. The decoder service and WindowServer columns are those processes' CPU while each player played; they are part of what playing costs. Flick is a release build of this branch (`runtime-shaders` feature, shipping 0.1.2 libmpv 0.42 and FFmpeg 9.0.2) on its default efficient scaling; VLC is the notarized `vlc-3.0.24-arm64.dmg`. Both windows were about 1920×965. The console session was screen-locked, so neither window was composited on a display; both still decoded and drew every frame (VLC's own frame counters and mpv's drop counters confirm it). CPU is the process's CPU time over 20 seconds after warm-up, as a percentage of one core; GPU is the average of `IOAccelerator`'s utilization over the same time. [Validation](VALIDATION.md) has the method and raw numbers.
 
-Flick plays a video through one of two engines. **AVFoundation**, Apple's own, takes local MP4 and MOV files VideoToolbox decodes in hardware (H.264, HEVC, ProRes, and AV1 where the chip has it) with up to one sound track and no chapters. Flick also remuxes indexed MKV and WebM files to fMP4 HLS on demand for it: H.264, HEVC, VP9, and AV1 with compatible default audio, including Opus and AAC, when the Mac decodes the video in hardware. Flick draws text subtitles over AVFoundation's picture itself: SRT and WebVTT files beside the video, MP4/MOV `mov_text`, MKV SRT and WebVTT, and plain SSA/ASS. Picture adjustments and the effects Core Image has (sharpen, denoise, blur, grayscale, sepia, invert, posterize, edges, vignette) become filters the compositor applies to AVFoundation's layer. **libmpv** handles the rest: Vorbis audio, AVI, bitmap and styled subtitles, geometry, deinterlacing, effects Core Image lacks, audio effects, and volume over 100%. It takes over at the same position when a video playing on AVFoundation asks for one of those.
+Flick plays a video through one of two engines. **AVFoundation**, Apple's own, takes local MP4 and MOV files VideoToolbox decodes in hardware (H.264, HEVC, ProRes, and AV1 where the chip has it) with up to one sound track and no chapters. For these files, an audio tap in Flick handles volume above 100% (with a soft limiter), the ten-band equalizer and preamp, and stereo modes on two-channel tracks; it is attached only when one of them is on. Flick also remuxes indexed MKV and WebM files to fMP4 HLS on demand for it: H.264, HEVC, VP9, and AV1 with compatible default audio, including Opus and AAC, when the Mac decodes the video in hardware. Flick draws text subtitles over AVFoundation's picture itself: SRT and WebVTT files beside the video, MP4/MOV `mov_text`, MKV SRT and WebVTT, and plain SSA/ASS. Picture adjustments and the effects Core Image has (sharpen, denoise, blur, grayscale, sepia, invert, posterize, edges, vignette) become filters the compositor applies to AVFoundation's layer. **libmpv** handles Vorbis audio, AVI, bitmap and styled subtitles, geometry, deinterlacing, effects Core Image lacks, compressor, normalizer, widener, crossfeed, spatializer, custom audio filters, passthrough, channel layout overrides, and pitch shifts. MKV and WebM also move to libmpv for volume above 100%, the equalizer, and stereo modes, because AVFoundation runs no audio taps on the HLS it plays them through. libmpv takes over at the same position when a video playing on AVFoundation asks for one of those.
 
 | What | Flick | VLC 3.0.24 | |
 | --- | --- | --- | --- |
@@ -28,8 +28,12 @@ Flick plays a video through one of two engines. **AVFoundation**, Apple's own, t
 | CPU, 4K60 VP9/Opus WebM | **4.7%** | 61.8% (software VP9) | Flick 13× less |
 | CPU, 4K60 H.264 with sepia and contrast | **1.5%**, all 60 fps | 16.1%, 30 of 60 fps shown | Flick 11× less |
 | CPU, 1080p30 H.264 with an SRT | **1.8%** | 2.0% | WindowServer 7.6% vs 23.9% |
+| CPU, 1080p30 H.264 at 150% volume with the Rock preset | **1.8%** | 3.5% | Flick on libmpv 6.3% |
+| CPU, 4K60 H.264 at 150% volume with the Rock preset | **4.6%** | 5.2% | Flick on libmpv 10.8% |
 
 On a 4K60 H.264/AAC MKV, back to back with VLC: Flick **3.3%** of a core, energy impact **5.6**, GPU about 2%, with WindowServer at **5%**; VLC 7.7%, 12.3, 10%, and 23%. Through libmpv the same file took 8.94%. AVPlayer's memory for a remuxed MKV peaked at about 430 MB in the first minute and then settled at 120–190 MB; VLC held about 215 MB throughout. [Validation](VALIDATION.md#local-mkv-playback-through-avfoundation-on-2026-11-30)
+
+The 150% volume and Rock preset rows are medians of three alternating 20-second samples per player, with each player's process CPU only, in 1100×740 Flick windows, on a Mac other sessions were using at the same time. Flick (release build) and VLC played muted or to a null output: AVPlayer muted still feeds the speakers, which kept `coreaudiod` at 3–5% for both AVFoundation runs and near 0 for libmpv's null output and VLC's dummy output. The same files without boost or EQ took 1.9% and 4.0% on AVFoundation, so the tap's cost is within noise; a bare AVPlayer with and without a pass-through tap measured 1.45% and 1.2%. [Validation](VALIDATION.md#avfoundation-audio-tap-on-2026-11-30)
 
 A separate 20-second sample of a generated 4K60 VP9/Opus WebM used 1920 × 965 windows on the same Mac. Flick's debug build used 4.73% of one core through AVFoundation and 9.43% through libmpv. VLC 3.0.24 used 61.77%. With the decoder services and WindowServer included, the figures were 36.03%, 44.49% and 88.34%, respectively. This run measured CPU time on a locked console. [Validation](VALIDATION.md#vp9-and-av1-playback-on-2026-11-30)
 
@@ -96,10 +100,10 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | VLC | Flick | Notes |
 | --- | --- | --- |
 | Tracks, external audio, delay, output device | Have | |
-| Equalizer with preamp and presets | Have | Ten bands, seven presets, saved presets. |
+| Equalizer with preamp and presets | Have | Ten bands, seven presets, saved presets. MP4 and MOV keep playing through AVFoundation with it, within 0.01 dB of libmpv's FFmpeg filters at each band. |
 | Compressor, volume normalizer, spatializer, stereo widener | Have | Audio & subtitles › Effects. |
 | Headphone virtualization | Have | Crossfeed. |
-| Stereo mode: mono, left, right, reverse; karaoke | Have | |
+| Stereo mode: mono, left, right, reverse; karaoke | Have | On AVFoundation too, for stereo MP4 and MOV tracks. |
 | Channels and downmix; S/PDIF and HDMI passthrough | Have | Settings › Audio. |
 | ReplayGain | Have | |
 | Visualizations | Have | Eight: spectrum, waveform, frequencies, vectorscope, a meter, glowing trails in the spirit of Goom, a histogram, and the stereo field. VLC for macOS has five (spectrometer, scope, spectrum, VU meter, and Goom itself). |
@@ -160,7 +164,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 Of 79 rows, Flick has or betters VLC in 75, has a smaller version of 3, and lacks 1. What would take it past VLC everywhere, by what each needs:
 
-1. **CPU for files only libmpv plays** (AVI, Vorbis audio, bitmap or styled subtitles, geometry and libmpv-only effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
+1. **CPU for files and settings that require libmpv.** Among audio settings that is the compressor, normalizer, widener, crossfeed, spatializer, pitch, channel layouts, passthrough, custom filters, and boost, EQ, or stereo modes on MKV and WebM, which AVFoundation plays as HLS without audio taps. A Metal render path in libmpv or handing its frames straight to Core Animation would reduce its CPU cost on macOS. Windows and Linux still need GPU presentation.
 2. **Blu-ray menus**, which need BD-J and a menu interface.
 3. **Screen readers beyond macOS**, and a mirrored window for right-to-left languages.
 4. **Mobile apps.**
