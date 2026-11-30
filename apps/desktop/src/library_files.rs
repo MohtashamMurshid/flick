@@ -2190,27 +2190,37 @@ mod tests {
         fs::write(&recovering, b"generated returned fixture").unwrap();
         worker.reconcile();
         let started = Instant::now();
+        // Starvation is an order: recovery waiting behind the other offline
+        // results. Count the results delivered before it, which doesn't
+        // depend on how fast a loaded runner is; the time limit only stops
+        // a hang.
+        let mut before = 0;
         loop {
             thread::sleep(Duration::from_millis(500));
             let mut recovered = false;
             for result in worker.drain().0 {
-                recovered |= result.path == recovering && result.change == Change::Available;
+                if result.path == recovering && result.change == Change::Available {
+                    recovered = true;
+                } else if !recovered {
+                    before += 1;
+                }
                 seen.insert(result.path.clone());
                 worker.acknowledge(result);
             }
-            // Starved behind the 10,000 offline results, at RESULT_LIMIT a
-            // tick, recovery would wait about 40 ticks (20 s). Windows
-            // runners create and stat files slowly, so allow 16.
-            assert!(
-                started.elapsed() < Duration::from_secs(8),
-                "recovery starved behind offline startup results"
-            );
             if recovered {
                 break;
             }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "recovery never arrived"
+            );
         }
+        assert!(
+            before < count / 4,
+            "recovery starved behind {before} offline startup results"
+        );
         eprintln!(
-            "10k offline recovery at 500ms tick: Available delivered in {:?}",
+            "10k offline recovery at 500ms tick: Available delivered in {:?}, after {before} other results",
             started.elapsed()
         );
         // Finish draining faster to prove the segregated background lane has

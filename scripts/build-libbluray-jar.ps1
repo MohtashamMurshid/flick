@@ -88,9 +88,20 @@ try {
         $ant = Join-Path $work "apache-ant-$AntVersion/bin/$launcher"
     }
 
+    # Run Ant's launcher with the JDK's own java, not ant.bat: cmd splits a
+    # batch file's arguments at "=", so -Dbootclasspath= lost its empty value
+    # and took the next argument as its value, leaving the one after it to
+    # be read as a target.
+    $antHome = Split-Path -Parent (Split-Path -Parent ((Get-Item $ant).FullName))
+    $antLauncher = Join-Path $antHome 'lib/ant-launcher.jar'
+    if (-not (Test-Path $antLauncher)) { throw "No ant-launcher.jar in $antHome" }
+    $java = Join-Path (Split-Path -Parent $javac) 'java'
+    if (Test-Path "$java.exe") { $java = "$java.exe" }
+
     Write-Host "Building libbluray $LibblurayVersion Java classes with $javacVersion (Java $bdj classes)"
     $log = Join-Path $work 'ant.log'
-    & $ant -quiet -f (Join-Path $source 'src/libbluray/bdj/build.xml') `
+    & $java -classpath $antLauncher "-Dant.home=$antHome" org.apache.tools.ant.launch.Launcher `
+        -quiet -f (Join-Path $source 'src/libbluray/bdj/build.xml') `
         "-Dbuild=$(Join-Path $work 'classes')" `
         "-Ddist=$(Join-Path $work 'dist')" `
         '-Dbootclasspath=' `

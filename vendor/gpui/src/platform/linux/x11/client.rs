@@ -1604,7 +1604,19 @@ impl LinuxClient for X11Client {
             return;
         };
 
-        event_loop.run(None, &mut self.clone(), |_| {}).log_err();
+        // Flick: x11rb reads the socket whenever a reply is awaited, keeping
+        // events that arrive with it in its own queue, which leaves the
+        // socket empty, so the X11 source above doesn't fire for them. A
+        // MapNotify read that way during `open_window` stranded the window:
+        // its refresh loop never started, and with no window manager
+        // sending more events (Xvfb), nothing was drawn until the pointer
+        // moved. Drain that queue after every dispatch, before sleeping.
+        event_loop
+            .run(None, &mut self.clone(), |client| {
+                let xcb_connection = client.0.borrow().xcb_connection.clone();
+                let _ = client.process_x11_events(&xcb_connection);
+            })
+            .log_err();
     }
 
     fn active_window(&self) -> Option<AnyWindowHandle> {

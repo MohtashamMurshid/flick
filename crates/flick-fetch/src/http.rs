@@ -497,7 +497,19 @@ impl Part {
                     regular_file(&file.metadata()?),
                     "The partial download is not a private regular file"
                 );
-                if file.try_lock_exclusive().is_err() {
+                // Tokio closes a file on its blocking thread, which may finish
+                // just after the task that dropped it moves on: an attempt that
+                // failed a moment ago can still hold the lock briefly. Another
+                // download holding it keeps it far longer than this wait.
+                let mut locked = file.try_lock_exclusive().is_ok();
+                for _ in 0..50 {
+                    if locked {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    locked = file.try_lock_exclusive().is_ok();
+                }
+                if !locked {
                     bail!("This file is already downloading");
                 }
                 ensure!(same_file(&path, &file), "The partial download was replaced");
