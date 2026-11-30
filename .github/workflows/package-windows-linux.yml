@@ -4,9 +4,10 @@ name: Windows and Linux packages
 # Flick play a generated video headless with only its own libmpv (Windows)
 # or the system's (Linux). Also reads each desktop accessibility tree from
 # an external client; on Linux it plays the video under a headless Wayland
-# compositor to check it is drawn on the GPU, and on Windows it plays the
-# video on the desktop through libmpv's Direct3D 11 output and captures the
-# screen. release.yml builds the same packages for releases.
+# compositor and on an X11 server to check it is drawn on the GPU, and on
+# Windows it plays the video on the desktop through libmpv's Direct3D 11
+# output and captures the screen. release.yml builds the same packages for
+# releases.
 
 on:
   push:
@@ -16,6 +17,10 @@ on:
       - 'scripts/package-linux.sh'
       - 'apps/desktop/src/playback.rs' # where Flick looks for libmpv
       - 'apps/desktop/src/wayland_video.rs' # video on the GPU on Wayland
+      - 'apps/desktop/src/x11_video.rs' # video on the GPU on X11
+      - 'apps/desktop/src/video_frame_ui.rs' # paints X11's video textures
+      - 'vendor/gpui/src/platform/blade/**' # GPUI's side of X11's textures
+      - 'vendor/blade-graphics/**'
       - 'apps/desktop/src/smoke.rs' # --smoke-test, which the jobs run
       - 'apps/desktop/src/a11y*.rs'
       - 'apps/desktop/src/a11y_accesskit/**'
@@ -32,6 +37,10 @@ on:
       - 'scripts/package-linux.sh'
       - 'apps/desktop/src/playback.rs'
       - 'apps/desktop/src/wayland_video.rs'
+      - 'apps/desktop/src/x11_video.rs'
+      - 'apps/desktop/src/video_frame_ui.rs'
+      - 'vendor/gpui/src/platform/blade/**'
+      - 'vendor/blade-graphics/**'
       - 'apps/desktop/src/smoke.rs'
       - 'apps/desktop/src/a11y*.rs'
       - 'apps/desktop/src/a11y_accesskit/**'
@@ -354,6 +363,110 @@ jobs:
         with:
           name: linux-gpu-video
           path: ${{ runner.temp }}/linux-gpu-video
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Plays the test video in the installed Flick on an X11 server (Xvfb),
+      # with Mesa's software OpenGL (llvmpipe, for libmpv's EGL output) and
+      # Vulkan (lavapipe, for GPUI). Fails unless Flick presents the video
+      # through a texture both share, which GPUI paints, rather than in
+      # software. Mesa 25.2's lavapipe exports such a texture as an opaque fd
+      # that llvmpipe's GL_EXT_memory_object_fd imports, and both report the
+      # same device and driver UUIDs. llvmpipe has no GL_EXT_semaphore_fd,
+      # which Flick doesn't use (see x11_video.rs). The screenshots are of
+      # the whole screen; reference.png is the video's own frame at 6 s, to
+      # compare colors and orientation with.
+      - name: Present the test video through a shared GPU texture on X11
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
+        timeout-minutes: 5
+        run: |
+          sudo apt-get install --no-install-recommends -y \
+            xvfb xauth xdotool imagemagick libx11-6 libegl1 libegl-mesa0 libgl1-mesa-dri mesa-vulkan-drivers
+          out="$RUNNER_TEMP/linux-x11-gpu-video"
+          profile="$RUNNER_TEMP/flick-x11"
+          mkdir -p "$out" "$profile"
+          Xvfb :97 -screen 0 1280x800x24 -nolisten tcp > "$out/xvfb.log" 2>&1 &
+          xvfb=$!
+          for _ in $(seq 100); do
+            [ -S /tmp/.X11-unix/X97 ] && break
+            sleep 0.1
+          done
+          if [ ! -S /tmp/.X11-unix/X97 ]; then
+            cat "$out/xvfb.log"
+            echo '::error::Xvfb did not start'
+            exit 1
+          fi
+          export DISPLAY=:97
+          # Lavapipe only, should the runner have another Vulkan driver.
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
+            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+          fi
+          ffmpeg -hide_banner -loglevel error -nostdin -ss 6 -i "$RUNNER_TEMP/flick-test.mp4" \
+            -frames:v 1 "$out/reference.png" || true
+          # A throwaway profile that skips first-run setup.
+          printf '%s\n' '{"remote":{"setup_done":true},"transfers":{"seed_completed":true},"appearance":{"language":"en"}}' \
+            > "$profile/settings.json"
+          log="$profile/data/logs/flick.log"
+          env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 RUST_LOG=flick=debug \
+            FLICK_SETTINGS_PATH="$profile/settings.json" FLICK_DATA_DIR="$profile/data" \
+            FLICK_DOWNLOAD_DIR="$profile/downloads" FLICK_LOCAL_TRANSFERS=1 FLICK_AUDIO=null \
+            flick "$RUNNER_TEMP/flick-test.mp4" > "$out/flick-stderr.log" 2>&1 &
+          flick=$!
+          for _ in $(seq 60); do
+            grep -q 'First video presentation submitted' "$log" 2>/dev/null && break
+            kill -0 "$flick" 2>/dev/null || break
+            sleep 0.5
+          done
+          sleep 1
+          import -window root "$out/1-first-picture.png" || true
+          sleep 5
+          import -window root "$out/2-playing.png" || true
+          # The pointer over the video brings up the player's controls.
+          if xdotool mousemove 640 400 && sleep 0.3 && xdotool mousemove 660 420; then
+            sleep 1
+            import -window root "$out/3-controls.png" || true
+          fi
+          sleep 2
+          kill "$flick" 2> /dev/null || true
+          wait "$flick" || true
+          kill "$xvfb" 2> /dev/null || true
+          cp "$profile"/data/logs/*.log "$out/" 2> /dev/null || true
+          echo '--- flick.log'
+          cat "$log" || true
+          echo '--- end of mpv.log'
+          tail -n 40 "$profile/data/logs/mpv.log" || true
+          echo '--- end of flick-stderr.log'
+          tail -n 20 "$out/flick-stderr.log" || true
+          status=0
+          if grep -qi 'in software' "$log"; then
+            echo '::error::Flick fell back to drawing video in software. Why:'
+            grep -i -B1 'in software' "$log" | head -n 6
+            status=1
+          fi
+          if ! grep -q 'Presenting video through a shared GPU texture on X11' "$log"; then
+            echo '::error::Flick did not present video through a shared GPU texture on X11'
+            status=1
+          fi
+          if ! grep -q 'First video presentation submitted' "$log"; then
+            echo '::error::No picture reached the player'
+            status=1
+          fi
+          if ! grep -q 'Presented video frames on the GPU' "$log"; then
+            echo '::error::The render thread presented no frames into shared textures'
+            status=1
+          fi
+          # Not a failure: llvmpipe and lavapipe are slow, and frames the
+          # interface can't keep up with are skipped.
+          if grep -q 'Every video texture is still being painted' "$log"; then
+            echo '::warning::Some video frames were skipped while GPUI still painted every texture'
+          fi
+          exit "$status"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-x11-gpu-video
+          path: ${{ runner.temp }}/linux-x11-gpu-video
           if-no-files-found: warn
           retention-days: 14
 
