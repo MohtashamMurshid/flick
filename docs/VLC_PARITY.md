@@ -10,7 +10,7 @@ Both play through FFmpeg, so they open the same formats. Flick also has things V
 
 Measured on 2026-11-30 on an Apple M6 Mac mini running macOS 27.2, at a 1920×1080 display, with each pair run back to back. The decoder service and WindowServer columns are those processes' CPU while each player played; they are part of what playing costs. Flick is a release build of this branch (`runtime-shaders` feature, shipping 0.1.2 libmpv 0.42 and FFmpeg 9.0.2) on its default efficient scaling; VLC is the notarized `vlc-3.0.24-arm64.dmg`. Both windows were about 1920×965. The console session was screen-locked, so neither window was composited on a display; both still decoded and drew every frame (VLC's own frame counters and mpv's drop counters confirm it). CPU is the process's CPU time over 20 seconds after warm-up, as a percentage of one core; GPU is the average of `IOAccelerator`'s utilization over the same time. [Validation](VALIDATION.md) has the method and raw numbers.
 
-Flick plays a video through one of two engines. **AVFoundation**, Apple's own, takes local MP4 and MOV files it decodes in hardware (H.264, HEVC, ProRes, and AV1 where the chip has it) with one sound track and no subtitles or chapters, while nothing that only libmpv does is on. It also plays indexed H.264 or HEVC MKVs with compatible default audio and no default or forced subtitles, after remuxing on demand to fMP4 HLS. **libmpv** takes everything else, and takes over in place, at the same moment, when such a video asks for an effect, a subtitle file, an audio effect, or volume over 100%.
+Flick plays a video through one of two engines. **AVFoundation**, Apple's own, takes local MP4 and MOV files it decodes in hardware (H.264, HEVC, ProRes, and AV1 where the chip has it) with up to one sound track and no chapters. It also plays indexed H.264 or HEVC MKVs with compatible default audio after remuxing on demand to fMP4 HLS. Flick draws supported text subtitles over AVFoundation video, including sidecar SRT and WebVTT, MP4/MOV `mov_text`, and MKV SRT and WebVTT. Plain SSA/ASS can use the same overlay. **libmpv** handles bitmap subtitles, advanced subtitle styling, effects, and volume over 100%, taking over at the current playback position when needed.
 
 | What | Flick | VLC 3.0.24 | |
 | --- | --- | --- | --- |
@@ -155,7 +155,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 Of 79 rows, Flick has or betters VLC in 74, has a smaller version of 4, and lacks 1. What would take it past VLC everywhere, by what each needs:
 
-1. **CPU for files only libmpv plays** (unsupported MKVs, AVI and WebM, active subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
+1. **CPU for files only libmpv plays** (unsupported MKVs, AVI and WebM, bitmap or styled subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
 2. **Blu-ray menus**, which need BD-J and a menu interface.
 3. **Screen readers beyond macOS**, and a mirrored window for right-to-left languages.
 4. **Mobile apps.**
