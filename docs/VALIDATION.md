@@ -1,10 +1,18 @@
 # Validation and platform support
 
-Flick targets Windows, macOS, and Linux. A CI configuration is not evidence of a passing native build, and a successful build is not evidence of working playback. Record actual results below as checks run.
+Flick targets Windows, macOS, and Linux, with a separate app for iPhone and iPad. A CI configuration is not evidence of a passing native build, and a successful build is not evidence of working playback. Record actual results below as checks run.
 
 The audit and implementation artifacts from 2026-10-25 (screenshots, measurements, harnesses, and review notes) were removed from the tree before the open-source release. Links below point to them on GitHub at commit `907e5ee`. Commands that use files under `docs/performance-audit-2026-10-25/` or `docs/performance-implementation-2026-10-25/` need a checkout of that commit.
 
 ## Evidence by revision
+
+### Flick for iPhone and iPad on 2026-11-30
+
+- **Backend setup.** With an APFS clone of the existing Rust debug cache and `CARGO_INCREMENTAL=0`, `cargo run -p flick-serve -- --help` built and ran the server binary. Started it on `127.0.0.1` with a generated H.264/AAC film, a generated episode, and an SRT sidecar. FFmpeg selected `h264_videotoolbox` for the server tiers. Captured the real hello, library, pairing, and authorization responses for the Swift unit tests. The playback checks used generated files, with transfers disabled.
+- **iOS simulator build and unit tests.** Xcode 27.2 built Flick with `xcodebuild` for the generic iOS Simulator destination. On an iPhone 18 Pro running iOS 27.2, `xcodebuild test` ran five tests and passed all of them. They cover captured API responses, code and authorization failures, IPv6 and media URLs, and text subtitles.
+- **In the iPhone simulator.** Booted a disposable simulator, installed and launched Flick with `xcrun simctl`, and drove the UI through the `FlickPlayback` XCUITest scheme. The app paired with flick-serve using its six-digit code. Inspected `xcrun simctl io` screenshots showing the remote film row, the show and episode, moving frames at Original and 480p, and a visible downloaded SRT caption. The server recorded an 18.90-second checkpoint after the quality switch. The headless fixture had no cached posters.
+- **On-device library in the simulator.** Copied the generated MP4 into `Documents/Videos` in the simulator app container. Inspected the thumbnail, moving frames, and a progress bar after closing playback. Reopened the item and inspected the native scrubber at 0:10, with a matching 10.51-second checkpoint in the app’s preferences. The Files picker and Open in Flick route were outside this run.
+- **Scope.** Both playback UI tests passed on loopback on the locked Mac. For the passing run, set the XCTest crash-report collection timeout to 5 seconds and used `-collect-test-diagnostics never` after earlier test bodies completed but stalled in teardown. Physical iPhone and iPad playback, device signing, AirPlay, Picture in Picture, embedded track selection and access over LAN or Tailscale were outside this run. XcodeGen 2.49.0 regenerated the committed project without a diff. The project and app plists passed `plutil -lint`, the workflows and project spec parsed as YAML, and the English String Catalog matched all 56 extracted app strings. Simulator screenshots and test logs are under `build/ios-verification` in the verification worktree.
 
 ### Picture geometry on AVFoundation on 2026-11-30
 

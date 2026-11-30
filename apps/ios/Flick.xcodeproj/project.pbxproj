@@ -1,0 +1,577 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		079C12AC1CF5E49A71B11E98 /* hello.json in Resources */ = {isa = PBXBuildFile; fileRef = 884CA0840FF68521B6465636 /* hello.json */; };
+		16F743E3FC6A31E63C8C99AA /* pair-wrong.json in Resources */ = {isa = PBXBuildFile; fileRef = 1A2B050CC7B8F24DC34D9746 /* pair-wrong.json */; };
+		17537D0F00B6827B4EF320A8 /* library-unpaired.json in Resources */ = {isa = PBXBuildFile; fileRef = 595BDA539AABE140155F0CA8 /* library-unpaired.json */; };
+		2BEC344FFBA2EDA54675F92B /* PlaybackRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B2628AEB0B1FCD7B2DCECCF /* PlaybackRelay.swift */; };
+		2FEC8CD513C81D945B2970D9 /* RemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E14FB034C3BC9638D059C260 /* RemoteClient.swift */; };
+		5DB0361BCE025F7C9361C28C /* RemoteClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05F1FB1CF738865DD0FB3958 /* RemoteClientTests.swift */; };
+		76DB5066E2730EE1AFB0F8A4 /* pair-success.json in Resources */ = {isa = PBXBuildFile; fileRef = 153B865AFCCEA1DA7DF687E1 /* pair-success.json */; };
+		792B3E66E32FCFC97D6FB209 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 2197E0F544033192A96A9775 /* InfoPlist.xcstrings */; };
+		8BD22BFC893F391D780B95A6 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 05F91C2651E6C265B2B05088 /* Localizable.xcstrings */; };
+		968A74A27C4B2402B1C6A5AC /* Subtitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF8B3ACEEB1322D829AB43ED /* Subtitles.swift */; };
+		9F49654305A82979AA6FC8E6 /* library.json in Resources */ = {isa = PBXBuildFile; fileRef = 9CD2CBDECFEF8A92A50BBA0A /* library.json */; };
+		B6CE491A5B64BAB7F9B7A042 /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A878957C414D4B777B8C24AD /* LibraryStore.swift */; };
+		C802C30DA380F6811C14F82F /* pair-closed.json in Resources */ = {isa = PBXBuildFile; fileRef = 451DA3349E1092C9D8D74616 /* pair-closed.json */; };
+		D0FB61CA0DB5CB4C836DB617 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8DCF40D0D5DADE12888E9375 /* Assets.xcassets */; };
+		D3BEAB40A0E90F3B1C972F0E /* Player.swift in Sources */ = {isa = PBXBuildFile; fileRef = B61EA2FC7A2B1AE4C5BB2D22 /* Player.swift */; };
+		F1EB92DA18E52861686B003C /* FlickApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C4AC20F1E06CA374DA0357C /* FlickApp.swift */; };
+		F9EF68F626935E035549348F /* PlaybackUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EC121505B5EE750409D25BC /* PlaybackUITests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		76BFE29DD28EAA5A748B92F2 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 027FACB64680B8155F63058A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 20293932F6525A5838CC2979;
+			remoteInfo = Flick;
+		};
+		835BF78F14801BE2B9BE75EB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 027FACB64680B8155F63058A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 20293932F6525A5838CC2979;
+			remoteInfo = Flick;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		05F1FB1CF738865DD0FB3958 /* RemoteClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteClientTests.swift; sourceTree = "<group>"; };
+		05F91C2651E6C265B2B05088 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		153B865AFCCEA1DA7DF687E1 /* pair-success.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "pair-success.json"; sourceTree = "<group>"; };
+		1A2B050CC7B8F24DC34D9746 /* pair-wrong.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "pair-wrong.json"; sourceTree = "<group>"; };
+		2197E0F544033192A96A9775 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
+		2C4AC20F1E06CA374DA0357C /* FlickApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlickApp.swift; sourceTree = "<group>"; };
+		451DA3349E1092C9D8D74616 /* pair-closed.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "pair-closed.json"; sourceTree = "<group>"; };
+		595BDA539AABE140155F0CA8 /* library-unpaired.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "library-unpaired.json"; sourceTree = "<group>"; };
+		7B2628AEB0B1FCD7B2DCECCF /* PlaybackRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackRelay.swift; sourceTree = "<group>"; };
+		7C33DACDCA051C9CF8EBCC3F /* Flick.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Flick.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		7EC121505B5EE750409D25BC /* PlaybackUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackUITests.swift; sourceTree = "<group>"; };
+		884CA0840FF68521B6465636 /* hello.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = hello.json; sourceTree = "<group>"; };
+		8DCF40D0D5DADE12888E9375 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		9CD2CBDECFEF8A92A50BBA0A /* library.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = library.json; sourceTree = "<group>"; };
+		A878957C414D4B777B8C24AD /* LibraryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryStore.swift; sourceTree = "<group>"; };
+		B4337E6BACA9B13FCB228A3F /* FlickTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = FlickTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B61EA2FC7A2B1AE4C5BB2D22 /* Player.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Player.swift; sourceTree = "<group>"; };
+		DF8B3ACEEB1322D829AB43ED /* Subtitles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Subtitles.swift; sourceTree = "<group>"; };
+		E14FB034C3BC9638D059C260 /* RemoteClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteClient.swift; sourceTree = "<group>"; };
+		EA610B0DC3DFFC89E12CDE52 /* FlickUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = FlickUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		2C7975B78604E096E7B0C862 /* Fixtures */ = {
+			isa = PBXGroup;
+			children = (
+				884CA0840FF68521B6465636 /* hello.json */,
+				595BDA539AABE140155F0CA8 /* library-unpaired.json */,
+				9CD2CBDECFEF8A92A50BBA0A /* library.json */,
+				451DA3349E1092C9D8D74616 /* pair-closed.json */,
+				153B865AFCCEA1DA7DF687E1 /* pair-success.json */,
+				1A2B050CC7B8F24DC34D9746 /* pair-wrong.json */,
+			);
+			path = Fixtures;
+			sourceTree = "<group>";
+		};
+		62A1116AF2F60C3B6C5E00A4 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				7C33DACDCA051C9CF8EBCC3F /* Flick.app */,
+				B4337E6BACA9B13FCB228A3F /* FlickTests.xctest */,
+				EA610B0DC3DFFC89E12CDE52 /* FlickUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		6E79163B58DFF106CB784313 /* Flick */ = {
+			isa = PBXGroup;
+			children = (
+				8DCF40D0D5DADE12888E9375 /* Assets.xcassets */,
+				2C4AC20F1E06CA374DA0357C /* FlickApp.swift */,
+				2197E0F544033192A96A9775 /* InfoPlist.xcstrings */,
+				A878957C414D4B777B8C24AD /* LibraryStore.swift */,
+				05F91C2651E6C265B2B05088 /* Localizable.xcstrings */,
+				7B2628AEB0B1FCD7B2DCECCF /* PlaybackRelay.swift */,
+				B61EA2FC7A2B1AE4C5BB2D22 /* Player.swift */,
+				E14FB034C3BC9638D059C260 /* RemoteClient.swift */,
+				DF8B3ACEEB1322D829AB43ED /* Subtitles.swift */,
+			);
+			path = Flick;
+			sourceTree = "<group>";
+		};
+		8A085A254BCDEA25FC787A69 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				05F1FB1CF738865DD0FB3958 /* RemoteClientTests.swift */,
+				2C7975B78604E096E7B0C862 /* Fixtures */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		A691F2F64B1ED87A35171560 = {
+			isa = PBXGroup;
+			children = (
+				6E79163B58DFF106CB784313 /* Flick */,
+				8A085A254BCDEA25FC787A69 /* Tests */,
+				C5ABC708FFD26DABF3B2424A /* UITests */,
+				62A1116AF2F60C3B6C5E00A4 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		C5ABC708FFD26DABF3B2424A /* UITests */ = {
+			isa = PBXGroup;
+			children = (
+				7EC121505B5EE750409D25BC /* PlaybackUITests.swift */,
+			);
+			path = UITests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		20293932F6525A5838CC2979 /* Flick */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4EDEDCF95B338D8D6BD904BA /* Build configuration list for PBXNativeTarget "Flick" */;
+			buildPhases = (
+				83C48C63AD51FAD44BB735CC /* Sources */,
+				05DBFA6FACA0997F8112E3B9 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Flick;
+			packageProductDependencies = (
+			);
+			productName = Flick;
+			productReference = 7C33DACDCA051C9CF8EBCC3F /* Flick.app */;
+			productType = "com.apple.product-type.application";
+		};
+		3AEF77FA36C642B19F26B041 /* FlickUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8AC8826C95E573161137AF46 /* Build configuration list for PBXNativeTarget "FlickUITests" */;
+			buildPhases = (
+				57EE2C66F5A20D091B37089C /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				6A961DC90164C1A5D996B806 /* PBXTargetDependency */,
+			);
+			name = FlickUITests;
+			packageProductDependencies = (
+			);
+			productName = FlickUITests;
+			productReference = EA610B0DC3DFFC89E12CDE52 /* FlickUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		D453E1C3B447B6405186711E /* FlickTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5CABD89650C2A0A8B72E6A91 /* Build configuration list for PBXNativeTarget "FlickTests" */;
+			buildPhases = (
+				514BB97C785ED7D931A27233 /* Sources */,
+				1568A3EF9D4A9E32A132E3AC /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D622D9F5C03006D9C2B55320 /* PBXTargetDependency */,
+			);
+			name = FlickTests;
+			packageProductDependencies = (
+			);
+			productName = FlickTests;
+			productReference = B4337E6BACA9B13FCB228A3F /* FlickTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		027FACB64680B8155F63058A /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					20293932F6525A5838CC2979 = {
+						ProvisioningStyle = Automatic;
+					};
+					3AEF77FA36C642B19F26B041 = {
+						TestTargetID = 20293932F6525A5838CC2979;
+					};
+				};
+			};
+			buildConfigurationList = A37FD2FEDF190970C51D70C7 /* Build configuration list for PBXProject "Flick" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = A691F2F64B1ED87A35171560;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 62A1116AF2F60C3B6C5E00A4 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				20293932F6525A5838CC2979 /* Flick */,
+				D453E1C3B447B6405186711E /* FlickTests */,
+				3AEF77FA36C642B19F26B041 /* FlickUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		05DBFA6FACA0997F8112E3B9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D0FB61CA0DB5CB4C836DB617 /* Assets.xcassets in Resources */,
+				792B3E66E32FCFC97D6FB209 /* InfoPlist.xcstrings in Resources */,
+				8BD22BFC893F391D780B95A6 /* Localizable.xcstrings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1568A3EF9D4A9E32A132E3AC /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				079C12AC1CF5E49A71B11E98 /* hello.json in Resources */,
+				17537D0F00B6827B4EF320A8 /* library-unpaired.json in Resources */,
+				9F49654305A82979AA6FC8E6 /* library.json in Resources */,
+				C802C30DA380F6811C14F82F /* pair-closed.json in Resources */,
+				76DB5066E2730EE1AFB0F8A4 /* pair-success.json in Resources */,
+				16F743E3FC6A31E63C8C99AA /* pair-wrong.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		514BB97C785ED7D931A27233 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5DB0361BCE025F7C9361C28C /* RemoteClientTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		57EE2C66F5A20D091B37089C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F9EF68F626935E035549348F /* PlaybackUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		83C48C63AD51FAD44BB735CC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F1EB92DA18E52861686B003C /* FlickApp.swift in Sources */,
+				B6CE491A5B64BAB7F9B7A042 /* LibraryStore.swift in Sources */,
+				2BEC344FFBA2EDA54675F92B /* PlaybackRelay.swift in Sources */,
+				D3BEAB40A0E90F3B1C972F0E /* Player.swift in Sources */,
+				2FEC8CD513C81D945B2970D9 /* RemoteClient.swift in Sources */,
+				968A74A27C4B2402B1C6A5AC /* Subtitles.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		6A961DC90164C1A5D996B806 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 20293932F6525A5838CC2979 /* Flick */;
+			targetProxy = 835BF78F14801BE2B9BE75EB /* PBXContainerItemProxy */;
+		};
+		D622D9F5C03006D9C2B55320 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 20293932F6525A5838CC2979 /* Flick */;
+			targetProxy = 76BFE29DD28EAA5A748B92F2 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		206C2321D29A9FAA15D22170 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.flickplayer.ios.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Flick.app/Flick";
+			};
+			name = Debug;
+		};
+		2F6EB76C0920959DA77B6182 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.flickplayer.ios.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Flick;
+			};
+			name = Debug;
+		};
+		3E37173CD9E66C649B1488C5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.flickplayer.ios;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		92CB8C1D177ABFF01E16FAF0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		940507E7AF5C6EE74EB05A6D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.flickplayer.ios;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A11FB3920539B6D1633D9C8A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.flickplayer.ios.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Flick;
+			};
+			name = Release;
+		};
+		D11AC90A62DDABAE8D69209C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.flickplayer.ios.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Flick.app/Flick";
+			};
+			name = Release;
+		};
+		E89F781C4CA658381DE6EF50 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		4EDEDCF95B338D8D6BD904BA /* Build configuration list for PBXNativeTarget "Flick" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3E37173CD9E66C649B1488C5 /* Debug */,
+				940507E7AF5C6EE74EB05A6D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		5CABD89650C2A0A8B72E6A91 /* Build configuration list for PBXNativeTarget "FlickTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				206C2321D29A9FAA15D22170 /* Debug */,
+				D11AC90A62DDABAE8D69209C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		8AC8826C95E573161137AF46 /* Build configuration list for PBXNativeTarget "FlickUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2F6EB76C0920959DA77B6182 /* Debug */,
+				A11FB3920539B6D1633D9C8A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A37FD2FEDF190970C51D70C7 /* Build configuration list for PBXProject "Flick" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				92CB8C1D177ABFF01E16FAF0 /* Debug */,
+				E89F781C4CA658381DE6EF50 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 027FACB64680B8155F63058A /* Project object */;
+}
