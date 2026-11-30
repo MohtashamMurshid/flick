@@ -35,8 +35,10 @@ final class TVPlaybackUITests: XCTestCase {
         focus(pair, in: app)
         remote.press(.select)
 
+        // An episode no other test has played, so it starts from the
+        // beginning and the captures below show its clock advancing.
         let episode = app.buttons.matching(identifier: "remote-video")
-            .matching(NSPredicate(format: "label CONTAINS %@", "S01E02")).firstMatch
+            .matching(NSPredicate(format: "label CONTAINS %@", "S01E03")).firstMatch
         XCTAssertTrue(episode.waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Flick Test"].exists, app.debugDescription)
         attachScreenshot("tv-library")
