@@ -454,6 +454,8 @@ fn track_codec(track: &TrackEntry) -> &str {
         "S_TEXT/ASS" => "ass",
         "S_TEXT/SSA" => "ssa",
         "S_HDMV/PGS" => "hdmv_pgs_subtitle",
+        "S_VOBSUB" => "dvd_subtitle",
+        "S_DVBSUB" => "dvb_subtitle",
         id if id.starts_with("A_AAC") => "aac",
         id => track.codec_name().unwrap_or(id),
     }

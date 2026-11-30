@@ -5,11 +5,12 @@
 //! with WindowServer at 26%, 23%, and 7% to composite them. So a local
 //! video AVFoundation decodes in hardware plays through AVPlayer on an
 //! AVPlayerLayer inside Flick's video layer. The MKV remuxer provides the
-//! video and default audio as HLS, and Flick overlays supported text
-//! subtitles. For files, an audio tap applies volume above 100%, the
-//! equalizer, and stereo modes ([`crate::audio_tap`]). Unsupported effects
-//! and styled or bitmap subtitles hand playback back to libmpv at the same
-//! moment. See [`Native::take_fallback`].
+//! video and default audio as HLS, and Flick overlays the subtitles it can
+//! draw: text, Blu-ray and DVD bitmaps, and styled ASS through libass. For
+//! files, an audio tap applies volume above 100%, the equalizer, and stereo
+//! modes ([`crate::audio_tap`]). Unsupported effects and other subtitles
+//! hand playback back to libmpv at the same moment. See
+//! [`Native::take_fallback`].
 //!
 //! The engine lives in the player proxy and is driven from the main thread,
 //! where Flick's interface reads and controls it. libmpv stays loaded and
@@ -568,20 +569,26 @@ impl Native {
     }
 
     /// Visible cues and the next update required by the media clock.
-    pub fn subtitle_frame(&self) -> (crate::subtitles::Display, Option<crate::subtitles::Wake>) {
+    pub fn subtitle_frame(
+        &self,
+        frame: crate::subtitles::Frame,
+    ) -> (crate::subtitles::Display, Option<crate::subtitles::Wake>) {
         #[cfg(target_os = "macos")]
         {
             if self.active() && self.fallback.borrow().is_none() {
-                let frame = {
+                let shown = {
                     let mut engine = self.engine.borrow_mut();
-                    engine.as_mut().and_then(|engine| engine.subtitle_frame())
+                    engine
+                        .as_mut()
+                        .and_then(|engine| engine.subtitle_frame(frame))
                 };
-                if let Some(frame) = frame {
-                    return frame;
+                if let Some(shown) = shown {
+                    return shown;
                 }
                 self.need_libmpv(None);
             }
         }
+        let _ = frame;
         (crate::subtitles::Display::default(), None)
     }
 
@@ -722,7 +729,7 @@ pub(crate) mod mac {
     use crate::native_subtitles::{Subtitles, mov};
     use crate::playback::{Chapter, PlaybackSnapshot, PlayerEvent, Track, VideoLayer};
     use crate::player_prefs::AudioEffects;
-    use crate::subtitles::{Display, Wake};
+    use crate::subtitles::{Display, Frame, Wake};
     use crate::video_geometry::mac::{AffineTransform, PlayerLayer};
     use anyhow::Context;
     use objc2::encode::{Encode, Encoding, RefEncode};
@@ -1144,6 +1151,7 @@ pub(crate) mod mac {
                         embedded,
                         mkv_subtitles,
                         std::mem::take(&mut probe.subtitles),
+                        Some(probe.video.pixels),
                     );
                     let item: *mut AnyObject =
                         msg_send![class!(AVPlayerItem), playerItemWithAsset: asset];
@@ -1545,8 +1553,8 @@ pub(crate) mod mac {
             }
         }
 
-        pub fn subtitle_frame(&mut self) -> Option<(Display, Option<Wake>)> {
-            if self.subtitles.poll() {
+        pub fn subtitle_frame(&mut self, frame: Frame) -> Option<(Display, Option<Wake>)> {
+            if self.subtitles.poll(frame.restyle) {
                 return None;
             }
             if !self.subtitles.selected() {
@@ -1554,11 +1562,13 @@ pub(crate) mod mac {
             }
             let seeking = self.seek_target();
             let position = seeking.unwrap_or_else(|| self.position());
-            let (display, boundary) = self.subtitles.at(position);
+            let (display, boundary, animated) = self.subtitles.at(position, frame);
             let wake = if seeking.is_some() {
                 Some(Wake::Seeking)
             } else if self.paused || self.ended {
                 None
+            } else if animated {
+                Some(Wake::Animated)
             } else {
                 boundary.map(Wake::Boundary)
             };

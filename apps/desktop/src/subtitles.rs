@@ -11,18 +11,39 @@ use std::sync::Arc;
 pub enum Wake {
     Boundary(f64),
     Seeking,
+    Animated,
+}
+
+/// The picture the overlay draws into, and the libmpv settings that scale
+/// and move bitmap and styled subtitles: `sub-scale`, `sub-pos`, and
+/// `sub-ass-override`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    /// The picture in device pixels.
+    pub size: (u32, u32),
+    pub scale: f32,
+    /// 100 is the bottom; Flick lowers it to clear the controls.
+    pub position: u32,
+    /// The user's style replaces styled subtitles' own.
+    pub restyle: bool,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self {
+            size: (0, 0),
+            scale: 1.,
+            position: 100,
+            restyle: false,
+        }
+    }
 }
 
 #[derive(Default, PartialEq)]
 pub struct Display {
     pub primary: Vec<Arc<Caption>>,
     pub secondary: Vec<Arc<Caption>>,
-}
-
-impl Display {
-    pub fn is_empty(&self) -> bool {
-        self.primary.is_empty() && self.secondary.is_empty()
-    }
+    pub bitmaps: Vec<crate::native_subtitles::bitmap::Bitmap>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -99,6 +120,9 @@ pub enum Format {
     Vtt,
     WebmVtt,
     Ass,
+    StyledAss,
+    Pgs,
+    VobSub,
 }
 
 impl Format {
@@ -107,6 +131,10 @@ impl Format {
             "srt" | "utf" | "utf8" | "utf-8" => Some(Self::Srt),
             "vtt" => Some(Self::Vtt),
             "ass" | "ssa" => Some(Self::Ass),
+            "sup" | "pgs" => Some(Self::Pgs),
+            "idx" if crate::native_subtitles::vobsub::pair(path, "sub").is_some() => {
+                Some(Self::VobSub)
+            }
             _ => None,
         }
     }
@@ -124,35 +152,37 @@ impl Format {
             }
             "S_TEXT/ASS" | "S_TEXT/SSA"
                 if private.is_some_and(|data| {
-                    std::str::from_utf8(data).is_ok_and(|s| ass_header(s).is_ok())
+                    !data.is_empty()
+                        && data.len() <= 16 * 1024 * 1024
+                        && std::str::from_utf8(data).is_ok()
                 }) =>
             {
-                Some(Self::Ass)
+                Some(if ass_header(std::str::from_utf8(private?).ok()?).is_ok() {
+                    Self::Ass
+                } else {
+                    Self::StyledAss
+                })
+            }
+            "S_HDMV/PGS" => Some(Self::Pgs),
+            "S_VOBSUB"
+                if private
+                    .and_then(|data| std::str::from_utf8(data).ok())
+                    .is_some_and(|text| {
+                        crate::native_subtitles::vobsub::Palette::parse(text).is_ok()
+                    }) =>
+            {
+                Some(Self::VobSub)
             }
             _ => None,
         }
     }
 
-    pub fn file(self, path: &Path) -> Result<Vec<Cue>> {
-        const MAX_SIDECAR: u64 = 16 * 1024 * 1024;
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(MAX_SIDECAR + 1)
-            .read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= MAX_SIDECAR,
-            "Subtitle file exceeds size limit"
-        );
-        self.parse(&decode(&bytes)?)
-    }
-
-    fn parse(self, text: &str) -> Result<Vec<Cue>> {
+    pub fn parse(self, text: &str) -> Result<Vec<Cue>> {
         let text = normalize(text);
         match self {
             Self::Srt | Self::Vtt => timed_text(self, &text),
             Self::Ass => ass(&text),
-            Self::WebmVtt => bail!("WebM WebVTT requires Matroska block timing"),
+            _ => bail!("This subtitle format requires a dedicated decoder"),
         }
     }
 
@@ -266,6 +296,11 @@ pub fn sidecars(video: &Path) -> Vec<Sidecar> {
         for entry in entries.flatten() {
             let path = entry.path();
             if !EXTENSIONS.contains(&extension(&path).as_str()) || !path.is_file() {
+                continue;
+            }
+            if extension(&path) == "sub"
+                && crate::native_subtitles::vobsub::pair(&path, "idx").is_some()
+            {
                 continue;
             }
             let name = path
@@ -786,7 +821,7 @@ mod tests {
             found.iter().map(|file| file.format).collect::<Vec<_>>(),
             [
                 Some(Format::Srt),
-                None,
+                Some(Format::Pgs),
                 Some(Format::Vtt),
                 Some(Format::Ass),
             ]
@@ -802,8 +837,12 @@ mod tests {
                 Some(b"[Script Info]" as &[u8]),
                 Some(Format::Ass),
             ),
-            ("S_TEXT/ASS", Some(b"Style: Custom,Arial,16"), None),
-            ("S_HDMV/PGS", None, None),
+            (
+                "S_TEXT/ASS",
+                Some(b"Style: Custom,Arial,16"),
+                Some(Format::StyledAss),
+            ),
+            ("S_HDMV/PGS", None, Some(Format::Pgs)),
             ("S_VOBSUB", None, None),
             ("S_DVBSUB", None, None),
         ] {

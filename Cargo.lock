@@ -2350,6 +2350,7 @@ dependencies = [
  "block2",
  "chrono",
  "directories",
+ "flate2",
  "flick-cast",
  "flick-control",
  "flick-core",

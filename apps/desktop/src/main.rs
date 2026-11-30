@@ -38,7 +38,6 @@ mod mkv_hls;
 mod model;
 mod motion;
 mod music;
-#[cfg(target_os = "macos")]
 mod native_subtitles;
 mod native_video_ui;
 mod network;
