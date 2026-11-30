@@ -159,14 +159,14 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | VLC | Flick | Notes |
 | --- | --- | --- |
 | macOS | Have | Apple silicon and Intel DMGs; the install script picks one by the Mac's hardware. CI builds both, and each plays a generated video with only its bundled libmpv. |
-| Windows and Linux | Partial | A Windows zip with libmpv inside, and a Linux `.deb` and tarball on the system's libmpv, each built and played in CI and published with releases. They draw video in software, which costs more power than VLC's GPU output there. |
+| Windows and Linux | Partial | A Windows zip with libmpv inside, and a Linux `.deb` and tarball on the system's libmpv, each built and played in CI and published with releases. On Windows, libmpv now draws video with Direct3D 11 into a window beneath Flick's controls, decoding with D3D11VA without copying frames back, as VLC's Direct3D 11 output does (`windows_video.rs`). That's unverified until CI shows it: no Windows machine has run it, and its power hasn't been measured against VLC. Linux still draws video in software, which costs more power than VLC's GPU output; GPUI draws straight into the X11 or Wayland window there, so a video window would cover the controls. |
 | iOS, Android, tvOS | Partial | Flick for iPhone and iPad builds from [source](../apps/ios/README.md) and plays local videos and Flick remote libraries. It has no App Store release. Android and tvOS apps are still missing. |
 
 ## What is left
 
 Of 79 rows, Flick has or betters VLC in 75 and has a smaller version of 4. What would take it past VLC everywhere, by what each needs:
 
-1. **CPU for files only libmpv plays** (AVI, Vorbis audio, bitmap or styled subtitles, and libmpv-only effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
+1. **CPU for files only libmpv plays** (AVI, Vorbis audio, bitmap or styled subtitles, and libmpv-only effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation confirmed on Windows (built, unverified until CI runs it) and made on Linux.
 2. **Blu-ray menus**, which need BD-J and a menu interface.
 3. **Screen readers on Windows and Linux confirmed**: the AccessKit bridge is built, and its first CI run must show the tree and an action working, then Narrator, NVDA, and Orca need a try by hand. And a mirrored window for right-to-left languages.
 4. **An iOS App Store release** and native apps for Android and tvOS.
