@@ -46,6 +46,14 @@ pub fn ticks(ns: i64, rate: u32) -> Result<i64> {
     )?)
 }
 
+/// `ticks` back to ns, rounded, in 128 bits: 90 kHz ticks times 10⁹ would
+/// overflow 64 bits past 28.5 hours.
+pub fn ns_of(ticks: i64, rate: u32) -> i64 {
+    let rate = i128::from(rate.max(1));
+    let scaled = i128::from(ticks) * 1_000_000_000;
+    i64::try_from((scaled + scaled.signum() * (rate / 2)) / rate).unwrap_or(i64::MAX)
+}
+
 /// Assign presentation time slots to samples in decode order. The next
 /// fragment's first slot independently supplies the end of this fragment.
 /// Reordered pictures retain their PTS through signed composition offsets.

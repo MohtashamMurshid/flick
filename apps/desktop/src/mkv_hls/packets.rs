@@ -9,7 +9,7 @@
 //! an HLS alternate rendition, so AVPlayer switches between them itself.
 
 use super::frames::{self, Framing};
-use super::mp4::{self, Audio, AudioRun, Sample, VIDEO_TIMESCALE, Video, ticks};
+use super::mp4::{self, Audio, AudioRun, Sample, VIDEO_TIMESCALE, Video, ns_of, ticks};
 use super::mpeg2;
 use super::nal::{self, ParameterSets};
 use super::{Part, Rendition, SubtitleScan, SubtitleTrack};
@@ -463,12 +463,12 @@ impl Remux {
         self.output(0).ok()?;
         let read = self.demux.read(number, true, Some(0)).ok()?;
         if let Some(Output::Copy { entry, .. }) = &self.outputs[0] {
-            let rate = i64::from(entry.rate);
+            let rate = entry.rate;
             let (samples, last) = self.audio_samples(0, number, Some(read.audio)).ok()?;
             return Some(
                 samples
                     .last()
-                    .map(|sample| (sample.pts + i64::from(last)) * NS / rate),
+                    .map(|sample| ns_of(sample.pts + i64::from(last), rate)),
             );
         }
         // Decoded sound's decoder only runs forward, so its packets stand
@@ -514,7 +514,7 @@ impl Remux {
         Ok(self
             .video_samples(start, read.video)?
             .into_iter()
-            .map(|sample| (sample.pts * NS / i64::from(VIDEO_TIMESCALE), sample.data))
+            .map(|sample| (ns_of(sample.pts, VIDEO_TIMESCALE), sample.data))
             .collect())
     }
 
@@ -1602,5 +1602,19 @@ mod tests {
         // Silent last segment: left out, and the one before ends with its
         // sound (two 1000-byte packets 1 s apart: 6 s).
         assert_eq!(ends([sounding(), sounding(), Vec::new()]), (2, s(6)));
+    }
+
+    #[test]
+    fn ticks_turn_back_into_ns_past_a_day() {
+        // 30 hours at 90 kHz: 9.72 billion ticks, whose ns overflow 64 bits
+        // if multiplied first.
+        let ticks = 30 * 3600 * 90_000;
+        assert_eq!(ns_of(ticks, VIDEO_TIMESCALE), 30 * 3600 * NS);
+        assert_eq!(ns_of(1, VIDEO_TIMESCALE), 11_111);
+        assert_eq!(ns_of(-1, 48_000), -20_833);
+        for ns in [0, 33_366_667, 30 * 3600 * NS + 40_000_000] {
+            let back = ns_of(mp4::ticks(ns, VIDEO_TIMESCALE).unwrap(), VIDEO_TIMESCALE);
+            assert!((back - ns).abs() < 6_000, "{ns} came back as {back}");
+        }
     }
 }
