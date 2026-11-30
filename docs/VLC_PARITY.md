@@ -10,7 +10,7 @@ Both play through FFmpeg, so they open the same formats. Flick also has things V
 
 Measured on 2026-11-30 on an Apple M6 Mac mini running macOS 27.2, at a 1920×1080 display, with each pair run back to back. The decoder service and WindowServer columns are those processes' CPU while each player played; they are part of what playing costs. Flick is a release build of this branch (`runtime-shaders` feature, shipping 0.1.2 libmpv 0.42 and FFmpeg 9.0.2) on its default efficient scaling; VLC is the notarized `vlc-3.0.24-arm64.dmg`. Both windows were about 1920×965. The console session was screen-locked, so neither window was composited on a display; both still decoded and drew every frame (VLC's own frame counters and mpv's drop counters confirm it). CPU is the process's CPU time over 20 seconds after warm-up, as a percentage of one core; GPU is the average of `IOAccelerator`'s utilization over the same time. [Validation](VALIDATION.md) has the method and raw numbers.
 
-Flick plays a video through one of two engines. **AVFoundation**, Apple's own, takes local MP4 and MOV files it decodes in hardware (H.264, HEVC, ProRes, and AV1 where the chip has it) with one sound track and no subtitles or chapters, while nothing that only libmpv does is on. It also plays indexed H.264 or HEVC MKVs with compatible default audio and no default or forced subtitles, after remuxing on demand to fMP4 HLS. **libmpv** takes everything else, and takes over in place, at the same moment, when such a video asks for an effect, a subtitle file, an audio effect, or volume over 100%.
+Flick plays a video through one of two engines. **AVFoundation**, Apple's own, takes compatible local MP4 and MOV files that VideoToolbox can decode in hardware, with one sound track and no subtitles or chapters. Flick also remuxes indexed MKV and WebM to fMP4 HLS on demand. That path handles H.264, HEVC, VP9 and AV1 with compatible default audio, including Opus and AAC, when the Mac supports hardware decoding and the file has no default or forced subtitles. **libmpv** handles the remaining files, including WebM with Vorbis, and takes over at the same position when a video asks for an alternate audio track, an effect, a subtitle file, an audio effect or volume over 100%.
 
 | What | Flick | VLC 3.0.24 | |
 | --- | --- | --- | --- |
@@ -27,6 +27,8 @@ Flick plays a video through one of two engines. **AVFoundation**, Apple's own, t
 | Dropped frames while playing | 0 | 0 | |
 
 On a 4K60 H.264/AAC MKV, back to back with VLC: Flick **3.3%** of a core, energy impact **5.6**, GPU about 2%, with WindowServer at **5%**; VLC 7.7%, 12.3, 10%, and 23%. Through libmpv the same file took 8.94%. AVPlayer's memory for a remuxed MKV peaked at about 430 MB in the first minute and then settled at 120–190 MB; VLC held about 215 MB throughout. [Validation](VALIDATION.md#local-mkv-playback-through-avfoundation-on-2026-11-30)
+
+A separate 20-second sample of a generated 4K60 VP9/Opus WebM used 1920 × 965 windows on the same Mac. Flick's debug build used 4.73% of one core through AVFoundation and 9.43% through libmpv. VLC 3.0.24 used 61.77%. With the decoder services and WindowServer included, the figures were 36.03%, 44.49% and 88.34%, respectively. This run measured CPU time on a locked console. [Validation](VALIDATION.md#vp9-and-av1-playback-on-2026-11-30)
 
 For the tested files played through libmpv, Flick costs more than VLC: 5.0% against 4.0% at 1080p30 and 10.4% against 5.6% at 4K60, with half VLC's GPU time. libmpv draws each frame through OpenGL, which Apple runs on Metal; most of the cost is mapping each VideoToolbox frame into OpenGL and compositing the result. mpv's own Metal (Vulkan) output measured more, 13.9%, and this libmpv has no AVFoundation video output.
 
@@ -155,7 +157,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 Of 79 rows, Flick has or betters VLC in 74, has a smaller version of 4, and lacks 1. What would take it past VLC everywhere, by what each needs:
 
-1. **CPU for files only libmpv plays** (unsupported MKVs, AVI and WebM, active subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
+1. **CPU for files only libmpv plays** (unsupported MKV and WebM codecs, AVI, active subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
 2. **Blu-ray menus**, which need BD-J and a menu interface.
 3. **Screen readers beyond macOS**, and a mirrored window for right-to-left languages.
 4. **Mobile apps.**

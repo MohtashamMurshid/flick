@@ -199,11 +199,8 @@ fn assert_decodes(path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-#[test]
-#[ignore = "drives macOS AVPlayer in real time using generated MKVs and swiftc"]
-fn real_mkv_hls_avplayer_plays_seeks_and_resumes() -> Result<()> {
-    let folder = tempfile::tempdir()?;
-    let tester = folder.path().join("avplayer-hls");
+fn compile_avplayer_tester(folder: &Path) -> Result<PathBuf> {
+    let tester = folder.join("avplayer-hls");
     let compile = Command::new("xcrun")
         .args(["swiftc", "-o"])
         .arg(&tester)
@@ -214,14 +211,221 @@ fn real_mkv_hls_avplayer_plays_seeks_and_resumes() -> Result<()> {
         "swiftc: {}",
         String::from_utf8_lossy(&compile.stderr)
     );
+    Ok(tester)
+}
+
+#[cfg(target_os = "macos")]
+fn check_avplayer(tester: &Path, path: &Path) -> Result<()> {
+    let server = Server::start(Mkv::open(path)?)?;
+    let play = Command::new(tester).arg(server.url()).output()?;
+    ensure!(
+        play.status.success(),
+        "{}: {}",
+        path.display(),
+        String::from_utf8_lossy(&play.stderr)
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "drives macOS AVPlayer in real time using generated MKVs and swiftc"]
+fn real_mkv_hls_avplayer_plays_seeks_and_resumes() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let tester = compile_avplayer_tester(folder.path())?;
     for name in FIXTURES {
-        let server = Server::start(Mkv::open(&fixture(name))?)?;
-        let play = Command::new(&tester).arg(server.url()).output()?;
-        ensure!(
-            play.status.success(),
-            "{name}: {}",
-            String::from_utf8_lossy(&play.stderr)
-        );
+        check_avplayer(&tester, &fixture(name))?;
+    }
+    Ok(())
+}
+
+fn run_ffmpeg(args: &[&str], input: Option<&Path>, output: &Path) -> Result<()> {
+    let mut cmd = Command::new(ffmpeg_tool("ffmpeg"));
+    cmd.args(["-nostdin", "-v", "error"]);
+    if let Some(input) = input {
+        cmd.arg("-i").arg(input);
+    }
+    let run = cmd.args(args).arg(output).output()?;
+    ensure!(
+        run.status.success(),
+        "{}: {}",
+        output.display(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    Ok(())
+}
+
+fn webm_fixture(folder: &Path, video: &[&str], name: &str) -> Result<PathBuf> {
+    let path = folder.join(name);
+    let mut args = vec![
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x180:rate=30",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=330:sample_rate=48000",
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-t",
+        "10",
+        "-g",
+        "60",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_range",
+        "tv",
+        "-chroma_sample_location",
+        "left",
+        "-c:a",
+        "libopus",
+    ];
+    args.extend_from_slice(video);
+    run_ffmpeg(&args, None, &path)?;
+    Ok(path)
+}
+
+fn vp9_fixture(folder: &Path) -> Result<PathBuf> {
+    webm_fixture(
+        folder,
+        &[
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "8",
+            "-row-mt",
+            "1",
+        ],
+        "vp9.webm",
+    )
+}
+
+fn av1_fixture(folder: &Path) -> Result<PathBuf> {
+    let encoders = Command::new(ffmpeg_tool("ffmpeg"))
+        .args(["-hide_banner", "-encoders"])
+        .output()?;
+    let encoder = if String::from_utf8_lossy(&encoders.stdout).contains("libaom-av1") {
+        ["-c:v", "libaom-av1", "-cpu-used", "8", "-usage", "realtime"]
+    } else {
+        [
+            "-c:v",
+            "libsvtav1",
+            "-preset",
+            "12",
+            "-svtav1-params",
+            "lp=4",
+        ]
+    };
+    webm_fixture(folder, &encoder, "av1.webm")
+}
+
+fn atom<'a>(file: &'a [u8], kind: &[u8; 4]) -> &'a [u8] {
+    let tag = file.windows(4).position(|bytes| bytes == kind).unwrap();
+    let start = tag - 4;
+    let size = u32::from_be_bytes(file[start..tag].try_into().unwrap()) as usize;
+    &file[start..start + size]
+}
+
+#[test]
+fn vorbis_is_not_a_remuxable_audio_codec() {
+    assert!(codecs::supported_audio("A_OPUS"));
+    assert!(codecs::supported_audio("A_AAC"));
+    assert!(!codecs::supported_audio("A_VORBIS"));
+}
+
+#[test]
+#[ignore = "compares generated VP9, AV1 and Opus fixtures with FFmpeg's MP4 muxer"]
+fn real_webm_mp4_configs_match_ffmpeg_and_fragments_decode() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let vp9 = vp9_fixture(folder.path())?;
+    let av1 = av1_fixture(folder.path())?;
+    let vorbis = folder.path().join("vorbis.webm");
+    run_ffmpeg(
+        &[
+            "-c:v",
+            "copy",
+            "-c:a",
+            "vorbis",
+            "-ac",
+            "2",
+            "-strict",
+            "experimental",
+        ],
+        Some(&vp9),
+        &vorbis,
+    )?;
+    let error = Mkv::open(&vorbis)
+        .err()
+        .context("Vorbis was accepted for remuxing")?;
+    assert_eq!(error.to_string(), "Unsupported MKV audio codec");
+
+    for (path, tag, codec, config) in [
+        (&vp9, b"vp09", "vp9", b"vpcC"),
+        (&av1, b"av01", "av1", b"av1C"),
+    ] {
+        let mut mkv = Mkv::open(path)?;
+        assert_eq!(mkv.video_codec(), u32::from_be_bytes(*tag));
+        assert_eq!(mkv.audio.codec, *b"Opus");
+        assert_eq!(mkv.audio.delay, 6_500_000);
+        assert_eq!(mkv.audio.seek_preroll, Some(3840));
+        assert_eq!(mkv.tracks[0].codec.as_deref(), Some(codec));
+        assert_eq!(mkv.tracks[1].codec.as_deref(), Some("opus"));
+        let init = mp4::init(&mkv.video, &mkv.audio, mkv.audio_start);
+        for (name, args) in [
+            ("regular.mp4", &["-c", "copy", "-f", "mp4"][..]),
+            (
+                "fragmented.mp4",
+                &[
+                    "-c",
+                    "copy",
+                    "-movflags",
+                    "frag_keyframe+empty_moov",
+                    "-f",
+                    "mp4",
+                ],
+            ),
+        ] {
+            let reference = folder.path().join(format!("{codec}-{name}"));
+            run_ffmpeg(args, Some(path), &reference)?;
+            let reference = std::fs::read(reference)?;
+            for kind in [config, b"dOps"] {
+                assert_eq!(atom(&init, kind), atom(&reference, kind), "{codec}-{name}");
+            }
+        }
+        assert!(mkv.index.boundaries.len() >= 2, "{codec}");
+        for number in (0..mkv.index.boundaries.len()).rev() {
+            let segment = mkv.fragment(number)?;
+            let roll = atom(&segment, b"sgpd");
+            assert_eq!(&roll[12..16], b"roll");
+            assert_eq!(&roll[24..26], &(-4_i16).to_be_bytes());
+            let path = folder.path().join(format!("{codec}-{number}.mp4"));
+            std::fs::write(&path, [init.as_slice(), segment.as_slice()].concat())?;
+            assert_decodes(&path)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "drives AVPlayer on a Mac with VP9 and AV1 decoding and FFmpeg"]
+fn real_webm_hls_avplayer_plays_seeks_and_resumes() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let tester = compile_avplayer_tester(folder.path())?;
+    for path in [vp9_fixture(folder.path())?, av1_fixture(folder.path())?] {
+        check_avplayer(&tester, &path)?;
+        let aac = path.with_extension("mkv");
+        run_ffmpeg(&["-c:v", "copy", "-c:a", "aac"], Some(&path), &aac)?;
+        check_avplayer(&tester, &aac)?;
     }
     Ok(())
 }
