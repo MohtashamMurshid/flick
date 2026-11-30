@@ -6,7 +6,7 @@ use crate::playback::{
     StreamOpener, VideoLayer,
 };
 use crate::player_prefs::{AudioEffects, PlayerPreferences};
-use crate::{dvd_nav, dvd_player};
+use crate::{bluray_nav, bluray_player, dvd_nav, dvd_player};
 use anyhow::{Result, anyhow, ensure};
 use std::{
     collections::VecDeque,
@@ -32,6 +32,7 @@ enum Work {
         #[cfg(target_os = "macos")] Option<crate::capture_mac::Device>,
     ),
     LoadDvd(Arc<dvd_nav::Navigator>),
+    LoadBluray(Arc<bluray_nav::Navigator>),
     /// The file to play after the loaded one without a gap, or none.
     Next(Option<String>),
     Command(Vec<String>),
@@ -69,7 +70,10 @@ impl Queue {
             match (&old.work, &job.work) {
                 // Only adjacent loads may supersede one another. Never remove
                 // a load across a property, command, seek or stop barrier.
-                (Work::Load(..) | Work::LoadDvd(_), Work::Load(..) | Work::LoadDvd(_))
+                (
+                    Work::Load(..) | Work::LoadDvd(_) | Work::LoadBluray(_),
+                    Work::Load(..) | Work::LoadDvd(_) | Work::LoadBluray(_),
+                )
                 | (Work::Next(_), Work::Next(_)) => true,
                 (Work::Seek(..), Work::Seek(..)) => old.request == job.request,
                 (
@@ -127,6 +131,7 @@ struct State {
     snapshot: PlaybackSnapshot,
     facts: Facts,
     dvd: Option<dvd_player::View>,
+    bluray: Option<bluray_player::View>,
     events: VecDeque<Event>,
     requested: u64,
     accepted_generation: u64,
@@ -143,6 +148,7 @@ impl Default for State {
             snapshot: PlaybackSnapshot::default(),
             facts: Facts::default(),
             dvd: None,
+            bluray: None,
             events: VecDeque::new(),
             requested: 0,
             accepted_generation: NO_GENERATION,
@@ -167,6 +173,7 @@ impl State {
         };
         self.facts = Facts::default();
         self.dvd = None;
+        self.bluray = None;
         self.accepted_generation = NO_GENERATION;
     }
 
@@ -372,6 +379,19 @@ impl PlayerProxy {
 
     pub fn dvd(&self) -> Option<dvd_player::View> {
         self.shared.lock().dvd.clone()
+    }
+
+    pub fn load_bluray(&self, disc: bluray_nav::Navigator) -> Result<()> {
+        self.native.close();
+        self.shared
+            .lock()
+            .transition(Work::LoadBluray(Arc::new(disc)))?;
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn bluray(&self) -> Option<bluray_player::View> {
+        self.shared.lock().bluray.clone()
     }
 
     /// Whether AVFoundation can play `path` as Flick needs; see `av_engine`.
@@ -818,13 +838,17 @@ fn run(
     let dvd_protocol_error = player
         .register_protocol(dvd_nav::PROTOCOL, dvd_protocol.opener())
         .err();
+    let bluray_protocol = Arc::new(dvd_player::Protocol::default());
+    let bluray_protocol_error = player
+        .register_protocol(bluray_nav::PROTOCOL, bluray_protocol.opener())
+        .err();
     #[cfg(target_os = "macos")]
     let capture_protocol_error = player
         .register_protocol(crate::capture_mac::PROTOCOL, crate::capture_mac::opener())
         .err();
     #[cfg(target_os = "macos")]
     let mut capture: Option<crate::capture_mac::Session> = None;
-    let mut dvd: Option<dvd_player::Playback> = None;
+    let mut disc: Option<Disc> = None;
     let frames = match player.render_in_background(layer) {
         Ok(frames) => frames,
         Err(error) => {
@@ -983,12 +1007,15 @@ fn run(
         if let Some(Job { request, work }) = job {
             // A load libmpv refuses never plays; a refused command leaves
             // playback as it was.
-            let load = matches!(work, Work::Load(..) | Work::LoadDvd(_));
+            let load = matches!(
+                work,
+                Work::Load(..) | Work::LoadDvd(_) | Work::LoadBluray(_)
+            );
             let result = match work {
-                work @ (Work::Load(..) | Work::LoadDvd(_)) => {
+                work @ (Work::Load(..) | Work::LoadDvd(_) | Work::LoadBluray(_)) => {
                     #[cfg(target_os = "macos")]
                     drop(capture.take());
-                    if let Some(mut previous) = dvd.take() {
+                    if let Some(mut previous) = disc.take() {
                         previous.clear(&player);
                     }
                     seek_fence = None;
@@ -1020,18 +1047,36 @@ fn run(
                                 player.load(&source)
                             }
                         }
-                        Work::LoadDvd(disc) => {
+                        Work::LoadDvd(navigator) => {
                             if let Some(error) = &dvd_protocol_error {
                                 Err(anyhow!(crate::i18n::trf("DVD navigation: {0}", &[error])))
                             } else {
                                 let _ = player.command(&["stop"]);
-                                dvd = Some(dvd_player::Playback::new(disc, dvd_protocol.clone()));
+                                disc = Some(Disc::Dvd(Box::new(dvd_player::Playback::new(
+                                    navigator,
+                                    dvd_protocol.clone(),
+                                ))));
+                                Ok(())
+                            }
+                        }
+                        Work::LoadBluray(navigator) => {
+                            if let Some(error) = &bluray_protocol_error {
+                                Err(anyhow!(crate::i18n::trf(
+                                    "Blu-ray navigation: {0}",
+                                    &[error]
+                                )))
+                            } else {
+                                let _ = player.command(&["stop"]);
+                                disc = Some(Disc::Bluray(bluray_player::Playback::new(
+                                    navigator,
+                                    bluray_protocol.clone(),
+                                )));
                                 Ok(())
                             }
                         }
                         _ => unreachable!(),
                     };
-                    if result.is_ok() && dvd.is_none() {
+                    if result.is_ok() && disc.is_none() {
                         has_source = true;
                         let mut state = shared.lock();
                         if !state.queue.stopped && state.requested == request {
@@ -1043,11 +1088,11 @@ fn run(
                     }
                     result
                 }
-                Work::Next(_) if dvd.is_some() => Ok(()),
+                Work::Next(_) if disc.is_some() => Ok(()),
                 Work::Next(source) => player.set_next(source.as_deref()),
                 Work::Command(args)
                     if args == ["cycle", "pause"]
-                        && dvd.as_ref().is_some_and(dvd_player::Playback::resume_still) =>
+                        && disc.as_ref().is_some_and(Disc::resume_still) =>
                 {
                     Ok(())
                 }
@@ -1056,7 +1101,7 @@ fn run(
                         seek_fence = None;
                     }
                     if args.first().is_some_and(|name| name == "stop") {
-                        if let Some(mut previous) = dvd.take() {
+                        if let Some(mut previous) = disc.take() {
                             previous.clear(&player);
                         }
                         has_source = false;
@@ -1100,9 +1145,9 @@ fn run(
                     }
                     Ok(())
                 }
-                Work::Seek(seconds, _) if dvd.is_some() => {
-                    if let Some(dvd) = &dvd {
-                        dvd.seek(seconds);
+                Work::Seek(seconds, _) if disc.is_some() => {
+                    if let Some(disc) = &disc {
+                        disc.seek(seconds);
                     }
                     Ok(())
                 }
@@ -1167,7 +1212,7 @@ fn run(
                 Work::Stop(reply) => {
                     #[cfg(target_os = "macos")]
                     drop(capture.take());
-                    if let Some(mut previous) = dvd.take() {
+                    if let Some(mut previous) = disc.take() {
                         previous.clear(&player);
                     }
                     seek_fence = None;
@@ -1206,7 +1251,7 @@ fn run(
             }
         }
         let current_request = shared.lock().requested;
-        if let Some(active) = &mut dvd
+        if let Some(active) = &mut disc
             && active_request == current_request
         {
             let next = active.next_segment(&player);
@@ -1218,6 +1263,8 @@ fn run(
                     final_snapshot = None;
                     let mut state = shared.lock();
                     if active_request == state.requested {
+                        // A Blu-ray's commands go to its navigator whatever
+                        // the segment, so its view stays until the next one.
                         state.dvd = None;
                         state.accepted_generation = player.frame_generation();
                     }
@@ -1225,10 +1272,14 @@ fn run(
                 }
                 Ok(false) => {
                     if file_loaded {
-                        let view = active.present(&player, &player.cached_snapshot());
+                        let snapshot = player.cached_snapshot();
+                        let views = match active {
+                            Disc::Dvd(dvd) => (dvd.present(&player, &snapshot), None),
+                            Disc::Bluray(bluray) => (None, bluray.present(&player, &snapshot)),
+                        };
                         let mut state = shared.lock();
                         if active_request == state.requested {
-                            state.dvd = view;
+                            (state.dvd, state.bluray) = views;
                         }
                     }
                     active.error()
@@ -1236,7 +1287,7 @@ fn run(
                 Err(error) => Some((true, format!("{error:#}"))),
             };
             if let Some((failed, error)) = failure {
-                let message = crate::i18n::trf("DVD navigation: {0}", &[&error]);
+                let message = active.message(&error);
                 shared.lock().event(
                     Some(active_request),
                     if failed {
@@ -1247,7 +1298,10 @@ fn run(
                 );
                 if failed {
                     active.clear(&player);
-                    dvd = None;
+                    disc = None;
+                    let mut state = shared.lock();
+                    state.dvd = None;
+                    state.bluray = None;
                 }
             }
         }
@@ -1294,8 +1348,8 @@ fn run(
                 // still describes the state before the accepted exact seek.
                 snapshot.position = fence.target;
             }
-            if let Some(dvd) = &dvd {
-                dvd.augment(&mut snapshot);
+            if let Some(disc) = &disc {
+                disc.augment(&mut snapshot);
             }
             shared.lock().publish(request, revision, snapshot);
         }
@@ -1317,7 +1371,7 @@ fn run(
         let pending = player.operations_pending() || stopping.is_some();
         let delay = if pending {
             Duration::from_millis(2)
-        } else if dvd.is_some() || (has_source && !state.snapshot.paused) {
+        } else if disc.is_some() || (has_source && !state.snapshot.paused) {
             Duration::from_millis(10)
         } else {
             Duration::from_millis(100)
@@ -1333,6 +1387,63 @@ fn run(
         }
     }
     Ok(())
+}
+
+/// The disc navigation that is playing: a DVD or a Blu-ray.
+enum Disc {
+    Dvd(Box<dvd_player::Playback>),
+    Bluray(bluray_player::Playback),
+}
+
+impl Disc {
+    fn clear(&mut self, player: &Player) {
+        match self {
+            Self::Dvd(dvd) => dvd.clear(player),
+            Self::Bluray(bluray) => bluray.clear(player),
+        }
+    }
+
+    fn error(&self) -> Option<(bool, String)> {
+        match self {
+            Self::Dvd(dvd) => dvd.error(),
+            Self::Bluray(bluray) => bluray.error(),
+        }
+    }
+
+    fn message(&self, error: &str) -> String {
+        match self {
+            Self::Dvd(_) => crate::i18n::trf("DVD navigation: {0}", &[&error]),
+            Self::Bluray(_) => crate::i18n::trf("Blu-ray navigation: {0}", &[&error]),
+        }
+    }
+
+    fn next_segment(&mut self, player: &Player) -> Result<bool> {
+        match self {
+            Self::Dvd(dvd) => dvd.next_segment(player),
+            Self::Bluray(bluray) => bluray.next_segment(player),
+        }
+    }
+
+    fn augment(&self, snapshot: &mut PlaybackSnapshot) {
+        match self {
+            Self::Dvd(dvd) => dvd.augment(snapshot),
+            Self::Bluray(bluray) => bluray.augment(snapshot),
+        }
+    }
+
+    fn seek(&self, seconds: f64) {
+        match self {
+            Self::Dvd(dvd) => dvd.seek(seconds),
+            Self::Bluray(bluray) => bluray.seek(seconds),
+        }
+    }
+
+    fn resume_still(&self) -> bool {
+        match self {
+            Self::Dvd(dvd) => dvd.resume_still(),
+            Self::Bluray(bluray) => bluray.resume_still(),
+        }
+    }
 }
 
 #[cfg(test)]

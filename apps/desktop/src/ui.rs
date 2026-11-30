@@ -2,6 +2,8 @@ use crate::a11y::{
     A11y, A11yClickExt, A11yExt, A11yScopeExt, Request as A11yRequest, Role as A11yRole,
 };
 use crate::i18n::{tr, trf};
+#[path = "bluray_ui.rs"]
+mod bluray_ui;
 #[path = "cast_ui.rs"]
 mod cast_ui;
 #[path = "chrome_ui.rs"]
@@ -2664,6 +2666,12 @@ impl Flick {
             M::OpenDisc => return self.choose_disc(window, cx),
             M::DvdTitleMenu => return self.dvd_command(crate::dvd_nav::Command::TitleMenu, cx),
             M::DvdRootMenu => return self.dvd_command(crate::dvd_nav::Command::RootMenu, cx),
+            M::BlurayTopMenu => {
+                return self.bluray_command(crate::bluray_nav::Command::TopMenu, cx);
+            }
+            M::BlurayPopupMenu => {
+                return self.bluray_command(crate::bluray_nav::Command::Popup, cx);
+            }
             M::OpenCapture => {
                 if self.palette.is_none() {
                     self.toggle_palette(window, cx);
@@ -2726,6 +2734,8 @@ impl Flick {
             M::OpenDisc
             | M::DvdTitleMenu
             | M::DvdRootMenu
+            | M::BlurayTopMenu
+            | M::BlurayPopupMenu
             | M::Messages
             | M::OpenCapture
             | M::OpenRecent0
@@ -3709,7 +3719,18 @@ impl Flick {
                 )
             }),
         );
-        let mut changed = cast_changed || dvd_menu_changed;
+        let bluray_menu_changed = crate::menus::set_bluray(
+            cx,
+            player.bluray().map(|bluray| {
+                let chapters = if bluray.info.interactive() {
+                    0
+                } else {
+                    bluray.info.chapters.len() as u32
+                };
+                (bluray.info.title_count(), chapters)
+            }),
+        );
+        let mut changed = cast_changed || dvd_menu_changed || bluray_menu_changed;
         let mut errors = Vec::new();
         let mut ended = None;
         let mut advanced = None;
@@ -4637,7 +4658,10 @@ impl Flick {
                     self.open_capture(device.clone(), origin, window, cx);
                     return;
                 }
-                if let Some(path) = url.strip_prefix(dvd_ui::DVD_SOURCE) {
+                if let Some(path) = url
+                    .strip_prefix(dvd_ui::DVD_SOURCE)
+                    .or_else(|| url.strip_prefix(bluray_ui::BLURAY_SOURCE))
+                {
                     self.open_disc(PathBuf::from(path), window, cx);
                 } else {
                     self.open_titled_stream(url, title, origin, window, cx);
@@ -4737,6 +4761,22 @@ impl Flick {
                         .is_some_and(|title| (1..=title.parts).contains(&chapter))
                     {
                         self.dvd_command(crate::dvd_nav::Command::Chapter(chapter), cx);
+                    }
+                } else if let Some(bluray) = self
+                    .bluray_view()
+                    .filter(|bluray| !bluray.info.interactive())
+                {
+                    let step = if shortcut == Shortcut::NextChapter {
+                        1
+                    } else {
+                        -1
+                    };
+                    let chapter = i64::from(bluray.info.chapter(bluray.position)) + step;
+                    if (1..=bluray.info.chapters.len() as i64).contains(&chapter) {
+                        self.bluray_command(
+                            crate::bluray_nav::Command::Chapter(chapter as u32),
+                            cx,
+                        );
                     }
                 } else if self.snapshot.chapters.is_empty() {
                     self.show_status(tr("No chapters"));
@@ -5058,7 +5098,11 @@ impl Flick {
             cx.notify();
             return;
         }
-        if !command && !modifiers.alt && !modifiers.shift && self.dvd_key(event, window, cx) {
+        if !command
+            && !modifiers.alt
+            && !modifiers.shift
+            && (self.dvd_key(event, window, cx) || self.bluray_key(event, window, cx))
+        {
             cx.stop_propagation();
             return;
         }

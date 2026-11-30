@@ -1428,6 +1428,19 @@ impl Player {
         )
     }
 
+    /// A Blu-ray segment: BDAV packets (192 bytes, with a 4-byte arrival
+    /// time stamp), which FFmpeg's transport stream demuxer detects.
+    pub fn load_bluray_segment(&self, path: &str) -> Result<()> {
+        self.load_with_options(
+            path,
+            Some(concat!(
+                "demuxer-lavf-format=mpegts,demuxer-lavf-probesize=1048576,",
+                "demuxer-lavf-analyzeduration=0.5,cache=no,cache-pause=no,",
+                "demuxer-readahead-secs=0.2,sub-auto=no,keep-open=yes,ytdl=no"
+            )),
+        )
+    }
+
     fn load_with_options(&self, path: &str, options: Option<&str>) -> Result<()> {
         let advanced = self.advanced.borrow_mut().take();
         if let Some((source, loaded)) = advanced

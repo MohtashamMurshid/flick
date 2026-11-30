@@ -269,16 +269,16 @@ fn palette(clut: &[u32; 16], colors: u32) -> [[u8; 4]; 4] {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 pub struct Osd {
-    w: i32,
-    h: i32,
-    ml: i32,
-    mr: i32,
-    mt: i32,
-    mb: i32,
+    pub(crate) w: i32,
+    pub(crate) h: i32,
+    pub(crate) ml: i32,
+    pub(crate) mr: i32,
+    pub(crate) mt: i32,
+    pub(crate) mb: i32,
 }
 
 impl Osd {
-    fn video(self) -> (i32, i32) {
+    pub(crate) fn video(self) -> (i32, i32) {
         (self.w - self.ml - self.mr, self.h - self.mt - self.mb)
     }
 

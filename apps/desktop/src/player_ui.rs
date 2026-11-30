@@ -951,7 +951,9 @@ impl Flick {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                if this.dvd_pointer(event.position, false) {
+                if this.dvd_pointer(event.position, false)
+                    || this.bluray_pointer(event.position, false)
+                {
                     return;
                 }
                 let Some(last) = this.look_drag else {
@@ -975,7 +977,9 @@ impl Flick {
             }))
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 this.focus.focus(window);
-                if this.dvd_pointer(event.position(), true) {
+                if this.dvd_pointer(event.position(), true)
+                    || this.bluray_pointer(event.position(), true)
+                {
                     return;
                 }
                 // The puzzle takes single clicks on the picture.

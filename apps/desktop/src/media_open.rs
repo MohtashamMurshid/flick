@@ -1,9 +1,11 @@
 //! Opening discs and capture devices, as VLC's Open Disc and Open Capture
 //! Device do.
 //!
-//! - **Blu-ray**: a `BDMV` folder, a disc's mount, or an ISO image plays
-//!   its main title through libbluray (`bd://`, with `bluray-device`).
-//!   Discs with AACS or BD+ encryption need keys libbluray finds itself.
+//! - **Blu-ray**: a `BDMV` folder, a disc's mount, or an ISO image runs
+//!   its HDMV menus with libbluray, as VLC does; see `bluray_nav`. Without
+//!   libbluray, or for BD-J menus, its main title plays through libmpv
+//!   (`bd://`, with `bluray-device`). Discs with AACS or BD+ encryption
+//!   need keys libbluray finds itself.
 //! - **DVD**: libdvdnav navigates a `VIDEO_TS` folder or DVD ISO and
 //!   Flick feeds its MPEG program stream to libmpv. Without libdvdnav,
 //!   a folder still plays the largest title set through FFmpeg's
@@ -230,15 +232,16 @@ impl Flick {
         }
     }
 
-    pub(super) fn open_bluray(
+    /// Plays a Blu-ray's main title through libmpv, without its menus.
+    pub(super) fn open_bluray_title(
         &mut self,
         device: &Path,
         name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(device) = device.to_str() else {
-            return;
+            return false;
         };
         if let Some(player) = &self.player
             && let Err(error) = player.set_optional_property("bluray-device", device)
@@ -248,7 +251,7 @@ impl Flick {
                 &[&format_args!("{:#}", error)],
             ));
             cx.notify();
-            return;
+            return false;
         }
         self.open_titled_stream(
             "bd://".into(),
@@ -256,7 +259,7 @@ impl Flick {
             player_ui::Origin::Pointer,
             window,
             cx,
-        );
+        )
     }
 
     /// Plays the first video or song in an archive and queues the rest, as

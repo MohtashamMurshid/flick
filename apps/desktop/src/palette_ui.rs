@@ -111,6 +111,7 @@ enum Action {
     /// Choose a disc, its folder, or an image to play.
     OpenDisc,
     Dvd(crate::dvd_nav::Command),
+    Bluray(crate::bluray_nav::Command),
     /// Play what this AVFoundation device captures.
     #[cfg(target_os = "macos")]
     Capture(crate::capture_mac::Device),
@@ -676,6 +677,49 @@ impl Flick {
                 }
             }
         }
+        if let Some(bluray) = self.bluray_view() {
+            use crate::bluray_nav::Command as Bluray;
+            items.push(command(
+                "play",
+                tr("Blu-ray Top Menu"),
+                None,
+                Action::Bluray(Bluray::TopMenu),
+            ));
+            if bluray.info.popup {
+                items.push(command(
+                    "play",
+                    tr("Blu-ray Pop-up Menu"),
+                    None,
+                    Action::Bluray(Bluray::Popup),
+                ));
+            }
+            let chapters = if bluray.info.interactive() {
+                0
+            } else {
+                bluray.info.chapters.len() as u32
+            };
+            for (count, chapter) in [(bluray.info.title_count(), false), (chapters, true)] {
+                for number in 1..=count {
+                    let (title, action) = if chapter {
+                        (
+                            trf("Blu-ray Chapter {0}", &[&number]),
+                            Bluray::Chapter(number),
+                        )
+                    } else {
+                        (trf("Blu-ray Title {0}", &[&number]), Bluray::Title(number))
+                    };
+                    items.push(Item {
+                        section: tr("Commands"),
+                        icon: "play",
+                        title: title.into(),
+                        detail: None,
+                        keys: None,
+                        verb: tr("Run"),
+                        action: Action::Bluray(action),
+                    });
+                }
+            }
+        }
         items.extend([
             command(
                 "folder-open",
@@ -854,6 +898,7 @@ impl Flick {
             Action::Quit => cx.defer(crate::shutdown::request),
             Action::OpenDisc => self.choose_disc(window, cx),
             Action::Dvd(command) => self.dvd_command(command, cx),
+            Action::Bluray(command) => self.bluray_command(command, cx),
             #[cfg(target_os = "macos")]
             Action::Capture(device) => self.open_capture(device, origin, window, cx),
             #[cfg(target_os = "macos")]
