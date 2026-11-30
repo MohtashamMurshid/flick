@@ -1,7 +1,8 @@
 name: macOS package
 
 # Builds Flick.app and the DMG with scripts/package-macos.sh and plays a test
-# video from them with Homebrew's libraries hidden. A release-profile build,
+# video from them, and joins video and audio with the bundled ffmpeg, with
+# Homebrew's libraries hidden. A release-profile build,
 # Homebrew's mpv, and packaging take about 11 minutes on a macOS runner, so
 # this runs only when the packaging itself changes, or by hand
 # (Actions -> macOS package -> Run workflow). Every release does the same in
@@ -155,9 +156,18 @@ jobs:
         run: |
           test -z "${FLICK_MPV_LIBRARY:-}"
           # A clean environment: no FLICK_MPV_LIBRARY and no DYLD_* variables.
+          clean() { env -i HOME="$HOME" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin:/usr/sbin:/sbin FLICK_AUDIO=null "$@"; }
           smoke() {
-            env -i HOME="$HOME" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin:/usr/sbin:/sbin FLICK_AUDIO=null \
-              "$1/Contents/MacOS/flick" --smoke-test "$RUNNER_TEMP/flick-test.mp4"
+            clean "$1/Contents/MacOS/flick" --smoke-test "$RUNNER_TEMP/flick-test.mp4" || return
+            # yt-dlp joins a site's separate video and audio with the bundled
+            # ffmpeg, as here, and inspects files with ffprobe.
+            joined="$RUNNER_TEMP/joined.mp4"
+            clean "$1/Contents/MacOS/ffmpeg" -hide_banner -loglevel error -nostdin -y \
+              -i "$RUNNER_TEMP/flick-test.mp4" -i "$RUNNER_TEMP/flick-test.mp4" \
+              -map 0:v:0 -map 1:a:0 -c copy "$joined" || return
+            streams=$(clean "$1/Contents/MacOS/ffprobe" -v error -show_entries stream=codec_type -of csv=p=0 "$joined" | sort | tr '\n' ' ')
+            echo "Joined with the bundled ffmpeg: $streams"
+            [ "$streams" = 'audio video ' ]
           }
           smoke "$RUNNER_TEMP/adhoc/Flick.app"
           mount="$RUNNER_TEMP/flick-dmg"
