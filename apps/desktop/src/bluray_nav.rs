@@ -1,9 +1,10 @@
-//! A libbluray worker owns a Blu-ray and runs its HDMV navigation, as
-//! VLC's Blu-ray module does: First Play, the Top Menu, titles, pop-up
-//! menus, and their buttons. BD-J (Java) menus are out of scope: libbluray
-//! runs them only with its Java classes and a Java runtime, which VLC for
-//! macOS uses when one is installed. libmpv reads the BDAV transport
-//! stream libbluray produces through a custom protocol, in segments.
+//! A libbluray worker owns a Blu-ray and runs its navigation, as VLC's
+//! Blu-ray module does: First Play, the Top Menu, titles, pop-up menus,
+//! and their buttons. HDMV menus run in libbluray itself. BD-J (Java)
+//! menus run in a Java runtime libbluray loads, with its Java classes,
+//! which Flick ships beside libbluray as VLC does; Java itself is the
+//! viewer's to install. libmpv reads the BDAV transport stream libbluray
+//! produces through a custom protocol, in segments.
 //!
 //! Each new playlist, seek, and non-seamless clip connection starts a new
 //! segment, and so a new libmpv demuxer. Fed as one continuous stream,
@@ -15,21 +16,28 @@
 //! viewer asked for (a button, a menu, a title, a chapter, or a seek)
 //! discards what libmpv has not played yet.
 //!
-//! libbluray's graphics controller draws menus and their buttons through
-//! the overlay callback, on this worker's thread, while it reads and
-//! while it handles input. `bluray_overlay` keeps those planes.
+//! libbluray's graphics controller draws HDMV menus and their buttons
+//! through the overlay callback, on this worker's thread, while it reads
+//! and while it handles input. BD-J draws through the ARGB callback, from
+//! Java's threads. `bluray_overlay` keeps those planes.
+//!
+//! Text subtitles (TextST) aren't in the stream libbluray produces; see
+//! `bluray_textst`, which the worker loads them through.
 //!
 //! The disc chooses its audio and subtitle streams, by language or by its
 //! menus' commands, as stream numbers in the playing clip's stream table.
 //! The worker turns them into transport stream PIDs, which libmpv reports
 //! as each track's `src-id`, and the player selects those tracks.
 
-use crate::bluray_overlay::{self, Drawing, PaletteEntry, Picture, Planes, Run};
+use crate::bluray_overlay::{
+    self, ArgbCommand, ArgbDrawing, Drawing, PaletteEntry, Picture, Planes, Run,
+};
+use crate::bluray_textst;
 use crate::playback::{MediaStream, StreamOpener};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use libloading::Library;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     ffi::{CString, c_char, c_int, c_uint, c_void},
     io,
     path::{Path, PathBuf},
@@ -169,6 +177,31 @@ struct RawOverlay {
     img: *const Run,
 }
 
+/// `BD_ARGB_OVERLAY`, which BD-J draws with.
+#[repr(C)]
+struct RawArgbOverlay {
+    pts: i64,
+    plane: u8,
+    cmd: u8,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    stride: u16,
+    argb: *const u32,
+}
+
+/// The start of `BD_FILE_H`, libbluray's file handle.
+#[repr(C)]
+struct FileHandle {
+    internal: *mut c_void,
+    close: Option<unsafe extern "C" fn(*mut FileHandle)>,
+    seek: Option<unsafe extern "C" fn(*mut FileHandle, i64, i32) -> i64>,
+    tell: Option<unsafe extern "C" fn(*mut FileHandle) -> i64>,
+    eof: Option<unsafe extern "C" fn(*mut FileHandle) -> c_int>,
+    read: Option<unsafe extern "C" fn(*mut FileHandle, *mut u8, i64) -> i64>,
+}
+
 #[repr(C)]
 struct TitleInfo {
     idx: u32,
@@ -271,11 +304,20 @@ struct StreamInfo {
 
 type Handle = *mut c_void;
 type OverlayProc = unsafe extern "C" fn(*mut c_void, *const RawOverlay);
+type ArgbOverlayProc = unsafe extern "C" fn(*mut c_void, *const RawArgbOverlay);
+type RegisterArgb = unsafe extern "C" fn(Handle, *mut c_void, Option<ArgbOverlayProc>, *mut c_void);
+type ReadFile = unsafe extern "C" fn(Handle, *const c_char, *mut *mut c_void, *mut i64) -> c_int;
+type OpenFileDec = unsafe extern "C" fn(Handle, *const c_char) -> *mut FileHandle;
 
 macro_rules! api {
     ($($name:ident: $ty:ty),* $(,)?) => {
         struct Api {
             $($name: $ty,)*
+            /// Missing from some releases: BD-J graphics, and reading the
+            /// disc's files, which text subtitles need.
+            register_argb_overlay_proc: Option<RegisterArgb>,
+            read_file: Option<ReadFile>,
+            open_file_dec: Option<OpenFileDec>,
             chapter_stride: usize,
             clip_stride: usize,
             stream_stride: usize,
@@ -291,6 +333,14 @@ macro_rules! api {
                         // SAFETY: names and signatures are from bluray.h.
                         unsafe { *library.get(concat!("bd_", stringify!($name), "\0").as_bytes())? }
                     },)*
+                    // SAFETY: as above, for symbols that may be absent.
+                    register_argb_overlay_proc: unsafe {
+                        library.get::<RegisterArgb>(b"bd_register_argb_overlay_proc\0").ok().map(|f| *f)
+                    },
+                    read_file: unsafe { library.get::<ReadFile>(b"bd_read_file\0").ok().map(|f| *f) },
+                    open_file_dec: unsafe {
+                        library.get::<OpenFileDec>(b"bd_open_file_dec\0").ok().map(|f| *f)
+                    },
                     chapter_stride: 0,
                     clip_stride: 0,
                     stream_stride: 0,
@@ -402,14 +452,74 @@ pub fn library() -> Option<(String, PathBuf)> {
     })
 }
 
+/// libbluray's Java classes for BD-J, found where libbluray looks for them:
+/// `LIBBLURAY_CP`, then beside the library or in `../share/java` from it,
+/// then the system's Java folders.
+pub fn java_classes() -> Option<PathBuf> {
+    let (version, library) = library()?;
+    let name = format!("libbluray-j2se-{version}.jar");
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("LIBBLURAY_CP").map(PathBuf::from) {
+        let directory = path.as_os_str().to_string_lossy().ends_with(['/', '\\']);
+        candidates.push(if directory { path.join(&name) } else { path });
+    }
+    if let Some(directory) = library.parent().filter(|d| !d.as_os_str().is_empty()) {
+        candidates.push(directory.join(&name));
+        candidates.push(directory.join("../share/java").join(&name));
+    }
+    #[cfg(unix)]
+    for directory in ["/usr/share/java", "/usr/share/libbluray/lib"] {
+        candidates.push(Path::new(directory).join(&name));
+    }
+    // libbluray needs the AWT classes beside the others too.
+    candidates.into_iter().find(|jar| {
+        jar.is_file()
+            && jar
+                .file_name()
+                .and_then(|file| file.to_str())
+                .is_some_and(|file| {
+                    jar.with_file_name(file.replacen("libbluray-", "libbluray-awt-", 1))
+                        .is_file()
+                })
+    })
+}
+
 #[derive(Debug)]
 pub enum OpenError {
     MissingLibrary,
-    /// The disc has no HDMV menus Flick can run, such as a BD-J disc.
+    /// The disc has no menus Flick can run.
     NoMenus(String),
+    /// The disc's menus are BD-J, and libbluray found no Java runtime.
+    NeedsJava,
     /// AACS or BD+ that libbluray can't decrypt.
     Encrypted(String),
     Disc(anyhow::Error),
+}
+
+/// Whether to run a disc's BD-J menus, from libbluray's disc information.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bdj {
+    /// No BD-J on the disc.
+    Absent,
+    /// libbluray found a Java runtime and its Java classes.
+    Run,
+    /// No Java runtime: play the main title, and say Java is needed.
+    NeedsJava,
+    /// Java, but not libbluray's classes, which Flick's package carries.
+    MissingClasses,
+}
+
+impl Bdj {
+    /// `detected`: the disc has BD-J objects. `handled`: libbluray loaded a
+    /// Java runtime and found its classes. `jvm`: it found Java.
+    pub fn decide(detected: bool, handled: bool, jvm: bool) -> Self {
+        match (detected, handled, jvm) {
+            (false, ..) => Self::Absent,
+            (true, true, _) => Self::Run,
+            (true, false, false) => Self::NeedsJava,
+            (true, false, true) => Self::MissingClasses,
+        }
+    }
 }
 
 /// ISO 639-2/T, which Blu-ray menus, audio, and subtitles are chosen by,
@@ -537,8 +647,21 @@ impl Disc {
         if info.no_menu_support != 0 {
             return Err(OpenError::NoMenus("the disc has no menus".into()));
         }
-        if info.bdj_detected != 0 && info.bdj_handled == 0 {
-            return Err(OpenError::NoMenus("the disc's menus need BD-J".into()));
+        match Bdj::decide(
+            info.bdj_detected != 0,
+            info.bdj_handled != 0,
+            info.libjvm_detected != 0,
+        ) {
+            Bdj::NeedsJava => return Err(OpenError::NeedsJava),
+            Bdj::MissingClasses => {
+                return Err(OpenError::NoMenus(
+                    "libbluray's Java classes (libbluray-j2se jar) are missing".into(),
+                ));
+            }
+            Bdj::Absent | Bdj::Run => {}
+        }
+        if info.bdj_detected != 0 {
+            tracing::info!("Running the Blu-ray's BD-J menus in Java");
         }
         if info.first_play_supported == 0 && info.top_menu_supported == 0 {
             return Err(OpenError::NoMenus(
@@ -557,6 +680,7 @@ impl Disc {
                     .as_ref()
                     .map(|title| Title {
                         interactive: title.interactive != 0,
+                        bdj: title.bdj != 0,
                     })
                     .unwrap_or_default()
             })
@@ -626,6 +750,93 @@ impl Disc {
         // SAFETY: the handle is live.
         unsafe { (self.api.tell_time)(self.handle()) as f64 / TICKS }
     }
+
+    /// Reads a file from the disc through libbluray, which reads folders
+    /// and images alike and decrypts stream files. `parts` are the path's
+    /// components from the disc's root, joined as libbluray joins them.
+    fn read(&self, parts: &[&str]) -> Result<Vec<u8>> {
+        let path = parts.join(std::path::MAIN_SEPARATOR_STR);
+        let name = CString::new(path.as_str())?;
+        if let Some(open) = self.api.open_file_dec {
+            // SAFETY: libbluray returns a handle it owns, or null; it is
+            // read to its end and then closed with its own function.
+            unsafe {
+                let file = open(self.handle(), name.as_ptr());
+                let handle = file
+                    .as_mut()
+                    .with_context(|| format!("libbluray could not open {path}"))?;
+                let mut data = Vec::new();
+                // Encrypted streams are read an aligned unit at a time.
+                let mut block = vec![0u8; UNIT];
+                let result = (|| {
+                    let read = handle.read.context("No read function")?;
+                    loop {
+                        let count = read(file, block.as_mut_ptr(), block.len() as i64);
+                        if count <= 0 {
+                            break;
+                        }
+                        data.extend_from_slice(&block[..count as usize]);
+                        ensure!(data.len() <= 64 << 20, "{path} is too large");
+                    }
+                    Ok(())
+                })();
+                if let Some(close) = handle.close {
+                    close(file);
+                }
+                return result.map(|()| data);
+            }
+        }
+        let read = self
+            .api
+            .read_file
+            .context("This libbluray can't read files")?;
+        let mut data = std::ptr::null_mut();
+        let mut size = 0i64;
+        // SAFETY: libbluray allocates the data with malloc, freed below.
+        unsafe {
+            ensure!(
+                read(self.handle(), name.as_ptr(), &mut data, &mut size) == 1 && !data.is_null(),
+                "libbluray could not read {path}"
+            );
+            let bytes =
+                std::slice::from_raw_parts(data.cast::<u8>(), size.max(0) as usize).to_vec();
+            libc::free(data);
+            Ok(bytes)
+        }
+    }
+
+    /// The text subtitle stream in `clip`, with its fonts.
+    fn text_stream(
+        &self,
+        clip: &str,
+        char_code: u8,
+        playlist: &bluray_textst::Playlist,
+        sync_item: usize,
+    ) -> Result<bluray_textst::Track> {
+        let fonts = bluray_textst::clip_fonts(&self.read(&[
+            "BDMV",
+            "CLIPINF",
+            &format!("{clip}.clpi"),
+        ])?)?;
+        let fonts = fonts
+            .iter()
+            .map(|name| {
+                self.read(&["BDMV", "AUXDATA", &format!("{name}.otf")])
+                    .inspect_err(|error| tracing::warn!(%error, "Blu-ray subtitle font missing"))
+                    .ok()
+            })
+            .collect();
+        let stream = bluray_textst::Stream::parse(
+            &self.read(&["BDMV", "STREAM", &format!("{clip}.m2ts")])?,
+            char_code,
+        )?;
+        bluray_textst::Track::new(
+            stream,
+            bluray_textst::Fonts::new(fonts),
+            playlist,
+            sync_item,
+        )
+    }
 }
 
 /// The PIDs and languages of `count` `BLURAY_STREAM_INFO` entries `stride`
@@ -662,7 +873,13 @@ unsafe fn clip_streams(streams: *const u8, count: u8, stride: usize) -> Box<[Cli
             } else {
                 String::new()
             };
-            ClipStream { pid, language }
+            // SAFETY: the coding type leads every version's entry.
+            let coding_type = unsafe { streams.add(index * stride).read() };
+            ClipStream {
+                pid,
+                language,
+                coding_type,
+            }
         })
         .collect()
 }
@@ -678,6 +895,8 @@ impl Drop for Disc {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Title {
     pub interactive: bool,
+    /// A BD-J title, whose Java program draws its own menus.
+    pub bdj: bool,
 }
 
 /// Index 0 is the Top Menu, 1…N the titles, and N + 1 First Play.
@@ -704,12 +923,23 @@ struct ClipStream {
     pid: u16,
     /// ISO 639-2, or empty when the disc names none.
     language: String,
+    coding_type: u8,
+}
+
+impl ClipStream {
+    fn text(&self) -> bool {
+        self.coding_type == bluray_textst::CODING_TYPE
+    }
 }
 
 /// The transport stream PIDs of the playing clip's audio and subtitle
 /// streams, with their languages. A transport stream names no languages;
 /// the disc's playlist does.
 pub type Languages = Arc<[(u16, String)]>;
+
+/// The playing clip's text subtitle streams: libbluray's stream number,
+/// counted with the PG streams, and the language.
+pub type TextStreams = Arc<[(u32, String)]>;
 
 /// The audio and subtitle streams the disc has chosen, by its menus'
 /// commands or by language, for the clip playing.
@@ -726,6 +956,8 @@ pub struct Streams {
     pub audio: Option<u16>,
     /// The PID of the subtitle stream to show, or `None` for none.
     pub subtitle: Option<u16>,
+    /// The chosen subtitle stream is text, which Flick draws.
+    pub text: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -745,6 +977,20 @@ pub struct Info {
 }
 
 impl Info {
+    fn title_entry(&self) -> Option<&Title> {
+        let index = if self.title == TITLE_FIRST_PLAY {
+            self.titles.len().checked_sub(1)?
+        } else {
+            self.title as usize
+        };
+        self.titles.get(index)
+    }
+
+    /// A BD-J title, whose Java program draws its own menus.
+    pub fn bdj(&self) -> bool {
+        self.title_entry().is_some_and(|title| title.bdj)
+    }
+
     /// The number of titles a viewer can choose, without the Top Menu and
     /// First Play.
     pub fn title_count(&self) -> u32 {
@@ -753,15 +999,15 @@ impl Info {
 
     /// Whether the title is a menu, whose time isn't shown, as libbluray
     /// asks of interactive titles.
+    /// A BD-J program may play a whole film in its menu's title, so a BD-J
+    /// title counts as a menu only while its graphics show.
     pub fn interactive(&self) -> bool {
-        let index = if self.title == TITLE_FIRST_PLAY {
-            self.titles.len().saturating_sub(1)
-        } else {
-            self.title as usize
-        };
+        if self.bdj() {
+            return self.menu;
+        }
         self.title == 0
             || self.title == TITLE_FIRST_PLAY
-            || self.titles.get(index).is_none_or(|title| title.interactive)
+            || self.title_entry().is_none_or(|title| title.interactive)
     }
 
     /// The chapter at `position`, from 1. A chapter's playback starts at
@@ -788,6 +1034,8 @@ pub enum Command {
     Audio(u16),
     /// The viewer chose this subtitle stream, by PID, or none.
     Subtitle(Option<u16>),
+    /// The viewer chose this text subtitle stream, by libbluray's number.
+    TextSubtitle(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -847,6 +1095,10 @@ struct State {
     popup: bool,
     streams: Streams,
     languages: Languages,
+    /// The chosen text subtitle stream, which may draw forced dialogs
+    /// while subtitles are off.
+    text: Option<Arc<bluray_textst::Track>>,
+    text_streams: TextStreams,
 }
 
 #[derive(Default)]
@@ -917,6 +1169,48 @@ unsafe extern "C" fn overlay_proc(handle: *mut c_void, overlay: *const RawOverla
     }));
 }
 
+/// Draws BD-J's graphics into the shared planes. Java's threads call it,
+/// one call per plane at a time, outside libbluray's lock.
+unsafe extern "C" fn argb_overlay_proc(handle: *mut c_void, overlay: *const RawArgbOverlay) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: the handle is the worker's Shared, alive until after bd_close.
+        let shared = unsafe { &*handle.cast::<Shared>() };
+        // SAFETY: libbluray passes a valid overlay.
+        let Some(overlay) = (unsafe { overlay.as_ref() }) else {
+            return;
+        };
+        let Some(command) = ArgbCommand::from_raw(overlay.cmd) else {
+            return;
+        };
+        let stride = usize::from(overlay.stride);
+        let pixels = (command == ArgbCommand::Draw
+            && !overlay.argb.is_null()
+            && stride >= usize::from(overlay.w))
+        .then(|| {
+            // SAFETY: a draw's image has `h` lines `stride` pixels apart.
+            unsafe {
+                std::slice::from_raw_parts(
+                    overlay.argb,
+                    bluray_overlay::argb_len(overlay.w, overlay.h, stride),
+                )
+            }
+        });
+        let mut state = shared.lock();
+        if state.planes.apply_argb(&ArgbDrawing {
+            plane: overlay.plane,
+            command,
+            x: overlay.x,
+            y: overlay.y,
+            width: overlay.w,
+            height: overlay.h,
+            stride,
+            pixels,
+        }) {
+            shared.wake.notify_all();
+        }
+    }));
+}
+
 pub struct Navigator {
     shared: Arc<Shared>,
     titles: Titles,
@@ -925,11 +1219,14 @@ pub struct Navigator {
 pub struct Presentation {
     pub info: Info,
     pub picture: Option<Arc<Picture>>,
+    /// The text subtitle showing, drawn below the menus.
+    pub text: Option<Arc<Picture>>,
     pub position: f64,
     pub holding: bool,
     pub terminal: bool,
     pub streams: Streams,
     pub languages: Languages,
+    pub text_streams: TextStreams,
 }
 
 impl Navigator {
@@ -942,8 +1239,8 @@ impl Navigator {
             .name("flick-bluray".into())
             .spawn(move || match Disc::open(&path, &language) {
                 Ok((disc, titles)) => {
-                    if ready.send(Ok(titles)).is_ok() {
-                        Worker::new(disc, worker).run();
+                    if ready.send(Ok(titles.clone())).is_ok() {
+                        Worker::new(disc, worker, titles).run();
                     }
                 }
                 Err(error) => {
@@ -1012,12 +1309,14 @@ impl Navigator {
         let picture = state.planes.picture();
         let (menu, popup, streams) = (state.menu, state.popup, state.streams);
         let languages = state.languages.clone();
+        let text_streams = state.text_streams.clone();
+        let text = state.text.clone();
         let segment = state.segment.as_mut().filter(|s| s.id == id)?;
         if drained && !segment.drained {
             segment.drained = true;
             self.shared.wake.notify_all();
         }
-        let info = Info {
+        let mut info = Info {
             titles: self.titles.clone(),
             title: segment.title,
             chapters: segment.playlist.chapters.clone(),
@@ -1028,14 +1327,27 @@ impl Navigator {
                 .as_ref()
                 .map_or((1920, 1080), |picture| picture.size),
         };
-        Some(Presentation {
+        // A BD-J program keeps its graphics plane open from start to end;
+        // its menu shows while it draws something.
+        info.menu &= !info.bdj() || picture.is_some();
+        let position = segment.start_time + elapsed.max(0.);
+        let presentation = Presentation {
             info,
             picture,
-            position: segment.start_time + elapsed.max(0.),
+            text: None,
+            position,
             holding: segment.boundary == Boundary::Still,
             terminal: segment.boundary == Boundary::End && segment.finished,
             streams,
             languages,
+            text_streams,
+        };
+        drop(state);
+        // Drawn outside the lock, which the worker and libmpv's reads share.
+        let text = text.and_then(|track| track.picture(position, streams.subtitles_on));
+        Some(Presentation {
+            text,
+            ..presentation
         })
     }
 
@@ -1142,9 +1454,16 @@ impl MediaStream for Stream {
     }
 }
 
+/// libbluray runs one BD-J program per Java runtime, and Java stays loaded
+/// in the process: a disc's BD-J starts only once the last one's has shut
+/// down, which `bd_close` finishes.
+static BDJ_SESSION: Mutex<()> = Mutex::new(());
+
 struct Worker {
     // Dropped first: bd_close calls the overlay procedure with `shared`.
     disc: Disc,
+    /// Held from before `bd_play` until after `bd_close` on a BD-J disc.
+    bdj_session: Option<MutexGuard<'static, ()>>,
     shared: Arc<Shared>,
     title: u32,
     playlist: Playlist,
@@ -1154,23 +1473,37 @@ struct Worker {
     audio: u32,
     subtitle: u32,
     subtitles_on: bool,
+    /// Stream events not yet published.
+    streams_changed: bool,
     discontinuity: bool,
     /// Events that input raised while reading was paused.
     pending: VecDeque<Event>,
+    titles: Titles,
+    /// The playing playlist's number, sub-paths, and text streams.
+    playlist_number: u32,
+    text_playlist: Option<bluray_textst::Playlist>,
+    /// Text streams loaded for a playlist, by playlist and clip.
+    text_tracks: HashMap<(u32, String), Option<Arc<bluray_textst::Track>>>,
 }
 
 impl Worker {
-    fn new(disc: Disc, shared: Arc<Shared>) -> Self {
+    fn new(disc: Disc, shared: Arc<Shared>, titles: Titles) -> Self {
+        let handle = Arc::as_ptr(&shared).cast_mut().cast();
         // SAFETY: the Shared outlives the disc; see the field order.
         unsafe {
-            (disc.api.register_overlay_proc)(
-                disc.handle(),
-                Arc::as_ptr(&shared).cast_mut().cast(),
-                Some(overlay_proc),
-            );
+            (disc.api.register_overlay_proc)(disc.handle(), handle, Some(overlay_proc));
+            if let Some(register) = disc.api.register_argb_overlay_proc {
+                register(
+                    disc.handle(),
+                    handle,
+                    Some(argb_overlay_proc),
+                    std::ptr::null_mut(),
+                );
+            }
         }
         Self {
             disc,
+            bdj_session: None,
             shared,
             title: TITLE_FIRST_PLAY,
             playlist: Playlist::default(),
@@ -1178,12 +1511,57 @@ impl Worker {
             audio: NO_AUDIO,
             subtitle: NO_PG,
             subtitles_on: false,
+            streams_changed: false,
             discontinuity: true,
             pending: VecDeque::new(),
+            titles,
+            playlist_number: 0,
+            text_playlist: None,
+            text_tracks: HashMap::new(),
         }
     }
 
+    /// A BD-J title is playing, whose program acts on its own threads.
+    fn bdj(&self) -> bool {
+        let index = if self.title == TITLE_FIRST_PLAY {
+            self.titles.len().saturating_sub(1)
+        } else {
+            self.title as usize
+        };
+        self.titles.get(index).is_some_and(|title| title.bdj)
+    }
+
+    /// The text stream `number` of the playing play item, loaded once.
+    fn text_track(&mut self, number: u32) -> Option<Arc<bluray_textst::Track>> {
+        let playlist = self.text_playlist.as_ref()?;
+        let index = usize::try_from(number).ok()?.checked_sub(1)?;
+        let entry = playlist.subtitles(self.playitem).get(index)?.clone();
+        let (clip, sync_item) = playlist.text_clip(self.playitem, number)?;
+        let key = (self.playlist_number, clip.to_owned());
+        if let Some(track) = self.text_tracks.get(&key) {
+            return track.clone();
+        }
+        let track = match self
+            .disc
+            .text_stream(clip, entry.char_code, playlist, sync_item)
+        {
+            Ok(track) => {
+                tracing::debug!(clip, number, "Blu-ray text subtitles loaded");
+                Some(Arc::new(track))
+            }
+            Err(error) => {
+                tracing::warn!(clip, error = %format_args!("{error:#}"), "Blu-ray text subtitles unavailable");
+                None
+            }
+        };
+        self.text_tracks.insert(key, track.clone());
+        track
+    }
+
     /// Applies a stream selection event. Returns false for other events.
+    /// libbluray reports one choice in several events (a stream, then
+    /// whether it shows), so they are published together; see
+    /// [`Self::flush_streams`].
     fn stream_event(&mut self, event: Event) -> bool {
         match event.event {
             EVENT_AUDIO_STREAM => self.audio = event.param,
@@ -1191,12 +1569,20 @@ impl Worker {
             EVENT_PG_TEXTST => self.subtitles_on = event.param != 0,
             _ => return false,
         }
-        self.publish_streams();
+        self.streams_changed = true;
         true
     }
 
+    /// Publishes stream events applied since the last publication.
+    fn flush_streams(&mut self) {
+        if self.streams_changed {
+            self.publish_streams();
+        }
+    }
+
     /// Publishes the chosen streams as PIDs of the playing clip.
-    fn publish_streams(&self) {
+    fn publish_streams(&mut self) {
+        self.streams_changed = false;
         let clip = self.playlist.clips.get(self.playitem);
         let pid = |streams: Option<&[ClipStream]>, number: u32| {
             let index = usize::try_from(number).ok()?.checked_sub(1)?;
@@ -1209,13 +1595,40 @@ impl Worker {
             .map(|stream| (stream.pid, stream.language.clone()))
             .collect();
         let audio = pid(clip.map(|clip| &*clip.audio), self.audio);
-        let subtitle = self
-            .subtitles_on
+        let chosen = usize::try_from(self.subtitle)
+            .ok()
+            .and_then(|number| number.checked_sub(1))
+            .and_then(|index| clip?.pg.get(index));
+        let text = chosen.is_some_and(ClipStream::text);
+        let subtitle = (self.subtitles_on && !text)
             .then(|| pid(clip.map(|clip| &*clip.pg), self.subtitle))
             .flatten();
+        let text_streams: TextStreams = clip
+            .iter()
+            .flat_map(|clip| clip.pg.iter().enumerate())
+            .filter(|(_, stream)| stream.text())
+            .map(|(index, stream)| (index as u32 + 1, stream.language.clone()))
+            .collect();
+        // Loaded even while off, for the dialogs the disc forces on.
+        let track = if text {
+            self.text_track(self.subtitle)
+        } else {
+            None
+        };
         let mut state = self.shared.lock();
         if state.languages != languages {
             state.languages = languages;
+        }
+        if state.text_streams != text_streams {
+            state.text_streams = text_streams;
+        }
+        let changed = match (&state.text, &track) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        if changed {
+            state.text = track;
+            self.shared.wake.notify_all();
         }
         let streams = Streams {
             generation: state.streams.generation,
@@ -1232,6 +1645,7 @@ impl Worker {
             subtitles_on: self.subtitles_on,
             audio,
             subtitle,
+            text,
         };
         if streams != state.streams {
             tracing::debug!(?streams, "Blu-ray streams");
@@ -1266,6 +1680,15 @@ impl Worker {
                 };
                 (PG_TEXTST_STREAM, number, 1)
             }
+            Command::TextSubtitle(number) => {
+                let is_text = clip
+                    .and_then(|clip| clip.pg.get(usize::try_from(number).ok()?.checked_sub(1)?))
+                    .is_some_and(ClipStream::text);
+                if !is_text {
+                    return;
+                }
+                (PG_TEXTST_STREAM, number, 1)
+            }
             // Off, keeping the stream number.
             Command::Subtitle(None) => (PG_TEXTST_STREAM, self.subtitle & NO_PG, 0),
             _ => return,
@@ -1294,6 +1717,13 @@ impl Worker {
     fn read_disc(&mut self) -> Result<()> {
         let api = self.disc.api;
         let handle = self.disc.handle();
+        if self.titles.iter().any(|title| title.bdj) {
+            self.bdj_session = Some(
+                BDJ_SESSION
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()),
+            );
+        }
         // SAFETY: the disc is live and used only on this thread.
         ensure!(
             unsafe { (api.play)(handle) } == 1,
@@ -1305,6 +1735,7 @@ impl Worker {
             while let Some(event) = self.pending.pop_front() {
                 self.event(event)?;
             }
+            self.flush_streams();
             let start = self.disc.time();
             let mut event = Event::default();
             // SAFETY: the buffer has READ bytes; libbluray fills the event.
@@ -1321,6 +1752,7 @@ impl Worker {
                     break;
                 }
             }
+            self.flush_streams();
             ensure!(read >= 0, "libbluray could not read the disc");
             if read > 0 {
                 idle = 0;
@@ -1337,6 +1769,13 @@ impl Worker {
     /// because input changed what libbluray is doing.
     fn event(&mut self, event: Event) -> Result<bool> {
         tracing::debug!(event = event.event, param = event.param, "libbluray event");
+        // Before anything that may wait, such as a still.
+        if !matches!(
+            event.event,
+            EVENT_AUDIO_STREAM | EVENT_PG_TEXTST_STREAM | EVENT_PG_TEXTST
+        ) {
+            self.flush_streams();
+        }
         match event.event {
             EVENT_ERROR => bail!("libbluray could not run the disc's menus"),
             EVENT_ENCRYPTED => {
@@ -1348,6 +1787,13 @@ impl Worker {
             EVENT_TITLE => self.title = event.param,
             EVENT_PLAYLIST => {
                 self.playlist = self.disc.playlist(event.param);
+                self.playlist_number = event.param;
+                self.text_playlist = self
+                    .disc
+                    .read(&["BDMV", "PLAYLIST", &format!("{:05}.mpls", event.param)])
+                    .and_then(|data| bluray_textst::Playlist::parse(&data))
+                    .inspect_err(|error| tracing::debug!(%error, "Blu-ray playlist not read"))
+                    .ok();
                 self.playitem = 0;
                 self.publish_streams();
                 self.discontinuity = true;
@@ -1385,7 +1831,9 @@ impl Worker {
     fn idle(&mut self, count: u32) {
         let shared = self.shared.clone();
         let mut state = shared.lock();
+        // A BD-J program may start something else whenever it likes.
         if count >= 10
+            && !self.bdj()
             && let Some(segment) = state
                 .segment
                 .as_mut()
@@ -1516,6 +1964,12 @@ impl Worker {
             }
             match still {
                 None => return true,
+                // A BD-J program acts on its own threads, so ask libbluray
+                // again soon what to do.
+                Some(0) if self.bdj() => {
+                    drop(shared.wait_until(state, Instant::now() + Duration::from_millis(40)));
+                    return false;
+                }
                 // An infinite still holds until the viewer acts.
                 Some(0) => state = shared.wait(state),
                 Some(seconds) => {
@@ -1594,7 +2048,7 @@ impl Worker {
                             true,
                         ),
                         Command::SkipStill => ((api.read_skip_still)(handle) == 1, false),
-                        Command::Audio(_) | Command::Subtitle(_) => {
+                        Command::Audio(_) | Command::Subtitle(_) | Command::TextSubtitle(_) => {
                             self.select_stream(command);
                             (true, false)
                         }
@@ -1647,6 +2101,7 @@ impl Worker {
                 _ => self.pending.push_back(event),
             }
         }
+        self.flush_streams();
     }
 }
 
@@ -1655,11 +2110,23 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn fixture() -> Result<Navigator> {
+        fixture_in("en")
+    }
+
+    /// The disc, played by a player whose language is `language`.
+    pub(crate) fn fixture_in(language: &str) -> Result<Navigator> {
         let path = PathBuf::from(
             std::env::var_os("FLICK_TEST_BLURAY")
                 .context("Set FLICK_TEST_BLURAY to the generated disc folder or ISO")?,
         );
-        Navigator::open(path, "en".into()).map_err(|error| anyhow!("{error:?}"))
+        Navigator::open(path, language.into()).map_err(|error| anyhow!("{error:?}"))
+    }
+
+    /// The BD-J disc that `make-test-bluray.py --bdj` writes.
+    pub(crate) fn bdj_fixture() -> std::result::Result<Navigator, OpenError> {
+        let path = std::env::var_os("FLICK_TEST_BLURAY_BDJ")
+            .expect("Set FLICK_TEST_BLURAY_BDJ to the generated BD-J disc folder or ISO");
+        Navigator::open(PathBuf::from(path), "en".into())
     }
 
     pub(crate) fn wait_segment(disc: &Navigator, previous: Option<u64>) -> Result<u64> {
@@ -1925,6 +2392,288 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// Saves a picture's pixels, unpremultiplied, for a person to look at.
+    fn save_picture(picture: &Picture, name: &str) -> Result<()> {
+        let Some(output) = std::env::var_os("FLICK_TEST_BLURAY_PICTURES") else {
+            return Ok(());
+        };
+        let output = PathBuf::from(output);
+        std::fs::create_dir_all(&output)?;
+        let rect = picture.rect;
+        let mut rgba = Vec::with_capacity(usize::from(rect.width) * usize::from(rect.height) * 4);
+        for y in rect.y..rect.y + rect.height {
+            for x in rect.x..rect.x + rect.width {
+                let [b, g, r, a] = picture.pixel(x, y);
+                let straight = |c: u8| {
+                    if a == 0 {
+                        0
+                    } else {
+                        (u16::from(c) * 255 / u16::from(a)) as u8
+                    }
+                };
+                rgba.extend([straight(r), straight(g), straight(b), a]);
+            }
+        }
+        image::save_buffer(
+            output.join(name),
+            &rgba,
+            u32::from(rect.width),
+            u32::from(rect.height),
+            image::ColorType::Rgba8,
+        )?;
+        Ok(())
+    }
+
+    /// The horizontal extent of the opaque white text in a text subtitle
+    /// picture's first line, and how many such pixels it has.
+    fn white_text(picture: &Picture, rows: std::ops::Range<u16>) -> (u32, (u16, u16)) {
+        let mut count = 0;
+        let mut extent = (u16::MAX, 0);
+        for y in rows {
+            for x in picture.rect.x..picture.rect.x + picture.rect.width {
+                let [b, g, r, a] = picture.pixel(x, y);
+                if a > 250 && r > 240 && g > 240 && b > 240 {
+                    count += 1;
+                    extent = (extent.0.min(x), extent.1.max(x));
+                }
+            }
+        }
+        (count, extent)
+    }
+
+    fn wait_text(
+        disc: &Navigator,
+        segment: u64,
+        at: f64,
+        wants: impl Fn(&Presentation) -> bool,
+    ) -> Result<Presentation> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(error) = disc.error() {
+                return Err(anyhow!(error));
+            }
+            let presentation = disc
+                .present(segment, at, false)
+                .context("The segment was replaced")?;
+            if wants(&presentation) {
+                return Ok(presentation);
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Timed out waiting for text subtitles: {:?}",
+                presentation.streams
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires libbluray and FLICK_TEST_BLURAY"]
+    fn real_bluray_navigator_draws_and_switches_text_subtitles() -> Result<()> {
+        // In French, libbluray chooses the French text stream for Extras
+        // and shows it, since the audio is English.
+        let disc = fixture_in("fr")?;
+        let menu = wait_segment(&disc, None).context("menu")?;
+        disc.command(Command::Title(2));
+        let extras = wait_segment(&disc, Some(menu)).context("Extras")?;
+        let shown = wait_text(&disc, extras, 0.5, |p| p.text.is_some())
+            .context("the disc's French text subtitles")?;
+        assert_eq!(shown.info.title, 2);
+        assert_eq!(
+            (
+                shown.streams.subtitle_number,
+                shown.streams.text,
+                shown.streams.subtitles_on,
+                shown.streams.subtitle
+            ),
+            (3, true, true, None),
+            "stream 3, text, drawn by Flick rather than libmpv"
+        );
+        assert_eq!(
+            &*shown.text_streams,
+            &[(2, "eng".to_owned()), (3, "fra".to_owned())]
+        );
+        let french = shown.text.clone().unwrap();
+        assert_eq!(french.size, (1920, 1080));
+        assert_eq!(
+            french.rect,
+            bluray_overlay::Rect {
+                x: 160,
+                y: 640,
+                width: 1600,
+                height: 220
+            }
+        );
+        // One line at the bottom of the text box (660 to 840): 768 to 840.
+        let (count, french_extent) = white_text(&french, 768..840);
+        assert!(count > 1000, "{count} white pixels");
+        assert_eq!(white_text(&french, 640..760).0, 0, "one line");
+        save_picture(&french, "textst-fra-1.png")?;
+
+        // Between dialogs nothing shows; the second has two lines, the
+        // second yellow.
+        let between = disc.present(extras, 1.5, false).unwrap();
+        assert!(between.text.is_none());
+        let two = disc.present(extras, 2., false).unwrap().text.unwrap();
+        assert!(white_text(&two, 696..768).0 > 500, "a white first line");
+        let yellow = (768..840)
+            .flat_map(|y| (160..1760).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let [b, g, r, a] = two.pixel(x, y);
+                a > 250 && r > 240 && (190..240).contains(&g) && b < 60
+            })
+            .count();
+        assert!(yellow > 500, "a yellow second line: {yellow}");
+        save_picture(&two, "textst-fra-2.png")?;
+        assert!(disc.present(extras, 3.9, false).unwrap().text.is_none());
+
+        // The viewer chooses English: the dialog on screen changes at once.
+        disc.command(Command::TextSubtitle(2));
+        let english = wait_text(&disc, extras, 0.5, |p| p.streams.subtitle_number == 2)?;
+        assert!(english.streams.text && english.streams.subtitles_on);
+        let english = english.text.context("English text")?;
+        let (_, english_extent) = white_text(&english, 768..840);
+        assert_ne!(
+            english_extent, french_extent,
+            "\"Text subtitles\" is narrower than \"Sous-titres texte\""
+        );
+        save_picture(&english, "textst-eng-1.png")?;
+
+        // Off, then on again in the middle of a dialog.
+        disc.command(Command::Subtitle(None));
+        let off = wait_text(&disc, extras, 0.5, |p| !p.streams.subtitles_on)?;
+        assert!(off.text.is_none(), "hidden at once");
+        disc.command(Command::TextSubtitle(3));
+        let on = wait_text(&disc, extras, 0.9, |p| {
+            p.streams.subtitles_on && p.streams.subtitle_number == 3
+        })?;
+        assert!(on.text.is_some(), "the dialog in progress shows at once");
+        println!(
+            "TextST: libbluray chose French stream 3, which Flick drew at 0.5 s and not between dialogs; \
+             two lines with yellow at 2 s; English, off, and French again took effect at once"
+        );
+        Ok(())
+    }
+
+    /// The BD-J test menu's button fills, premultiplied BGRA: the selected
+    /// one yellow, the other grey.
+    fn bdj_button(picture: Option<&Picture>, x: u16) -> &'static str {
+        match picture.map(|picture| picture.pixel(x, 700)) {
+            Some([24, 202, 255, 255]) => "yellow",
+            Some([175, 160, 150, 255]) => "grey",
+            None | Some([_, _, _, 0]) => "none",
+            Some(_) => "other",
+        }
+    }
+
+    #[test]
+    #[ignore = "requires libbluray, its Java classes, Java, and FLICK_TEST_BLURAY_BDJ"]
+    fn real_bluray_navigator_runs_a_bdj_menu() -> Result<()> {
+        let disc = bdj_fixture().map_err(|error| anyhow!("{error:?}"))?;
+        let titles = disc.titles();
+        assert!(
+            titles[0].bdj && titles[titles.len() - 1].bdj,
+            "BD-J Top Menu and First Play"
+        );
+        assert!(!titles[1].bdj, "title 1 is HDMV");
+
+        // The Java program plays the menu playlist and draws its buttons.
+        let menu = wait_segment(&disc, None).context("menu playlist")?;
+        play_out(&disc, menu)?;
+        let shown = wait_picture(&disc, menu, |p, picture| {
+            p.info.menu
+                && bdj_button(picture, 400) == "yellow"
+                && bdj_button(picture, 1300) == "grey"
+        })
+        .context("BD-J menu")?;
+        assert!(shown.info.bdj() && shown.info.interactive());
+        assert_eq!(shown.picture.as_ref().unwrap().size, (1920, 1080));
+        assert_eq!(shown.info.title, TITLE_FIRST_PLAY);
+        if let Some(picture) = &shown.picture {
+            save_picture(picture, "bdj-menu.png")?;
+        }
+
+        // Keys reach Java: Right selects Extras, Return plays playlist 2.
+        disc.button(ButtonInput::Right);
+        wait_picture(&disc, menu, |_, picture| {
+            bdj_button(picture, 400) == "grey" && bdj_button(picture, 1300) == "yellow"
+        })
+        .context("Right in Java")?;
+        disc.button(ButtonInput::Activate);
+        let extras = wait_segment(&disc, Some(menu)).context("Extras playlist")?;
+        let playing = wait_picture(&disc, extras, |p, picture| {
+            !p.info.menu && picture.is_none()
+        })
+        .context("the menu hides")?;
+        assert!(
+            (playing.info.duration - 4.).abs() < 0.05,
+            "{}",
+            playing.info.duration
+        );
+        assert!(!playing.info.interactive(), "a title the viewer can seek");
+
+        // When it ends, the program shows its menu again.
+        play_out(&disc, extras)?;
+        let again = wait_segment(&disc, Some(extras)).context("menu again")?;
+        play_out(&disc, again)?;
+        wait_picture(&disc, again, |p, picture| {
+            p.info.menu && bdj_button(picture, 1300) == "yellow"
+        })
+        .context("menu after Extras")?;
+
+        // The pointer: hover over Play, then click it for playlist 1.
+        disc.button(ButtonInput::Hover(400, 700));
+        wait_picture(&disc, again, |_, picture| {
+            bdj_button(picture, 400) == "yellow"
+        })
+        .context("hover")?;
+        disc.button(ButtonInput::Click(400, 700));
+        let play = wait_segment(&disc, Some(again)).context("Play playlist")?;
+        let started = wait_picture(&disc, play, |p, _| !p.info.menu)?;
+        assert_eq!(&*started.info.chapters, &[0., 2.], "playlist 1's chapters");
+        println!(
+            "BD-J: the Java menu drew Play and Extras over playlist 0; Right and Return played \
+             playlist 2, after which the menu returned; the pointer played playlist 1"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn runs_bdj_only_with_java_and_libblurays_classes() {
+        assert_eq!(Bdj::decide(false, false, false), Bdj::Absent);
+        assert_eq!(Bdj::decide(false, false, true), Bdj::Absent);
+        assert_eq!(Bdj::decide(true, true, true), Bdj::Run);
+        assert_eq!(Bdj::decide(true, false, false), Bdj::NeedsJava);
+        assert_eq!(Bdj::decide(true, false, true), Bdj::MissingClasses);
+        // A BD-J title counts as a menu only while its graphics show.
+        let titles: Titles = vec![
+            Title {
+                interactive: true,
+                bdj: true,
+            },
+            Title::default(),
+            Title {
+                interactive: true,
+                bdj: true,
+            },
+        ]
+        .into();
+        let mut info = Info {
+            titles,
+            title: TITLE_FIRST_PLAY,
+            chapters: Arc::default(),
+            duration: 4.,
+            menu: true,
+            popup: false,
+            size: (1920, 1080),
+        };
+        assert!(info.bdj() && info.interactive());
+        info.menu = false;
+        assert!(!info.interactive(), "a film playing in a BD-J title");
+        info.title = 1;
+        assert!(!info.bdj());
+    }
+
     #[test]
     fn libbluray_abi_matches_its_1_5_headers() {
         use std::mem::offset_of;
@@ -1970,6 +2719,17 @@ pub(crate) mod tests {
         assert_eq!(size_of::<StreamInfo>(), 16);
         assert_eq!(STREAM_INFO_10, 12);
         assert_eq!(offset_of!(StreamInfo, pid), 8);
+        // overlay.h's BD_ARGB_OVERLAY and filesystem.h's BD_FILE_H.
+        assert_eq!(size_of::<RawArgbOverlay>(), 32);
+        assert_eq!(offset_of!(RawArgbOverlay, cmd), 9);
+        assert_eq!(offset_of!(RawArgbOverlay, x), 10);
+        assert_eq!(offset_of!(RawArgbOverlay, h), 16);
+        assert_eq!(offset_of!(RawArgbOverlay, stride), 18);
+        assert_eq!(offset_of!(RawArgbOverlay, argb), 24);
+        assert_eq!(offset_of!(FileHandle, close), 8);
+        assert_eq!(offset_of!(FileHandle, read), 40);
+        assert_eq!(offset_of!(TitleEntry, bdj), 11);
+        assert_eq!(offset_of!(DiscInfo, libjvm_detected), 94);
     }
 
     #[test]
@@ -2017,9 +2777,15 @@ pub(crate) mod tests {
     #[test]
     fn titles_menus_and_chapters_by_position() {
         let titles: Titles = vec![
-            Title { interactive: true },
+            Title {
+                interactive: true,
+                bdj: false,
+            },
             Title::default(),
-            Title { interactive: true },
+            Title {
+                interactive: true,
+                bdj: false,
+            },
             Title::default(),
         ]
         .into();

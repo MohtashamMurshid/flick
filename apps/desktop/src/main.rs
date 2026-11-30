@@ -17,6 +17,7 @@ mod benchmark;
 mod bluray_nav;
 mod bluray_overlay;
 mod bluray_player;
+mod bluray_textst;
 #[cfg(target_os = "macos")]
 mod capture_mac;
 #[cfg(target_os = "macos")]

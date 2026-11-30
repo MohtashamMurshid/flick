@@ -1,20 +1,26 @@
 # Builds Flick for Windows and packs it with libmpv and the disc menu
 # libraries as a portable zip:
 #   Flick\flick.exe, Flick\libmpv-2.dll, Flick\libdvdnav-4.dll,
-#   Flick\libbluray-4.dll and the DLLs they import, Flick\licenses\,
-#   Flick\LICENSE.txt, Flick\NOTICE.txt
+#   Flick\libbluray-4.dll and the DLLs they import, libbluray's Java classes
+#   for BD-J menus (Flick\libbluray-j2se-VERSION.jar and its awt jar),
+#   Flick\licenses\, Flick\LICENSE.txt, Flick\NOTICE.txt
 #
 # libmpv comes from shinchiro's mpv-winbuild-cmake release below, pinned by
 # SHA-256; it is one DLL with FFmpeg and its other libraries built in.
 # libdvdnav and libbluray come from MSYS2 packages pinned by SHA-256 in
 # fetch-windows-disc-libraries.ps1. Flick finds them all beside flick.exe.
+# libbluray looks for its Java classes beside its DLL; MSYS2 ships none, so
+# build-libbluray-jar.ps1 builds them from libbluray's source with a JDK,
+# unless -BdjClasses names a folder that holds them. Java isn't included.
 #
 # Usage: scripts/package-windows.ps1 [-OutputDir out] [-SmokeVideo clip.mp4]
+#                                    [-BdjClasses folder]
 # With -SmokeVideo, the packed flick.exe plays the video headless with only
 # the packed libmpv, as the macOS package check does.
 param(
     [string]$OutputDir = "target/package-windows",
-    [string]$SmokeVideo = ""
+    [string]$SmokeVideo = "",
+    [string]$BdjClasses = $env:FLICK_BDJ_CLASSES
 )
 $ErrorActionPreference = 'Stop'
 
@@ -57,6 +63,22 @@ Write-Host 'Adding the DVD and Blu-ray menu libraries'
 $discPackages = & (Join-Path $PSScriptRoot 'fetch-windows-disc-libraries.ps1') `
     -Destination $stage -Work (Join-Path $work 'disc-libraries')
 $discList = ($discPackages | ForEach-Object { "  $_" }) -join "`r`n"
+
+Write-Host "Adding libbluray's Java classes for BD-J menus"
+# The name libbluray loads, with its version in it.
+$libbluray = [IO.File]::ReadAllBytes((Join-Path $stage 'libbluray-4.dll'))
+$jarMatch = [regex]::Match([Text.Encoding]::ASCII.GetString($libbluray), 'libbluray-j2se-[0-9][0-9.]*[0-9]\.jar')
+if (-not $jarMatch.Success) { throw 'libbluray-4.dll was built without BD-J' }
+$jar = $jarMatch.Value
+if (-not $BdjClasses) {
+    $BdjClasses = Join-Path $work 'bdj'
+    & (Join-Path $PSScriptRoot 'build-libbluray-jar.ps1') -Destination $BdjClasses
+}
+foreach ($name in $jar, ($jar -replace '^libbluray-', 'libbluray-awt-')) {
+    $source = Join-Path $BdjClasses $name
+    if (-not (Test-Path $source)) { throw "$BdjClasses has no $name, the version libbluray-4.dll loads" }
+    Copy-Item $source $stage
+}
 @"
 Flick $version for Windows
 
@@ -81,6 +103,13 @@ is at https://repo.msys2.org/mingw/sources/ as mingw-w64-NAME-VERSION
 (libgcc and libstdc++ from gcc, gettext-runtime from gettext, and
 libwinpthread from winpthreads), and at
 https://github.com/msys2/MINGW-packages.
+
+$jar and its awt jar are libbluray's Java classes, which run
+Blu-ray BD-J menus when a Java runtime is installed. They were built from
+libbluray's release source with scripts/build-libbluray-jar.ps1, are under
+libbluray's license (LGPL version 2.1 or later), and their source code is
+at https://download.videolan.org/pub/videolan/libbluray/. Java itself is
+not included.
 "@ | Set-Content -Encoding utf8 (Join-Path $stage 'NOTICE.txt')
 
 if ($SmokeVideo) {

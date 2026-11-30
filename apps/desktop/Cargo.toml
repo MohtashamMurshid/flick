@@ -73,6 +73,8 @@ tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-segmentation.workspace = true
+# Draws Blu-ray text subtitles with the disc's own fonts.
+swash = "0.2.10"
 gpui = { version = "=0.2.2", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
 raw-window-handle = { version = "0.6", optional = true }

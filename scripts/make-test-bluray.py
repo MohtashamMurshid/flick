@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Author a small HDMV Blu-ray folder, and a UDF image of it, for Flick's tests.
+"""Author a small Blu-ray folder, and a UDF image of it, for Flick's tests.
 
 No free tool authors HDMV menus, so this writes the BDMV files from the
 specification, as libbluray 1.5's parsers read them:
@@ -29,9 +29,26 @@ specification, as libbluray 1.5's parsers read them:
   keyframe so a chapter shows it too. Playing the disc in English leaves
   the English subtitles off, as libbluray does when the audio is in the
   same language.
+- Text subtitles (TextST) on the Extras title, which lasts four seconds:
+  English and French streams after the PG stream (stream numbers 2 and 3),
+  each a sub-path clip (``00003`` and ``00004``) on PID 0x1800 with a
+  dialog style and three dialogs, the second in two lines whose second is
+  yellow and bold. ``BDMV/AUXDATA/00000.otf`` is the font they name.
+  libbluray chooses the French stream, and shows it, for a player whose
+  subtitle language is French.
+
+With ``--bdj``, First Play and the Top Menu are a BD-J object instead:
+``BDMV/BDJO/00000.bdjo`` starts ``FlickMenu`` from ``BDMV/JAR/00000.jar``
+(``scripts/bluray-bdj-xlet/FlickMenu.java``, compiled against libbluray's
+Java classes, given with ``--bdj-classes``, by ``javac`` from JAVA_HOME or
+the PATH). It plays the menu playlist and draws Play and Extras buttons;
+Return or a click plays playlist 1 or 2, and the menu returns when it ends.
+Titles 1 and 2 stay HDMV movie objects, so the main title plays without
+Java. The menu clip has no HDMV menu graphics.
 
 Requires FFmpeg with libx264, the AC-3 encoder, and drawtext; set FFMPEG to
-choose the binary. On macOS, ``hdiutil`` also writes ``flick-test-bluray.iso``.
+choose the binary. On macOS, ``hdiutil`` also writes ``flick-test-bluray.iso``
+(``flick-test-bluray-bdj.iso`` with ``--bdj``).
 """
 
 import argparse
@@ -47,6 +64,7 @@ FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 WIDTH, HEIGHT, FPS = 1920, 1080, 24
 FRAME = 90000 // FPS  # 90 kHz ticks per frame
 VIDEO_PID, IG_PID, PG_PID, PMT_PID = 0x1011, 0x1400, 0x1200, 0x0100
+TEXT_PID = 0x1800
 # Primary audio streams: PID, language, and tone relative to the clip's.
 AUDIO = [(0x1100, b"eng", 1), (0x1101, b"jpn", 2)]
 RECORDING_RATE = 6_000_000  # bytes per second, for arrival time stamps
@@ -59,6 +77,13 @@ PANEL = (16, 24, 40)
 # The subtitle's box, and where it is on the 1920 x 1080 picture.
 CYAN = (0, 200, 220)
 SUBTITLE = dict(x=560, y=960, w=800, h=100)
+# Text subtitle streams on the Extras title: clip, language, and dialogs
+# (start and end in seconds of the clip, and lines; a tuple is a yellow,
+# bold line).
+TEXT_STREAMS = [
+    ("00003", b"eng", [(0.2, 1.4, ["Text subtitles"]), (1.6, 2.8, ["Line one", ("Line two",)]), (3.0, 3.8, ["Last line"])]),
+    ("00004", b"fra", [(0.2, 1.4, ["Sous-titres texte"]), (1.6, 2.8, ["Ligne un", ("Ligne deux",)]), (3.0, 3.8, ["Dernière ligne"])]),
+]
 
 
 class Bits:
@@ -153,12 +178,19 @@ def set_stream(audio=None, subtitles=None):
 # ---------------------------------------------------------------- index.bdmv
 
 
-def index_bdmv(titles):
+def index_bdmv(titles, bdj=False):
     def hdmv(kind, playback, object_id):
         return struct.pack(">IHHI", kind, playback << 14, object_id, 0)
 
+    def bdj_object(name):
+        # BD-J, interactive (index_parse.c, _parse_bdj_obj).
+        return struct.pack(">IH", 2 << 30, 3 << 14) + name.encode() + b"\0"
+
     app_info = length32(bytes([0, 6 << 4 | 2]) + bytes(32))  # 1080p, 24 Hz
-    body = hdmv(1 << 30, 0, 0) + hdmv(1 << 30, 1, 1)  # First Play, Top Menu
+    if bdj:
+        body = bdj_object("00000") * 2  # First Play, Top Menu
+    else:
+        body = hdmv(1 << 30, 0, 0) + hdmv(1 << 30, 1, 1)
     body += struct.pack(">H", len(titles))
     for object_id in titles:
         body += hdmv(1 << 30, 0, object_id)  # HDMV, access permitted, movie
@@ -181,25 +213,43 @@ def stream_entry(pid):
     return length8(bytes([1]) + struct.pack(">H", pid) + bytes(6))
 
 
-def stn_table(ig, pg):
-    """Video, audio, PG, then IG, as mpls_parse.c reads them."""
-    body = struct.pack(">H8B", 0, 1, len(AUDIO), int(pg), int(ig), 0, 0, 0, 0) + bytes(4)
+def sub_path_entry(sub_path, pid):
+    """A stream in a sub-path's clip: stream type 2, sub-path, sub-clip."""
+    return length8(bytes([2, sub_path, 0]) + struct.pack(">H", pid) + bytes(4))
+
+
+def stn_table(ig, pg, texts=()):
+    """Video, audio, PG and TextST, then IG, as mpls_parse.c reads them."""
+    subtitles = int(pg) + len(texts)
+    body = struct.pack(">H8B", 0, 1, len(AUDIO), subtitles, int(ig), 0, 0, 0, 0) + bytes(4)
     body += stream_entry(VIDEO_PID) + length8(bytes([0x1B, 6 << 4 | 2, 0, 0]))
     for pid, language, _ in AUDIO:
         body += stream_entry(pid) + length8(bytes([0x81, 3 << 4 | 1]) + language)
     if pg:
         body += stream_entry(PG_PID) + length8(bytes([0x90]) + b"eng")
+    for index, (_, language, _) in enumerate(texts):
+        # TextST, UTF-8.
+        body += sub_path_entry(index, TEXT_PID) + length8(bytes([0x92, 1]) + language)
     if ig:
         body += stream_entry(IG_PID) + length8(bytes([0x91]) + b"eng")
     return length16(body)
 
 
-def playlist(clip, in_time, out_time, marks, still, ig, pg):
+def sub_path(clip, in_time, out_time):
+    """A text subtitle sub-path (type 4) with one sub play item, in step
+    with play item 0 from its start (mpls_parse.c, _parse_subpath)."""
+    item = clip.encode() + b"M2TS" + struct.pack(">I", 1 << 1)  # connection 1
+    item += bytes([0]) + struct.pack(">IIHI", in_time, out_time, 0, in_time)
+    return length32(bytes([0, 4, 0, 0, 0, 1]) + length16(item))
+
+
+def playlist(clip, in_time, out_time, marks, still, ig, pg, texts=()):
     """in_time, out_time, and marks are 45 kHz clip times."""
     app_info = length32(bytes([0, 1, 0, 0]) + bytes(8) + bytes(2))  # sequential
     item = clip.encode() + b"M2TS" + struct.pack(">HBII", 1, 0, in_time, out_time)
-    item += bytes(8) + bytes([0, still]) + struct.pack(">H", 0) + stn_table(ig, pg)
-    items = length32(struct.pack(">HHH", 0, 1, 0) + length16(item))
+    item += bytes(8) + bytes([0, still]) + struct.pack(">H", 0) + stn_table(ig, pg, texts)
+    sub_paths = b"".join(sub_path(name, in_time, out_time) for name, _, _ in texts)
+    items = length32(struct.pack(">HHH", 0, 1, len(texts)) + length16(item) + sub_paths)
     mark_body = struct.pack(">H", len(marks))
     for time in marks:
         mark_body += struct.pack(">BBHIHI", 0, 1, 0, time, 0xFFFF, 0)
@@ -247,6 +297,28 @@ def clip_info(packets, in_time, out_time, entry_points, ig, pg):
     cpi = length32(struct.pack(">H", 1) + ep_map)
     clip_mark = struct.pack(">I", 0)
 
+    sequence_at = 40 + len(clip)
+    program_at = sequence_at + len(sequence)
+    cpi_at = program_at + len(program)
+    mark_at = cpi_at + len(cpi)
+    header = b"HDMV0200" + struct.pack(">IIIII", sequence_at, program_at, cpi_at, mark_at, 0)
+    return header.ljust(40, b"\0") + clip + sequence + program + cpi + clip_mark
+
+
+def text_clip_info(packets, in_time, out_time, language, fonts):
+    """Clip information for a TextST clip: application type 6, with the
+    font files it names in BDMV/AUXDATA (clpi_parse.c)."""
+    clip = struct.pack(">HBBIII", 0, 1, 6, 0, RECORDING_RATE, packets) + bytes(128)
+    clip += length16(b"\x80HDMV".ljust(30, b"\0"))
+    clip += bytes([0, len(fonts)]) + b"".join(name.encode() + b"\0" for name in fonts)
+    clip = length32(clip)
+    sequence = length32(
+        bytes([0, 1]) + struct.pack(">IBB", 0, 1, 0) + struct.pack(">HIII", TEXT_PID, 0, in_time, out_time)
+    )
+    stream = struct.pack(">H", TEXT_PID) + coding_info(bytes([0x92, 1]) + language)
+    program = length32(bytes([0, 1]) + struct.pack(">IHBB", 0, PMT_PID, 1, 0) + stream)
+    cpi = struct.pack(">I", 0)  # no EP map
+    clip_mark = struct.pack(">I", 0)
     sequence_at = 40 + len(clip)
     program_at = sequence_at + len(sequence)
     cpi_at = program_at + len(program)
@@ -453,6 +525,122 @@ def subtitle_segments(work):
     return display_set
 
 
+# ----------------------------------------------------------- text subtitles
+
+
+def text_segments(dialogs, first):
+    """A dialog style segment and a dialog presentation segment per dialog
+    (textst_decode.c). One region in the lower third, above the clip's
+    clock and the PG subtitles: centered, bottom-aligned white text with a
+    black outline, 60 pixels, two lines of 72. Times are 90 kHz, from the
+    clip's first video PTS."""
+    region = struct.pack(">BHHHHBB", 0, 160, 640, 1600, 220, 0, 0)  # transparent
+    region += struct.pack(">HHHH", 40, 20, 1520, 180)
+    region += bytes([1, 2, 3, 72, 0, 4, 60, 1, 2, 2])  # flow, align, font, outline
+    palette = [(1, (255, 255, 255)), (2, (0, 0, 0)), (3, (255, 220, 0))]
+    entries = b"".join(bytes([index, *ycrcb(color, 255)]) for index, color in palette)
+    style = bytes([0, 0, 1, 0]) + region + length16(entries) + struct.pack(">H", len(dialogs))
+    segments = [segment(0x81, style)]
+
+    def pts(seconds):
+        value = first + round(seconds * 90000)
+        return bytes([value >> 32 & 1]) + struct.pack(">I", value & 0xFFFFFFFF)
+
+    def inline(kind, data):
+        return bytes([0x1B, kind, len(data)]) + data
+
+    for start, end, lines in dialogs:
+        data = b""
+        for number, line in enumerate(lines):
+            if number:
+                data += inline(0x0A, b"")
+            if isinstance(line, tuple):
+                # Yellow, bold with the outline, then the region's style.
+                data += inline(5, bytes([3])) + inline(3, bytes([1 | 4, 2, 2]))
+                data += inline(1, line[0].encode()) + inline(0x0B, b"")
+            else:
+                data += inline(1, line.encode())
+        body = pts(start) + pts(end) + bytes([0, 1, 0, 0]) + length16(data)
+        segments.append(segment(0x82, body))
+    return segments
+
+
+def text_m2ts(segments):
+    """A TextST clip: PAT, PMT, and one private stream 2 PES per segment on
+    PID 0x1800, as BDAV source packets in whole aligned units."""
+    out = [pat(0)]
+    info = bytes([0x05, 4]) + b"HDMV"
+    body = struct.pack(">HBBB", 1, 0xC1, 0, 0) + struct.pack(">HH", 0xFFFF, 0xF000 | len(info)) + info
+    body += bytes([0x92]) + struct.pack(">HH", 0xE000 | TEXT_PID, 0xF000)
+    section = bytes([2]) + struct.pack(">H", 0xB000 | len(body) + 4) + body
+    out.append(section_packet(PMT_PID, section, 0))
+    counter = 0
+    for payload in segments:
+        pes = b"\0\0\1\xbf" + struct.pack(">H", len(payload)) + payload
+        first = True
+        while pes:
+            chunk, pes = pes[:184], pes[184:]
+            flags = 0x4000 if first else 0
+            if len(chunk) < 184:
+                stuffing = 184 - len(chunk) - 1
+                adaptation = bytes([stuffing]) + (bytes([0]) + b"\xff" * (stuffing - 1) if stuffing else b"")
+                packet = struct.pack(">BHB", 0x47, flags | TEXT_PID, 0x30 | counter & 15) + adaptation + chunk
+            else:
+                packet = struct.pack(">BHB", 0x47, flags | TEXT_PID, 0x10 | counter & 15) + chunk
+            out.append(packet)
+            counter += 1
+            first = False
+    while len(out) % UNIT:
+        out.append(struct.pack(">BHB", 0x47, 0x1FFF, 0x10) + b"\xff" * 184)
+    ticks = 27_000_000 * 192 // RECORDING_RATE
+    stream = b"".join(struct.pack(">I", (index * ticks) & 0x3FFFFFFF) + packet for index, packet in enumerate(out))
+    return stream, len(out)
+
+
+# ------------------------------------------------------------------- BD-J
+
+
+def bdjo(jar, initial_class):
+    """A BD-J object that autostarts one Xlet from BDMV/JAR/<jar>.jar, with
+    every playlist accessible (bdjo_parse.c)."""
+
+    def app_string(text):
+        data = text.encode()
+        return bytes([len(data)]) + data + (b"\0" if len(data) % 2 == 0 else b"")
+
+    terminal = length32(b"*****" + bytes([1 << 4, 0, 0, 0, 0]))  # 1920 x 1080
+    cache = length32(bytes([1, 0]) + bytes([1]) + jar.encode() + b"*.*" + bytes(3))
+    playlists = length32(struct.pack(">I", 1 << 20))  # access to all
+    name = b"eng" + bytes([len(b"Flick menu")]) + b"Flick menu"
+    names = struct.pack(">H", len(name)) + name + (b"\0" if len(name) % 2 else b"")
+    app = bytes([1, 1 << 4]) + struct.pack(">IH", 0x00000001, 0x4000)  # autostart
+    app += bytes(10)  # descriptor tag and length
+    app += struct.pack(">H", 1 << 12) + struct.pack(">HBBBB", 1, 1, 0, 0, 0)  # profile 1.0.0
+    app += bytes([0x10, 1 << 6 | 3 << 4])  # priority, title bound, visible
+    app += names
+    app += app_string("") + struct.pack(">H", 0)  # icon locator and flags
+    app += app_string(jar) + app_string("") + app_string(initial_class)
+    app += bytes([0, 0])  # no parameters
+    apps = length32(bytes([1, 0]) + app)
+    keys = struct.pack(">I", 0)
+    files = struct.pack(">H", 0)
+    body = terminal + cache + playlists + apps + keys + files
+    return (b"BDJO0200").ljust(48, b"\0") + body
+
+
+def build_xlet(classes, work):
+    """Compile FlickMenu.java against libbluray's Java classes into a jar."""
+    java_home = os.environ.get("JAVA_HOME")
+    tool = lambda name: str(Path(java_home) / "bin" / name) if java_home else name  # noqa: E731
+    source = Path(__file__).resolve().parent / "bluray-bdj-xlet" / "FlickMenu.java"
+    build = work / "xlet"
+    build.mkdir()
+    run([tool("javac"), "--release", "8", "-nowarn", "-cp", str(classes), "-d", str(build), str(source)], work)
+    jar = work / "00000.jar"
+    run([tool("jar"), "cf", str(jar), "-C", str(build), "."], work)
+    return jar
+
+
 # ------------------------------------------------------------- transport
 
 
@@ -643,11 +831,12 @@ def text(label, size, x, y, color="white", enable=None):
     return filter_ + (f":enable='{enable}'" if enable else "")
 
 
-def author(output, font):
+def author(output, font, bdj_classes=None):
     disc = output / "disc"
     work = Path(tempfile.mkdtemp(prefix=".bluray-work.", dir=output))
     try:
         shutil.copy(font, work / "font.ttf")
+        jar = build_xlet(bdj_classes, work) if bdj_classes else None
         clock = text("%{pts:hms}", 44, "(w-text_w)/2", 900, "0xD0D8E0")
         clips = {
             "00000": dict(
@@ -656,8 +845,11 @@ def author(output, font):
                 tone=330,
                 drawtext=",".join(
                     [
-                        text("Flick Blu-ray", 110, "(w-text_w)/2", 220),
-                        text("HDMV menu test disc", 44, "(w-text_w)/2", 380, "0xB8C4D0"),
+                        text("Flick Blu-ray", 110, "(w-text_w)/2", 220 if not jar else 80),
+                        text(
+                            "BD-J menu test disc" if jar else "HDMV menu test disc",
+                            44, "(w-text_w)/2", 380 if not jar else 920, "0xB8C4D0",
+                        ),
                     ]
                 ),
             ),
@@ -674,7 +866,7 @@ def author(output, font):
                 ),
             ),
             "00002": dict(
-                seconds=2,
+                seconds=4,
                 color="0x1F4A33",
                 tone=550,
                 drawtext=",".join([text("Title 2 - Extras", 96, "(w-text_w)/2", 420), clock]),
@@ -709,6 +901,8 @@ def author(output, font):
             video = sorted(pts for pid, _, _, pts, _ in packets if pid == VIDEO_PID and pts is not None)
             first, last = video[0], video[-1] + FRAME
             buttons = {"00000": (menu_buttons, False), "00001": (popup_buttons, True)}.get(name)
+            if jar:
+                buttons = None  # BD-J draws its own menu
             segments = graphics(*buttons, work) if buttons else []
             pg = name != "00000"  # the titles have subtitles; the menu has none
             stream, count, entry_points = m2ts(packets, segments, first, subtitles if pg else None)
@@ -719,10 +913,21 @@ def author(output, font):
             )
             marks = [first // 2] + ([(first + 2 * 90000) // 2] if name == "00001" else [])
             still = 2 if name == "00000" else 0  # the menu holds as an infinite still
+            texts = TEXT_STREAMS if name == "00002" else ()
+            for text_clip, language, dialogs in texts:
+                text_stream, text_count = text_m2ts(text_segments(dialogs, first))
+                (bdmv / "STREAM" / f"{text_clip}.m2ts").write_bytes(text_stream)
+                (bdmv / "CLIPINF" / f"{text_clip}.clpi").write_bytes(
+                    text_clip_info(text_count, first // 2, last // 2, language, ["00000"])
+                )
             (bdmv / "PLAYLIST" / f"{name}.mpls").write_bytes(
-                playlist(name, first // 2, last // 2, marks, still, bool(segments), pg)
+                playlist(name, first // 2, last // 2, marks, still, bool(segments), pg, texts)
             )
-        (bdmv / "index.bdmv").write_bytes(index_bdmv([2, 3]))
+        shutil.copy(font, bdmv / "AUXDATA" / "00000.otf")
+        (bdmv / "index.bdmv").write_bytes(index_bdmv([2, 3], bdj=bool(jar)))
+        if jar:
+            shutil.copy(jar, bdmv / "JAR" / "00000.jar")
+            (bdmv / "BDJO" / "00000.bdjo").write_bytes(bdjo("00000", "FlickMenu"))
         (bdmv / "MovieObject.bdmv").write_bytes(
             movie_objects(
                 [
@@ -735,7 +940,7 @@ def author(output, font):
         )
         for name in ("index.bdmv", "MovieObject.bdmv"):
             shutil.copy(bdmv / name, bdmv / "BACKUP" / name)
-        for folder in ("PLAYLIST", "CLIPINF"):
+        for folder in ("PLAYLIST", "CLIPINF") + (("BDJO",) if jar else ()):
             shutil.copytree(bdmv / folder, bdmv / "BACKUP" / folder)
     finally:
         shutil.rmtree(work)
@@ -746,10 +951,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("output", type=Path, help="directory for disc/ and flick-test-bluray.iso")
     parser.add_argument("--no-iso", action="store_true", help="write only the BDMV folder")
+    parser.add_argument(
+        "--bdj",
+        dest="bdj_classes",
+        type=Path,
+        metavar="LIBBLURAY_J2SE_JAR",
+        help="make First Play and the Top Menu a BD-J menu, compiled against this libbluray jar",
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     output = args.output.resolve()
-    iso = output / "flick-test-bluray.iso"
+    iso = output / ("flick-test-bluray-bdj.iso" if args.bdj_classes else "flick-test-bluray.iso")
     if (output / "disc").exists() or iso.exists():
         sys.exit("Choose an output directory without disc or flick-test-bluray.iso")
     font = os.environ.get("FLICK_BD_FONT") or next(
@@ -765,7 +977,7 @@ def main():
     )
     if not font:
         sys.exit("Set FLICK_BD_FONT to a TrueType font")
-    disc = author(output, font)
+    disc = author(output, font, args.bdj_classes and args.bdj_classes.resolve())
     print(disc)
     if not args.no_iso and shutil.which("hdiutil"):
         run(

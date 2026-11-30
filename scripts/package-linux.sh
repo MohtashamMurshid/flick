@@ -59,9 +59,10 @@ Flick $version for Linux (x86_64)
 
 Flick plays through the system's libmpv. On Debian and Ubuntu:
   sudo apt install libmpv2 libdvdnav4 libbluray3   # or libbluray2 on older releases
-then run ./flick. To add it to the application menu, copy flick.desktop to
-~/.local/share/applications and flick.png to ~/.local/share/icons, and set
-Exec= to this folder's flick.
+For Blu-ray BD-J (Java) menus, also install libbluray-bdj, libbluray's Java
+classes, which brings a Java runtime. Then run ./flick. To add it to the
+application menu, copy flick.desktop to ~/.local/share/applications and
+flick.png to ~/.local/share/icons, and set Exec= to this folder's flick.
 EOF
 
 if [ -n "$smoke_video" ]; then
@@ -100,6 +101,8 @@ provider() { dpkg -S "$1" 2>/dev/null | head -n 1 | cut -d: -f1; }
 dvdnav=$(provider 'libdvdnav.so.*')
 bluray=$(provider 'libbluray.so.*')
 depends="libmpv2 | libmpv1, ${dvdnav:-libdvdnav4}, ${bluray:-libbluray3 | libbluray2}${linked:+, $linked}"
+# BD-J menus need libbluray's Java classes, which Debian and Ubuntu package
+# with a Java runtime as libbluray-bdj.
 cat > "$deb/DEBIAN/control" <<EOF
 Package: flick
 Version: $version
@@ -107,7 +110,7 @@ Section: video
 Priority: optional
 Architecture: amd64
 Depends: $depends
-Recommends: ffmpeg
+Recommends: ffmpeg, libbluray-bdj
 Installed-Size: $size
 Maintainer: Flick <noreply@github.com>
 Homepage: https://github.com/MohtashamMurshid/flick
