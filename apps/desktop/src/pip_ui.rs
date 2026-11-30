@@ -169,6 +169,23 @@ impl PipView {
             cx.observe(&flick, |_, _, cx| cx.notify()).detach();
         }
         window.set_window_title("Picture in Picture — Flick");
+        // Windows destroys a window's child windows with it, the video's
+        // and libmpv's among them, so the video goes back to the main
+        // window first, however this one is closed.
+        #[cfg(target_os = "windows")]
+        {
+            let flick = flick.clone();
+            window.on_window_should_close(cx, move |_, cx| {
+                let held = flick.upgrade().map(|flick| {
+                    let flick = flick.read(cx);
+                    (flick.native_video.clone(), flick.main_window)
+                });
+                if let Some((Some(native), Some(main))) = held {
+                    let _ = main.update(cx, |_, window, _| native.attach(window));
+                }
+                true
+            });
+        }
         let focus = cx.focus_handle();
         focus.focus(window);
         Self {

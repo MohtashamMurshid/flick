@@ -7,14 +7,15 @@
 //!
 //! - **AVFoundation** (macOS, see `video_geometry`): Core Animation
 //!   places the picture and applies the supported Core Image filters.
-//! - **GPU presentation** (macOS, see `gpu_present`, and Wayland, see
-//!   `wayland_video`): libmpv's OpenGL renderer applies the color
-//!   equalizer, rotation (`video-rotate`), crop (`video-crop`), zoom, and
-//!   pan itself, and the effects, flip, and mirror are small GLSL shaders at
-//!   its `OUTPUT` hook, after scaling and before subtitles, so they cost a
-//!   little GPU time at the window's size and leave subtitles readable.
-//!   Decoded frames never leave the GPU, except for deinterlacing with an
-//!   FFmpeg filter other than VideoToolbox's or VAAPI's own.
+//! - **GPU presentation** (macOS, see `gpu_present`; Wayland, see
+//!   `wayland_video`; and Windows, see `windows_video`): libmpv's OpenGL or
+//!   Direct3D 11 renderer applies the color equalizer, rotation
+//!   (`video-rotate`), crop (`video-crop`), zoom, and pan itself, and the
+//!   effects, flip, and mirror are small GLSL shaders at its `OUTPUT` hook,
+//!   after scaling and before subtitles, so they cost a little GPU time at
+//!   the window's size and leave subtitles readable. Decoded frames never
+//!   leave the GPU, except for deinterlacing with an FFmpeg filter other than
+//!   the GPU's own (`GPU_DEINTERLACER`).
 //! - **Software presentation**: libmpv's software renderer
 //!   (`video/out/libmpv_sw.c`) has no color equalizer and does not rotate;
 //!   `vo_libmpv` declares `VO_CAP_ROTATE90`, so mpv never inserts a rotation
@@ -29,10 +30,13 @@ use crate::i18n::tr;
 use crate::video_geometry::Geometry;
 
 /// The deinterlacer that works on the GPU decoder's frames where they are:
-/// VideoToolbox's on macOS, VAAPI's on Linux (Wayland, where frames reach
-/// the GPU renderer; see `wayland_video`).
+/// VideoToolbox's Yadif on macOS, VAAPI's on Linux (Wayland, where frames
+/// reach the GPU renderer; see `wayland_video`), and Direct3D 11's video
+/// processor on Windows.
 const GPU_DEINTERLACER: &str = if cfg!(target_os = "linux") {
     "vavpp"
+} else if cfg!(target_os = "windows") {
+    "d3d11vpp=deint=yes"
 } else {
     "yadif_videotoolbox"
 };
@@ -122,7 +126,8 @@ pub enum Deinterlace {
     Off,
     /// Only frames flagged as interlaced, with libmpv's choice of filter.
     Auto,
-    /// VideoToolbox's own Yadif, on the GPU; only with GPU decoding.
+    /// The GPU's own deinterlacer, [`GPU_DEINTERLACER`]; only with GPU
+    /// decoding.
     Gpu,
     /// Yadif at the frame rate.
     Yadif,
@@ -1369,7 +1374,7 @@ mod tests {
             property(&properties, "vf"),
             "fieldmatch,yadif=deint=interlaced,decimate"
         );
-        // VideoToolbox's deinterlacer needs GPU frames, so the software
+        // The GPU's deinterlacer needs GPU frames, so the software
         // renderer, which decodes into memory, leaves it out.
         adjust.deinterlace = Deinterlace::Gpu;
         assert_eq!(adjust.filters(0), "transpose=clock");

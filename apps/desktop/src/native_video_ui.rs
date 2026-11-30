@@ -2,10 +2,12 @@
 //!
 //! On macOS the video is a native layer beneath GPUI's view (see
 //! `gpu_present`); on Wayland it is a sub-surface beneath GPUI's window
-//! surface (see `wayland_video`). The player places it over the video
-//! area, shows it once the load's first picture is on it, and paints
-//! nothing opaque there. Elsewhere, X11 included, there is none, and
-//! frames arrive as images instead.
+//! surface (see `wayland_video`); on Windows it's a child window beneath
+//! GPUI's DirectComposition content, which libmpv draws into with Direct3D 11
+//! (see `windows_video`). The player places it over the video area, shows it
+//! once the load's first picture is on it, and paints nothing opaque there.
+//! Elsewhere, X11 included, there is none, and frames arrive as images
+//! instead.
 
 use crate::playback::VideoLayer;
 use gpui::{Bounds, Pixels, Window};
@@ -17,6 +19,8 @@ pub struct NativeVideo {
     view: crate::gpu_present::VideoView,
     #[cfg(target_os = "linux")]
     subsurface: crate::wayland_video::VideoSubsurface,
+    #[cfg(target_os = "windows")]
+    window: crate::windows_video::VideoWindow,
 }
 
 impl NativeVideo {
@@ -61,7 +65,26 @@ impl NativeVideo {
                 }
             }
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(target_os = "windows")]
+        {
+            let _ = window;
+            let made = crate::windows_video::check()
+                .and_then(|()| crate::windows_video::VideoWindow::new());
+            match made {
+                Ok(window) => Some(Self {
+                    layer: window.host(),
+                    window,
+                }),
+                Err(error) => {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "Direct3D 11 video output is unavailable; drawing video in software"
+                    );
+                    None
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = window;
             None
@@ -100,12 +123,36 @@ impl NativeVideo {
         {
             tracing::warn!(%error, "Could not place the video in its window");
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(target_os = "windows")]
+        {
+            use raw_window_handle::HasWindowHandle;
+            let parent =
+                HasWindowHandle::window_handle(window)
+                    .ok()
+                    .and_then(|handle| match handle.as_raw() {
+                        raw_window_handle::RawWindowHandle::Win32(handle) => {
+                            Some(handle.hwnd.get())
+                        }
+                        _ => None,
+                    });
+            match parent.map(|parent| self.window.attach(parent)) {
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "Could not place the video in its window"
+                    )
+                }
+                None => tracing::warn!("The window has no native handle for video"),
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         let _ = window;
     }
 
-    /// Places the video at `bounds`, in the attached window's coordinates.
-    pub fn place(&self, bounds: Bounds<Pixels>) {
+    /// Places the video at `bounds`, in the attached window's coordinates,
+    /// which has `scale` physical pixels to each.
+    pub fn place(&self, bounds: Bounds<Pixels>, scale: f32) {
         let (left, top, width, height) = (
             f64::from(f32::from(bounds.origin.x)),
             f64::from(f32::from(bounds.origin.y)),
@@ -116,7 +163,12 @@ impl NativeVideo {
         self.view.place(left, top, width, height);
         #[cfg(target_os = "linux")]
         self.subsurface.place(left, top, width, height);
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(target_os = "windows")]
+        self.window
+            .place(left as f32, top as f32, width as f32, height as f32, scale);
+        #[cfg(not(target_os = "windows"))]
+        let _ = scale;
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         let _ = (left, top, width, height);
     }
 
@@ -125,7 +177,9 @@ impl NativeVideo {
         self.view.set_visible(visible);
         #[cfg(target_os = "linux")]
         self.subsurface.set_visible(visible);
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(target_os = "windows")]
+        self.window.set_visible(visible);
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         let _ = visible;
     }
 }

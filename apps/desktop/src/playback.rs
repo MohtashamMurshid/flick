@@ -1,4 +1,4 @@
-//! The libmpv boundary, with GPU presentation on macOS and Wayland and a
+//! The libmpv boundary, with GPU presentation on macOS, Wayland, and Windows and a
 //! portable software baseline.
 //!
 //! libmpv is loaded at runtime, so building Flick does not need native mpv
@@ -7,9 +7,10 @@
 //! Core Animation layer (`gpu_present`), and VideoToolbox frames are never
 //! copied back to memory. On Wayland it draws through EGL into a sub-surface
 //! beneath GPUI's window (`wayland_video`), and VAAPI frames stay on the GPU
-//! the same way. Elsewhere, X11 and Windows included, and for posters and
-//! previews, decoding copies frames back, libmpv scales them on the CPU, and
-//! GPUI uploads the final BGRA image.
+//! the same way. On Windows libmpv draws into a child window with its own
+//! Direct3D 11 output (`windows_video`). Elsewhere, X11 included, and for
+//! posters and previews, decoding copies frames back, libmpv scales them on
+//! the CPU, and GPUI uploads the final BGRA image.
 //!
 //! Keep this object on its creating thread (the desktop uses a control worker).
 //! Advanced render control is deliberately disabled: synchronous client calls
@@ -40,8 +41,11 @@ pub use crate::gpu_present::SharedLayer as VideoLayer;
 /// The Wayland surface GPU frames are shown on.
 #[cfg(target_os = "linux")]
 pub use crate::wayland_video::SharedSurface as VideoLayer;
+/// The window libmpv draws into; see [`Player::render_in_background`].
+#[cfg(target_os = "windows")]
+pub use crate::windows_video::VideoHost as VideoLayer;
 /// No GPU presentation layer exists on this platform yet.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub struct VideoLayer;
 /// What the render thread draws GPU frames into.
 #[cfg(target_os = "macos")]
@@ -195,6 +199,52 @@ const PICTURE_WATCH: u64 = 1 << 63;
 /// behind a redraw of the last file's, so once a file's first picture has
 /// been decoded this long, libmpv holds it as its current frame.
 const PICTURE_SETTLE: Duration = Duration::from_millis(500);
+
+/// How libmpv draws into a window itself: the graphics API, its video
+/// outputs best first, and the hardware decoding that hands them frames
+/// without copying them back.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug)]
+struct WindowOutput {
+    name: &'static str,
+    api: &'static str,
+    outputs: &'static str,
+    hwdec: &'static str,
+}
+
+/// libmpv's Direct3D 11 output on Windows, as VLC's: Direct3D 11 textures
+/// from the decoder go straight to the output.
+#[cfg(any(target_os = "windows", test))]
+const DIRECT3D11: WindowOutput = WindowOutput {
+    name: "Direct3D 11",
+    api: "d3d11",
+    outputs: "gpu-next,gpu",
+    hwdec: "d3d11va",
+};
+
+/// What libmpv leaves to Flick when it draws into Flick's window: the
+/// pointer, keys, cursor, dragging, media keys, and taskbar. Its window
+/// takes no input anyway (see `windows_video`); these keep it from trying.
+/// Each is optional, for older libmpv builds.
+#[cfg(any(target_os = "windows", test))]
+const WINDOW_OPTIONS: [(&str, &str); 6] = [
+    ("input-cursor", "no"),
+    ("input-vo-keyboard", "no"),
+    ("cursor-autohide", "no"),
+    ("window-dragging", "no"),
+    ("input-media-keys", "no"),
+    ("taskbar-progress", "no"),
+];
+
+/// How long libmpv may take to open its Direct3D 11 output at startup.
+#[cfg(any(target_os = "windows", test))]
+const WINDOW_OUTPUT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long after a load's first picture is decoded the player shows the
+/// window libmpv draws it in: about the few display refreshes libmpv's own
+/// output takes to put it on screen, so the window never shows before it.
+#[cfg(any(target_os = "windows", test))]
+const WINDOW_PICTURE_SETTLE: Duration = Duration::from_millis(100);
 
 /// What libmpv had waiting when a frame was rendered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2094,7 +2144,10 @@ impl Player {
     /// With a `layer` on macOS or Wayland, the thread draws with libmpv's
     /// OpenGL renderer into surfaces shown on that layer instead, and
     /// decodes without copying frames back (see `gpu_present` and
-    /// `wayland_video`). If that can't start, it falls back to software.
+    /// `wayland_video`). On Windows the layer is a window libmpv draws into
+    /// itself, and the thread only reports each load's picture (see
+    /// [`Player::start_window_output`]). If that can't start, it falls back
+    /// to software.
     pub fn render_in_background(
         &mut self,
         layer: Option<Arc<VideoLayer>>,
@@ -2113,7 +2166,26 @@ impl Player {
                 }
             }
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(target_os = "windows")]
+        if let Some(layer) = layer.filter(|_| gpu_presentation_allowed()) {
+            let started = layer
+                .window()
+                .context("The video window was not made")
+                .and_then(|window| self.start_window_output(window, DIRECT3D11));
+            match started {
+                Ok(frames) => return Ok(frames),
+                Err(error) => {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "Direct3D 11 video output is unavailable; drawing video in software"
+                    );
+                    if self.renderer.is_null() {
+                        self.create_software_renderer()?;
+                    }
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         let _ = layer;
         self.start_render_thread(Start::Software(SendPointer(self.renderer)))
     }
@@ -2179,6 +2251,118 @@ impl Player {
         #[cfg(target_os = "linux")]
         tracing::info!(%hwdec, "Presenting video on the GPU, on a Wayland subsurface");
         Ok(frames)
+    }
+
+    /// Has libmpv draw into `window`, a native window handle, with its own
+    /// `output` (Direct3D 11 on Windows) instead of rendering for a thread
+    /// here; see `windows_video`. libmpv can't draw through its render API and into a
+    /// window at once, so this frees the software renderer. The output
+    /// opens at once, with a window shown before any video, so a machine
+    /// where it can't start is known now; then libmpv is left as it was and
+    /// the caller makes the software renderer again.
+    ///
+    /// The render thread then has nothing to draw: it reports each load's
+    /// picture, once libmpv has had time to show it, so the player shows
+    /// the window and paints nothing over it.
+    #[cfg(any(target_os = "windows", test))]
+    fn start_window_output(
+        &mut self,
+        window: isize,
+        output: WindowOutput,
+    ) -> Result<RenderedFrames> {
+        ensure!(
+            !self.renderer.is_null(),
+            "Rendering already moved to a thread"
+        );
+        // SAFETY: the software renderer is live and used by no thread.
+        unsafe {
+            (self.api.set_render_callback)(self.renderer, None, ptr::null_mut());
+            (self.api.render_free)(self.renderer);
+        }
+        self.renderer = ptr::null_mut();
+        let hwdec = std::env::var("FLICK_HWDEC").unwrap_or_else(|_| output.hwdec.into());
+        let vo = match self.open_window_output(window, output, &hwdec) {
+            Ok(vo) => vo,
+            Err(error) => {
+                self.close_window_output();
+                return Err(error);
+            }
+        };
+        let frames = self.start_render_thread(Start::Window)?;
+        self.gpu.set(true);
+        tracing::info!(
+            vo,
+            gpu_api = output.api,
+            hwdec,
+            "Presenting video through libmpv's {} output",
+            output.name
+        );
+        Ok(frames)
+    }
+
+    /// Points libmpv at `window` and opens its output there, returning the
+    /// output's name.
+    #[cfg(any(target_os = "windows", test))]
+    fn open_window_output(
+        &self,
+        window: isize,
+        output: WindowOutput,
+        hwdec: &str,
+    ) -> Result<String> {
+        self.set_property("gpu-api", output.api)?;
+        self.set_property("wid", &window.to_string())?;
+        for (name, value) in WINDOW_OPTIONS {
+            if let Err(error) = self.set_property(name, value) {
+                tracing::debug!(%error, name, "libmpv window option not supported");
+            }
+        }
+        if let Err(error) = self.set_property("hwdec", hwdec) {
+            tracing::warn!(%error, "Could not choose zero-copy hardware decoding");
+        }
+        // A window from the start, not only once a video plays: the output
+        // either works now or the player falls back now, and it stays open
+        // from one video to the next. The output first: with force-window
+        // on, libmpv opens the output it has at once, and vo=libmpv fails
+        // without a render context, which turns force-window off again.
+        self.set_property("vo", output.outputs)?;
+        self.set_property("force-window", "yes")?;
+        let deadline = Instant::now() + WINDOW_OUTPUT_TIMEOUT;
+        loop {
+            if let Some(vo) = self.property("current-vo").filter(|vo| !vo.is_empty()) {
+                return Ok(vo);
+            }
+            // libmpv turns force-window off when no output in the list opens.
+            ensure!(
+                self.property("force-window").as_deref() != Some("no"),
+                "libmpv could not open {} with {} (see mpv.log)",
+                output.outputs,
+                output.name
+            );
+            ensure!(
+                Instant::now() < deadline,
+                "libmpv's {} output did not open within {} seconds",
+                output.name,
+                WINDOW_OUTPUT_TIMEOUT.as_secs()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Undoes [`Player::open_window_output`], as far as it got, for the
+    /// software renderer.
+    #[cfg(any(target_os = "windows", test))]
+    fn close_window_output(&self) {
+        let hwdec = std::env::var("FLICK_HWDEC").unwrap_or_else(|_| "auto-copy".into());
+        for (name, value) in [
+            ("force-window", "no"),
+            ("vo", "libmpv"),
+            ("wid", "-1"),
+            ("hwdec", hwdec.as_str()),
+        ] {
+            if let Err(error) = self.set_property(name, value) {
+                tracing::warn!(%error, name, "Could not restore libmpv for software video");
+            }
+        }
     }
 
     /// Whether the render thread presents on the GPU, where libmpv's own
@@ -2465,6 +2649,10 @@ enum Start {
         layer: Arc<VideoLayer>,
         ready: std::sync::mpsc::Sender<std::result::Result<(), String>>,
     },
+    /// Nothing: libmpv draws into a window itself, and the thread reports
+    /// each load's picture; see [`report_window_pictures`].
+    #[cfg(any(target_os = "windows", test))]
+    Window,
 }
 
 fn render_thread(
@@ -2493,6 +2681,11 @@ fn render_thread(
                 return;
             }
         },
+        #[cfg(any(target_os = "windows", test))]
+        Start::Window => {
+            report_window_pictures(&shared, &mut frames);
+            return;
+        }
     };
     let renderer = backend.renderer();
     // SAFETY: the renderer is live, and the context outlives registration.
@@ -2656,6 +2849,60 @@ fn render_thread(
     }
     // SAFETY: this thread made the backend and is its only user.
     unsafe { backend.free(api) };
+}
+
+/// While libmpv draws into a window itself, sends the player a frame with
+/// no pixels for each load's picture, [`WINDOW_PICTURE_SETTLE`] after it's
+/// decoded and once the video area has a size, and again whenever that size
+/// changes, as the GPU render thread does. The player then shows the window
+/// and paints nothing over it.
+#[cfg(any(target_os = "windows", test))]
+fn report_window_pictures(shared: &RenderShared, frames: &mut FrameSender) {
+    let mut reported: Option<(u64, (u32, u32))> = None;
+    loop {
+        let (generation, target) = {
+            let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if state.stop {
+                    return;
+                }
+                let generation = shared.generation.load(Ordering::Acquire);
+                let visible = state.target.0 > 0 && state.target.1 > 0;
+                if !visible {
+                    // Shown again later, the picture is reported again.
+                    reported = None;
+                }
+                let due = state
+                    .decoded
+                    .filter(|(decoded, _)| *decoded == generation)
+                    .filter(|_| visible && reported != Some((generation, state.target)))
+                    .map(|(_, at)| at + WINDOW_PICTURE_SETTLE);
+                state = match due {
+                    Some(due) if Instant::now() >= due => break (generation, state.target),
+                    Some(due) => {
+                        let wait = due.saturating_duration_since(Instant::now());
+                        match shared.wake.wait_timeout(state, wait) {
+                            Ok((state, _)) => state,
+                            Err(poisoned) => poisoned.into_inner().0,
+                        }
+                    }
+                    None => shared.wake.wait(state).unwrap_or_else(|e| e.into_inner()),
+                };
+            }
+        };
+        reported = Some((generation, target));
+        let epoch = frames.shared.epoch.load(Ordering::Acquire);
+        let frame = VideoFrame {
+            width: target.0,
+            height: target.1,
+            pixels: Vec::new(),
+            picture: true,
+            native: true,
+        };
+        if frames.send(epoch, (generation, Ok(frame))).is_err() {
+            return;
+        }
+    }
 }
 
 /// Renders the current frame into a new packed BGRA frame when libmpv has a
@@ -3029,7 +3276,7 @@ fn start_gpu_backend(api: &Api, handle: *mut c_void, layer: Arc<VideoLayer>) -> 
 
 /// Whether GPU presentation may be tried: `FLICK_PRESENTATION=software`
 /// keeps the software renderer, for comparison and as a way out.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn gpu_presentation_allowed() -> bool {
     !matches!(
         std::env::var("FLICK_PRESENTATION").as_deref(),
@@ -4000,6 +4247,225 @@ mod tests {
         player.set_property("pause", "yes")?;
         wait(&player, &mut frames, (480, 270), second)?;
         player.set_property("pause", "no")?;
+        drop(player);
+        Ok(())
+    }
+
+    /// Waits for the next message from a render thread, for at most `within`.
+    fn next_frame(frames: &mut RenderedFrames, within: Duration) -> Option<FrameMessage> {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Ok(message) = frames.try_recv() {
+                return Some(message);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// With libmpv drawing into a window, the render thread reports each
+    /// load's picture once it has settled and the video area has a size,
+    /// once per size, again after being hidden, and never a load's before
+    /// that load's own picture is decoded.
+    #[test]
+    fn window_pictures_are_reported_once_settled_and_per_size() {
+        let shared = Arc::new(RenderShared::default());
+        let (mut sender, mut frames) = rendered_frames();
+        let reporter = {
+            let shared = shared.clone();
+            thread::spawn(move || report_window_pictures(&shared, &mut sender))
+        };
+        let quiet = Duration::from_millis(250);
+        let soon = Duration::from_secs(3);
+        let size = |message: Option<FrameMessage>| {
+            let (generation, frame) = message.expect("A picture was reported");
+            let frame = frame.expect("Reports never fail");
+            assert!(frame.native && frame.picture && frame.pixels.is_empty());
+            (generation, (frame.width, frame.height))
+        };
+
+        shared.generation.store(1, Ordering::Release);
+        shared.update(|state| {
+            state.target = (640, 360);
+            true
+        });
+        assert!(
+            next_frame(&mut frames, quiet).is_none(),
+            "Reported before a picture was decoded"
+        );
+        let decoded = Instant::now();
+        shared.update(|state| {
+            state.decoded = Some((1, decoded));
+            state.redraw = true;
+            true
+        });
+        assert_eq!(size(next_frame(&mut frames, soon)), (1, (640, 360)));
+        assert!(
+            decoded.elapsed() >= WINDOW_PICTURE_SETTLE,
+            "Reported unsettled"
+        );
+
+        // A redraw changes nothing shown; a new size does.
+        shared.update(|state| {
+            state.redraw = true;
+            true
+        });
+        assert!(next_frame(&mut frames, quiet).is_none(), "Reported twice");
+        shared.update(|state| {
+            state.target = (800, 450);
+            true
+        });
+        assert_eq!(size(next_frame(&mut frames, soon)), (1, (800, 450)));
+
+        // Hidden, then shown again at the same size.
+        shared.update(|state| {
+            state.target = (0, 0);
+            true
+        });
+        assert!(
+            next_frame(&mut frames, quiet).is_none(),
+            "Reported while hidden"
+        );
+        shared.update(|state| {
+            state.target = (800, 450);
+            true
+        });
+        assert_eq!(size(next_frame(&mut frames, soon)), (1, (800, 450)));
+
+        // The next load waits for its own picture, not the last one's.
+        shared.generation.store(2, Ordering::Release);
+        shared.update(|state| {
+            state.target = (640, 360);
+            true
+        });
+        assert!(
+            next_frame(&mut frames, quiet).is_none(),
+            "Reported the last load's picture"
+        );
+        shared.update(|state| {
+            state.decoded = Some((
+                2,
+                Instant::now()
+                    .checked_sub(WINDOW_PICTURE_SETTLE)
+                    .unwrap_or_else(Instant::now),
+            ));
+            true
+        });
+        assert_eq!(size(next_frame(&mut frames, soon)), (2, (640, 360)));
+
+        shared.update(|state| {
+            state.stop = true;
+            true
+        });
+        reporter.join().expect("The reporter stops");
+    }
+
+    /// libmpv drawing into a window, with its null output standing in for
+    /// Direct3D 11, which only Windows has: the output opens before any
+    /// video, the player counts it as GPU presentation, and each load's
+    /// picture arrives as a frame without pixels, after its decode.
+    #[test]
+    #[ignore = "requires native libmpv and FLICK_TEST_VIDEO"]
+    fn real_window_output_opens_and_reports_each_picture() -> Result<()> {
+        const NULL: WindowOutput = WindowOutput {
+            name: "null",
+            api: "auto",
+            outputs: "null",
+            hwdec: "auto-copy",
+        };
+        let clip = std::env::var("FLICK_TEST_VIDEO")?;
+        let mut player = Player::new()?;
+        let mut frames = player.start_window_output(1, NULL)?;
+        ensure!(player.gpu_presentation(), "Not counted as GPU presentation");
+        ensure!(
+            player.renderer.is_null(),
+            "The software renderer is still there"
+        );
+        assert_eq!(player.property("current-vo").as_deref(), Some("null"));
+        assert_eq!(player.property("wid").as_deref(), Some("1"));
+        assert_eq!(player.property("input-cursor").as_deref(), Some("no"));
+        let wait = |player: &Player, frames: &mut RenderedFrames| -> Result<u64> {
+            let generation = player.frame_generation();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                for event in player.poll_events() {
+                    if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
+                        bail!("{error}");
+                    }
+                }
+                player.set_render_target(640, 360);
+                if let Some((tag, frame)) = next_frame(frames, Duration::from_millis(10)) {
+                    let frame = frame.map_err(anyhow::Error::msg)?;
+                    ensure!(frame.native && frame.picture && frame.pixels.is_empty());
+                    ensure!(
+                        player.decoded_at.get().is_some(),
+                        "Reported before the picture was decoded"
+                    );
+                    if tag == generation {
+                        return Ok(tag);
+                    }
+                }
+                ensure!(Instant::now() < deadline, "No picture reported");
+            }
+        };
+        player.load(&clip)?;
+        let first = wait(&player, &mut frames)?;
+        player.load(&clip)?;
+        let second = wait(&player, &mut frames)?;
+        ensure!(
+            second > first,
+            "The second load kept the first's generation"
+        );
+        drop(player);
+        Ok(())
+    }
+
+    /// Where libmpv has no Direct3D 11 output, starting it fails and
+    /// leaves libmpv as it was, and the software renderer that
+    /// [`Player::render_in_background`] makes again draws the video.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    #[ignore = "requires native libmpv and FLICK_TEST_VIDEO"]
+    fn real_window_output_falls_back_to_software_without_direct3d() -> Result<()> {
+        let clip = std::env::var("FLICK_TEST_VIDEO")?;
+        let mut player = Player::new()?;
+        let error = match player.start_window_output(1, DIRECT3D11) {
+            Ok(_) => bail!("Direct3D 11 opened outside Windows"),
+            Err(error) => error,
+        };
+        println!("As expected: {error:#}");
+        ensure!(!player.gpu_presentation(), "Counted as GPU presentation");
+        assert_eq!(player.property("vo").as_deref(), Some("libmpv"));
+        assert_eq!(player.property("force-window").as_deref(), Some("no"));
+        assert_eq!(player.property("wid").as_deref(), Some("-1"));
+        player.create_software_renderer()?;
+        let mut frames =
+            player.start_render_thread(Start::Software(SendPointer(player.renderer)))?;
+        player.load(&clip)?;
+        let generation = player.frame_generation();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            for event in player.poll_events() {
+                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
+                    bail!("{error}");
+                }
+            }
+            player.set_render_target(320, 180);
+            if let Some((tag, frame)) = next_frame(&mut frames, Duration::from_millis(10)) {
+                let frame = frame.map_err(anyhow::Error::msg)?;
+                if tag == generation && frame.picture {
+                    ensure!(!frame.native, "A software frame claimed the GPU");
+                    assert_eq!(frame.pixels.len(), 320 * 180 * 4);
+                    break;
+                }
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "No software frame after the fallback"
+            );
+        }
         drop(player);
         Ok(())
     }

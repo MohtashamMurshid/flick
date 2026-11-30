@@ -3,9 +3,10 @@ name: Windows and Linux packages
 # Builds the Windows zip and the Linux tarball and .deb, and has each packed
 # Flick play a generated video headless with only its own libmpv (Windows)
 # or the system's (Linux). Also reads each desktop accessibility tree from
-# an external client, and on Linux plays the video under a headless Wayland
-# compositor to check it is drawn on the GPU. release.yml builds the same
-# packages for releases.
+# an external client; on Linux it plays the video under a headless Wayland
+# compositor to check it is drawn on the GPU, and on Windows it plays the
+# video on the desktop through libmpv's Direct3D 11 output and captures the
+# screen. release.yml builds the same packages for releases.
 
 on:
   push:
@@ -18,9 +19,12 @@ on:
       - 'apps/desktop/src/smoke.rs' # --smoke-test, which the jobs run
       - 'apps/desktop/src/a11y*.rs'
       - 'apps/desktop/src/a11y_accesskit/**'
+      - 'apps/desktop/src/windows_video.rs' # GPU video on Windows
+      - 'apps/desktop/src/native_video_ui.rs'
       - 'apps/desktop/Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/check-*-accessibility.*'
+      - 'scripts/check-windows-gpu-video.ps1'
       - '.github/workflows/package-windows-linux.yml'
   pull_request:
     paths:
@@ -31,9 +35,12 @@ on:
       - 'apps/desktop/src/smoke.rs'
       - 'apps/desktop/src/a11y*.rs'
       - 'apps/desktop/src/a11y_accesskit/**'
+      - 'apps/desktop/src/windows_video.rs' # GPU video on Windows
+      - 'apps/desktop/src/native_video_ui.rs'
       - 'apps/desktop/Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/check-*-accessibility.*'
+      - 'scripts/check-windows-gpu-video.ps1'
       - '.github/workflows/package-windows-linux.yml'
   workflow_dispatch:
 
@@ -112,6 +119,33 @@ jobs:
           $package = Join-Path $env:RUNNER_TEMP 'flick-uia-package'
           Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
           scripts/check-windows-accessibility.ps1 -Executable (Join-Path $package 'Flick/flick.exe')
+
+      # Plays the test video on the desktop, silently, and fails unless
+      # Flick's log says libmpv presents it through its Direct3D 11 output
+      # (not the software fallback) and the picture is on screen. Captures
+      # the screen with the controls hidden and with the pointer over the
+      # video, so the controls over libmpv's picture can be checked by eye.
+      # Pull requests fail; elsewhere a failure only warns, as above.
+      - name: Check GPU video presentation and capture the screen
+        shell: powershell
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
+        timeout-minutes: 5
+        run: |
+          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
+          $package = Join-Path $env:RUNNER_TEMP 'flick-gpu-package'
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
+          scripts/check-windows-gpu-video.ps1 `
+            -Executable (Join-Path $package 'Flick/flick.exe') `
+            -Video "$env:RUNNER_TEMP/flick-test.mp4" `
+            -OutputDir "$env:RUNNER_TEMP/windows-gpu-video"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-gpu-video
+          path: ${{ runner.temp }}/windows-gpu-video
+          if-no-files-found: warn
+          retention-days: 14
 
       - uses: actions/upload-artifact@v7
         with:

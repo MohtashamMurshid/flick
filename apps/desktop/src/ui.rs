@@ -1674,7 +1674,7 @@ impl Flick {
         bounds: Bounds<Pixels>,
         window: &Window,
     ) {
-        native.place(bounds);
+        native.place(bounds, window.scale_factor());
         if let Some(player) = &self.player {
             player.place_native_picture(window.scale_factor());
         }
