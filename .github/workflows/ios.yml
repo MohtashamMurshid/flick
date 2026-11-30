@@ -1,0 +1,60 @@
+name: iOS simulator
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/ios/**'
+      - 'crates/flick-remote/src/protocol.rs'
+      - 'crates/flick-remote/src/server.rs'
+      - 'crates/flick-remote/src/hls.rs'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'apps/ios/**'
+      - 'crates/flick-remote/src/protocol.rs'
+      - 'crates/flick-remote/src/server.rs'
+      - 'crates/flick-remote/src/hls.rs'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    name: Build and test Flick for iOS
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build for the simulator
+        run: |
+          xcodebuild -version
+          xcodebuild -project apps/ios/Flick.xcodeproj -scheme Flick \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData build
+
+      - name: Run unit tests on an iPhone simulator
+        run: |
+          device=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime, group in reversed(list(devices.items())):
+              if ".iOS-" in runtime:
+                  for device in group:
+                      if device["name"].startswith("iPhone") and device["isAvailable"]:
+                          print(device["udid"])
+                          sys.exit()
+          sys.exit("No available iPhone simulator")
+          ')
+          xcodebuild -project apps/ios/Flick.xcodeproj -scheme Flick \
+            -destination "platform=iOS Simulator,id=$device" \
+            -derivedDataPath build/DerivedData -parallel-testing-enabled NO test

@@ -1,0 +1,69 @@
+{
+  "protocol": 1,
+  "server_name": "Flick iOS Verification",
+  "qualities": [
+    "original",
+    "1080p-high",
+    "1080p",
+    "720p",
+    "480p"
+  ],
+  "capabilities": [],
+  "storage": null,
+  "hardware": null,
+  "videos": [
+    {
+      "id": "ad24c8db73cbf08c7c0fc04cf0883cfea7e1fdb3",
+      "title": "Flick Test S01E02.mp4",
+      "file_name": "Flick Test S01E02.mp4",
+      "size": 2611891,
+      "duration": 24.0,
+      "width": 640,
+      "height": 360,
+      "mime": "video/mp4",
+      "episode": {
+        "show": "Flick Test",
+        "season": 1,
+        "number": 2
+      },
+      "complete": true,
+      "progress": 1.0,
+      "poster": false,
+      "subtitles": [
+        {
+          "index": 0,
+          "file_name": "Flick Test S01E02.en.srt",
+          "language": "en"
+        }
+      ],
+      "embedded_subtitles": [],
+      "audio_tracks": [
+        {
+          "track": 0,
+          "language": null,
+          "title": null,
+          "channels": 1
+        }
+      ],
+      "resume": null
+    },
+    {
+      "id": "ddf6265f3cca7a493d0f02e879fe99a644650631",
+      "title": "Generated Film.mp4",
+      "file_name": "Generated Film.mp4",
+      "size": 2611891,
+      "duration": 0.0,
+      "width": 0,
+      "height": 0,
+      "mime": "video/mp4",
+      "episode": null,
+      "complete": true,
+      "progress": 1.0,
+      "poster": false,
+      "subtitles": [],
+      "embedded_subtitles": [],
+      "audio_tracks": [],
+      "resume": null
+    }
+  ]
+}
