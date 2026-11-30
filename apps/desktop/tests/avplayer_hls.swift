@@ -1,0 +1,50 @@
+// AVPlayer's HTTP loading requires a running main event loop. This test
+// executable runs on the main thread and never creates an AVPlayerLayer.
+import AVFoundation
+import Foundation
+
+func wait(_ label: String, _ player: AVPlayer, _ test: () -> Bool) throws {
+    let deadline = Date().addingTimeInterval(10)
+    while Date() < deadline {
+        if let error = player.currentItem?.error {
+            throw error
+        }
+        if test() {
+            return
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    throw NSError(domain: "FlickAVPlayerHLS", code: 1, userInfo: [
+        NSLocalizedDescriptionKey: "\(label): timed out at \(player.currentTime().seconds)s",
+    ])
+}
+
+func check(url: URL) throws {
+    let item = AVPlayerItem(url: url)
+    let player = AVPlayer(playerItem: item)
+    player.isMuted = true
+    player.play()
+    try wait("ready", player) { item.status == .readyToPlay }
+    try wait("playing", player) { player.currentTime().seconds > 2 }
+    player.pause()
+    let target = item.duration.seconds / 2
+    var completed = false
+    let time = CMTime(seconds: target, preferredTimescale: 600)
+    player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+        completed = finished
+    }
+    try wait("seek to \(target)s", player) {
+        completed && abs(player.currentTime().seconds - target) < 0.5
+    }
+    player.play()
+    try wait("playing after seek", player) { player.currentTime().seconds > target + 1 }
+}
+
+do {
+    for argument in CommandLine.arguments.dropFirst() {
+        try check(url: URL(string: argument)!)
+    }
+} catch {
+    FileHandle.standardError.write(Data("\(error)\n".utf8))
+    exit(1)
+}

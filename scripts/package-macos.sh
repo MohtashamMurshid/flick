@@ -454,6 +454,11 @@ write_info_plist() {
 	<string>Flick plays and shares the videos you choose.</string>
 	<key>NSNetworkVolumesUsageDescription</key>
 	<string>Flick plays and shares the videos you choose.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Flick plays videos on TVs, connects to peers, and forwards its sharing port on your local network.</string>
 	<key>NSBonjourServices</key>

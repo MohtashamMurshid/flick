@@ -1820,7 +1820,10 @@ impl Flick {
             "Playing a local file"
         );
         let loaded = if native {
-            player.load_native(path)
+            player.load_native(path).or_else(|error| {
+                tracing::warn!(%error, "Retrying local playback with libmpv");
+                player.load(&source)
+            })
         } else {
             player.load(&source)
         };

@@ -1,0 +1,422 @@
+//! The ISO BMFF boxes needed by an fMP4 HLS VOD. Media is copied verbatim.
+
+use anyhow::{Context, Result, ensure};
+
+pub const VIDEO_TIMESCALE: u32 = 90_000;
+
+pub struct Video {
+    pub codec: [u8; 4],
+    pub config: Vec<u8>,
+    pub width: u16,
+    pub height: u16,
+    pub pixel_aspect: Option<(u32, u32)>,
+    pub frame_ns: Option<u64>,
+}
+
+pub struct Audio {
+    pub codec: [u8; 4],
+    pub config: Vec<u8>,
+    pub channels: u16,
+    pub rate: u32,
+    pub samples: u32,
+    pub delay: i64,
+}
+
+pub struct Sample {
+    pub data: Vec<u8>,
+    pub pts: i64,
+    pub key: bool,
+}
+
+#[derive(Debug, PartialEq)]
+struct Timing {
+    duration: u32,
+    composition: i32,
+}
+
+pub fn ticks(ns: i64, rate: u32) -> Result<i64> {
+    let scaled = i128::from(ns) * i128::from(rate);
+    Ok(i64::try_from(
+        (scaled + scaled.signum() * 500_000_000) / 1_000_000_000,
+    )?)
+}
+
+/// Assign presentation time slots to samples in decode order. The next
+/// fragment's first slot independently supplies the end of this fragment.
+/// Reordered pictures retain their PTS through signed composition offsets.
+fn video_timing(pts: impl IntoIterator<Item = i64>, end: i64) -> Result<(u64, Vec<Timing>)> {
+    let pts: Vec<_> = pts.into_iter().collect();
+    let mut dts = pts.clone();
+    dts.sort_unstable();
+    let base = u64::try_from(*dts.first().context("Fragment contains no video")?)?;
+    dts.push(end);
+    let timing = pts
+        .into_iter()
+        .zip(dts.windows(2))
+        .map(|(pts, dts)| {
+            ensure!(dts[0] < dts[1], "Video timestamps do not advance");
+            Ok(Timing {
+                duration: u32::try_from(dts[1] - dts[0])?,
+                composition: i32::try_from(pts - dts[0])?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((base, timing))
+}
+
+#[derive(Default)]
+struct Boxes(Vec<u8>);
+
+impl Boxes {
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn zero(&mut self, len: usize) {
+        self.0.resize(self.0.len() + len, 0);
+    }
+
+    fn u16(&mut self, n: u16) {
+        self.bytes(&n.to_be_bytes());
+    }
+
+    fn u32(&mut self, n: u32) {
+        self.bytes(&n.to_be_bytes());
+    }
+
+    fn u64(&mut self, n: u64) {
+        self.bytes(&n.to_be_bytes());
+    }
+
+    fn patch_u32(&mut self, offset: usize, value: u32) {
+        self.0[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+    }
+
+    fn atom(&mut self, kind: &[u8; 4], write: impl FnOnce(&mut Self)) {
+        let start = self.0.len();
+        self.zero(4);
+        self.bytes(kind);
+        write(self);
+        self.patch_u32(start, (self.0.len() - start) as u32);
+    }
+
+    fn full(&mut self, kind: &[u8; 4], version: u8, flags: u32, write: impl FnOnce(&mut Self)) {
+        self.atom(kind, |b| {
+            b.u32(u32::from(version) << 24 | flags);
+            write(b);
+        });
+    }
+
+    fn matrix(&mut self) {
+        for item in [1 << 16, 0, 0, 0, 1 << 16, 0, 0, 0, 1 << 30] {
+            self.u32(item);
+        }
+    }
+}
+
+pub fn init(video: &Video, audio: &Audio) -> Vec<u8> {
+    let mut b = Boxes::default();
+    b.atom(b"ftyp", |b| b.bytes(b"iso6\0\0\0\0iso6mp41"));
+    b.atom(b"moov", |b| {
+        b.full(b"mvhd", 0, 0, |b| {
+            b.zero(8);
+            b.u32(1000);
+            b.u32(0);
+            b.u32(1 << 16);
+            b.u16(1 << 8);
+            b.zero(10);
+            b.matrix();
+            b.zero(24);
+            b.u32(3);
+        });
+        track(b, 1, VIDEO_TIMESCALE, Some(video), |b| {
+            video_entry(b, video)
+        });
+        track(b, 2, audio.rate, None, |b| audio_entry(b, audio));
+        b.atom(b"mvex", |b| {
+            for id in [1, 2] {
+                b.full(b"trex", 0, 0, |b| {
+                    b.u32(id);
+                    b.u32(1);
+                    b.zero(12);
+                });
+            }
+        });
+    });
+    b.0
+}
+
+fn track(
+    b: &mut Boxes,
+    id: u32,
+    timescale: u32,
+    video: Option<&Video>,
+    entry: impl FnOnce(&mut Boxes),
+) {
+    b.atom(b"trak", |b| {
+        b.full(b"tkhd", 0, 7, |b| {
+            b.zero(8);
+            b.u32(id);
+            b.zero(20);
+            b.u16(if video.is_some() { 0 } else { 1 << 8 });
+            b.zero(2);
+            b.matrix();
+            b.u32(video.map_or(0, |v| u32::from(v.width) << 16));
+            b.u32(video.map_or(0, |v| u32::from(v.height) << 16));
+        });
+        b.atom(b"mdia", |b| {
+            b.full(b"mdhd", 0, 0, |b| {
+                b.zero(8);
+                b.u32(timescale);
+                b.u32(0);
+                b.u16(0x55c4); // und
+                b.zero(2);
+            });
+            b.full(b"hdlr", 0, 0, |b| {
+                b.zero(4);
+                b.bytes(if video.is_some() { b"vide" } else { b"soun" });
+                b.zero(13);
+            });
+            b.atom(b"minf", |b| {
+                if video.is_some() {
+                    b.full(b"vmhd", 0, 1, |b| b.zero(8));
+                } else {
+                    b.full(b"smhd", 0, 0, |b| b.zero(4));
+                }
+                b.atom(b"dinf", |b| {
+                    b.full(b"dref", 0, 0, |b| {
+                        b.u32(1);
+                        b.full(b"url ", 0, 1, |_| {});
+                    });
+                });
+                b.atom(b"stbl", |b| {
+                    b.full(b"stsd", 0, 0, |b| {
+                        b.u32(1);
+                        entry(b);
+                    });
+                    for kind in [b"stts", b"stsc", b"stco"] {
+                        b.full(kind, 0, 0, |b| b.u32(0));
+                    }
+                    b.full(b"stsz", 0, 0, |b| b.zero(8));
+                });
+            });
+        });
+    });
+}
+
+fn video_entry(b: &mut Boxes, video: &Video) {
+    b.atom(&video.codec, |b| {
+        b.zero(6);
+        b.u16(1);
+        b.zero(16);
+        b.u16(video.width);
+        b.u16(video.height);
+        b.u32(72 << 16);
+        b.u32(72 << 16);
+        b.zero(4);
+        b.u16(1);
+        b.zero(32);
+        b.u16(24);
+        b.u16(0xffff);
+        let kind = if video.codec == *b"hvc1" {
+            b"hvcC"
+        } else {
+            b"avcC"
+        };
+        b.atom(kind, |b| b.bytes(&video.config));
+        if let Some((horizontal, vertical)) = video.pixel_aspect {
+            b.atom(b"pasp", |b| {
+                b.u32(horizontal);
+                b.u32(vertical);
+            });
+        }
+    });
+}
+
+fn audio_entry(b: &mut Boxes, audio: &Audio) {
+    b.atom(&audio.codec, |b| {
+        b.zero(6);
+        b.u16(1);
+        b.zero(8);
+        b.u16(audio.channels);
+        b.u16(16);
+        b.zero(4);
+        // mdhd and the codec configuration carry rates beyond 16.16 range.
+        b.u32(audio.rate.checked_mul(1 << 16).unwrap_or(0));
+        match &audio.codec {
+            b"mp4a" => b.full(b"esds", 0, 0, |b| {
+                // ES / DecoderConfig / DecoderSpecificInfo / SLConfig.
+                b.descriptor(3, |b| {
+                    b.u16(2);
+                    b.zero(1);
+                    b.descriptor(4, |b| {
+                        b.bytes(&[0x40, 0x15]); // MPEG-4 Audio, audio stream
+                        b.zero(11);
+                        b.descriptor(5, |b| b.bytes(&audio.config));
+                    });
+                    b.descriptor(6, |b| b.bytes(&[2]));
+                });
+            }),
+            b"ac-3" => b.atom(b"dac3", |b| b.bytes(&audio.config)),
+            b"ec-3" => b.atom(b"dec3", |b| b.bytes(&audio.config)),
+            _ => unreachable!(),
+        }
+    });
+}
+
+impl Boxes {
+    fn descriptor(&mut self, tag: u8, write: impl FnOnce(&mut Self)) {
+        self.bytes(&[tag]);
+        let at = self.0.len();
+        self.zero(4);
+        write(self);
+        let size = self.0.len() - at - 4;
+        for (i, shift) in [21, 14, 7, 0].into_iter().enumerate() {
+            self.0[at + i] = ((size >> shift) & 127) as u8 | if shift == 0 { 0 } else { 0x80 };
+        }
+    }
+}
+
+pub fn fragment(
+    sequence: u32,
+    video: &[Sample],
+    video_end: i64,
+    audio: &[Sample],
+    audio_samples: u32,
+) -> Result<Vec<u8>> {
+    let (video_base, timings) = video_timing(video.iter().map(|sample| sample.pts), video_end)?;
+    let audio_base = audio
+        .first()
+        .map(|sample| u64::try_from(sample.pts))
+        .transpose()?;
+    let audio_durations = audio
+        .windows(2)
+        .map(|pair| {
+            let delta = pair[1]
+                .pts
+                .checked_sub(pair[0].pts)
+                .context("Audio timestamp overflow")?;
+            let delta = u32::try_from(delta)?;
+            ensure!(delta > 0, "Audio timestamps do not advance");
+            Ok(delta)
+        })
+        .chain(std::iter::once(Ok(audio_samples)))
+        .collect::<Result<Vec<_>>>()?;
+    let mut b = Boxes::default();
+    let mut video_offset = 0;
+    let mut audio_offset = 0;
+    b.atom(b"moof", |b| {
+        b.full(b"mfhd", 0, 0, |b| b.u32(sequence));
+        track_fragment(b, 1, video_base, |b| {
+            b.full(b"trun", 1, 0x0f01, |b| {
+                b.u32(video.len() as u32);
+                video_offset = b.0.len();
+                b.zero(4);
+                for (sample, timing) in video.iter().zip(timings) {
+                    b.u32(timing.duration);
+                    b.u32(sample.data.len() as u32);
+                    b.u32(if sample.key { 0x0200_0000 } else { 0x0101_0000 });
+                    b.bytes(&timing.composition.to_be_bytes());
+                }
+            });
+        });
+        if let Some(base) = audio_base {
+            track_fragment(b, 2, base, |b| {
+                b.full(b"trun", 0, 0x0301, |b| {
+                    b.u32(audio.len() as u32);
+                    audio_offset = b.0.len();
+                    b.zero(4);
+                    for (sample, duration) in audio.iter().zip(audio_durations) {
+                        b.u32(duration);
+                        b.u32(sample.data.len() as u32);
+                    }
+                });
+            });
+        }
+    });
+    let data_start = b.0.len() + 8;
+    let video_bytes: usize = video.iter().map(|sample| sample.data.len()).sum();
+    b.patch_u32(video_offset, u32::try_from(data_start)?);
+    if audio_base.is_some() {
+        b.patch_u32(audio_offset, u32::try_from(data_start + video_bytes)?);
+    }
+    b.atom(b"mdat", |b| {
+        for sample in video.iter().chain(audio) {
+            b.bytes(&sample.data);
+        }
+    });
+    Ok(b.0)
+}
+
+fn track_fragment(b: &mut Boxes, track: u32, base: u64, trun: impl FnOnce(&mut Boxes)) {
+    b.atom(b"traf", |b| {
+        b.full(b"tfhd", 0, 0x020000, |b| b.u32(track)); // default-base-is-moof
+        b.full(b"tfdt", 1, 0, |b| b.u64(base));
+        trun(b);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boxes_patch_nested_lengths_and_version_flags() {
+        let mut b = Boxes::default();
+        b.atom(b"traf", |b| {
+            b.full(b"tfdt", 1, 0x00_ab_cd, |b| b.u64(0x01_0203_0405))
+        });
+        assert_eq!(
+            b.0,
+            b"\0\0\0\x1ctraf\0\0\0\x14tfdt\x01\x00\xab\xcd\x00\x00\x00\x01\x02\x03\x04\x05"
+        );
+    }
+
+    #[test]
+    fn fragment_offsets_point_to_their_track_payloads() {
+        let video = [Sample {
+            data: vec![1, 2, 3],
+            pts: 0,
+            key: true,
+        }];
+        let audio = [Sample {
+            data: vec![4, 5],
+            pts: 0,
+            key: true,
+        }];
+        let bytes = fragment(1, &video, 3600, &audio, 1024).unwrap();
+        let runs: Vec<_> = bytes
+            .windows(4)
+            .enumerate()
+            .filter_map(|(at, tag)| (tag == b"trun").then_some(at))
+            .collect();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(
+            bytes[runs[0] + 4],
+            1,
+            "Video composition offsets are signed"
+        );
+        let offset =
+            |at: usize| u32::from_be_bytes(bytes[at + 12..at + 16].try_into().unwrap()) as usize;
+        let (video_at, audio_at) = (offset(runs[0]), offset(runs[1]));
+        assert_eq!(&bytes[video_at - 4..video_at], b"mdat");
+        assert_eq!(&bytes[video_at..audio_at], &video[0].data);
+        assert_eq!(&bytes[audio_at..], &audio[0].data);
+    }
+
+    #[test]
+    fn reordered_video_keeps_pts_and_adjacent_decode_times_match() {
+        let (base, first) = video_timing([0, 120, 40, 80], 165).unwrap();
+        let (next, second) = video_timing([165, 300, 200, 240], 350).unwrap();
+        assert_eq!(
+            first.iter().map(|t| t.composition).collect::<Vec<_>>(),
+            [0, 80, -40, -40]
+        );
+        assert_eq!(
+            base + first.iter().map(|t| u64::from(t.duration)).sum::<u64>(),
+            next
+        );
+        assert_eq!(second.last().unwrap().duration, 50);
+        assert!(video_timing([0, 0], 40).is_err());
+    }
+}
