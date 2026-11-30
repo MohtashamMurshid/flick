@@ -485,29 +485,11 @@ impl Remux {
                     .map(|sample| (sample.pts + i64::from(last)) * NS / rate),
             );
         }
-        // Decoded sound's decoder only runs forward, so its packets' times
-        // stand in: the start of the last packet that starts in the
-        // segment (the end, for constant-rate AVI), which leaves out at
-        // most that packet's sound.
+        // Decoded sound's decoder only runs forward, so its packets stand
+        // in; see `packets_end`.
         let cuts = self.demux.cuts();
         let span = cuts[number]..cuts.get(number + 1).copied().unwrap_or(i64::MAX);
-        let times: Vec<i64> = read
-            .audio
-            .iter()
-            .filter_map(|unit| match unit.stamp {
-                Stamp::Frame(ns) => Some(ns),
-                Stamp::Byte(ns, per_byte) => Some(ns + (unit.data.len() as f64 * per_byte) as i64),
-                Stamp::Follows => None,
-            })
-            .collect();
-        match times.iter().copied().filter(|ns| span.contains(ns)).max() {
-            Some(last) => Some(Some(last)),
-            // No sound here only when every timed packet came before it.
-            None if times.len() == read.audio.len() && times.iter().all(|&ns| ns < span.start) => {
-                Some(None)
-            }
-            None => None,
-        }
+        packets_end(&read.audio, span)
     }
 
     pub fn has_video(&self) -> bool {
@@ -1095,6 +1077,44 @@ fn snap(pts: i64, origin: i64, samples: u32, rate: i64) -> i64 {
     }
 }
 
+/// Where a segment's sound ends, in ns, from its audio packets alone, for
+/// sound whose decoder only runs forward: `Some(None)` when none of it
+/// plays in `span`, `None` when the packets can't tell. Packets without a
+/// time of their own (a PES without a PTS) follow the last timed one, and
+/// last as long as their bytes take at the rate between the timed packets
+/// read; with a single timed packet, its start is the end, leaving out at
+/// most the packets after it.
+fn packets_end(units: &[Unit], span: std::ops::Range<i64>) -> Option<Option<i64>> {
+    if units.is_empty() {
+        return Some(None);
+    }
+    // Each packet's start, where known, and where its bytes begin.
+    let mut offset = 0;
+    let mut timed = Vec::new();
+    let mut constant = None;
+    for unit in units {
+        match unit.stamp {
+            Stamp::Frame(ns) => timed.push((offset, ns)),
+            Stamp::Byte(ns, per_byte) => {
+                timed.push((offset, ns));
+                constant = Some(per_byte);
+            }
+            Stamp::Follows => {}
+        }
+        offset += unit.data.len();
+    }
+    let &(last_offset, last) = timed.last()?;
+    let per_byte = constant.or_else(|| {
+        let &(first_offset, first) = timed.first()?;
+        (last_offset > first_offset && last > first)
+            .then(|| (last - first) as f64 / (last_offset - first_offset) as f64)
+    });
+    let end = per_byte.map_or(last, |per_byte| {
+        last + ((offset - last_offset) as f64 * per_byte) as i64
+    });
+    Some((end > span.start).then_some(end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1436,5 +1456,55 @@ mod tests {
         assert_eq!(kept(Some(100)), [3, 4, 5]);
         assert_eq!(kept(None), [1, 2, 3, 4, 5]);
         assert_eq!(kept(Some(121)), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn decoded_sound_ends_after_its_untimed_packets() {
+        let unit = |stamp, bytes: usize| Unit {
+            data: vec![0; bytes],
+            stamp,
+            key: true,
+        };
+        let ms = |ms: i64| ms * 1_000_000;
+        // 1 KB a packet, 10 ms apart: two untimed packets after the last
+        // timed one carry the sound 30 ms past its start.
+        let units = [
+            unit(Stamp::Frame(ms(4000)), 1000),
+            unit(Stamp::Frame(ms(4010)), 1000),
+            unit(Stamp::Follows, 1000),
+            unit(Stamp::Follows, 1000),
+        ];
+        assert_eq!(
+            packets_end(&units, ms(4000)..ms(8000)),
+            Some(Some(ms(4040)))
+        );
+        // Sound that stopped before the segment.
+        assert_eq!(packets_end(&units, ms(4100)..ms(8000)), Some(None));
+        // No packets at all: no sound.
+        assert_eq!(packets_end(&[], ms(0)..ms(4000)), Some(None));
+        // Only untimed packets: can't tell.
+        assert_eq!(
+            packets_end(&[unit(Stamp::Follows, 1000)], ms(0)..ms(4000)),
+            None
+        );
+        // One timed packet and no rate: its start.
+        assert_eq!(
+            packets_end(
+                &[
+                    unit(Stamp::Frame(ms(5000)), 1000),
+                    unit(Stamp::Follows, 1000)
+                ],
+                ms(4000)..ms(8000)
+            ),
+            Some(Some(ms(5000)))
+        );
+        // Constant-rate AVI: to the end of the last packet's bytes.
+        assert_eq!(
+            packets_end(
+                &[unit(Stamp::Byte(ms(6000), 10_000.), 1000)],
+                ms(4000)..ms(8000)
+            ),
+            Some(Some(ms(6010)))
+        );
     }
 }
