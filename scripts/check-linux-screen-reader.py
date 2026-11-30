@@ -6,9 +6,10 @@ is:
     xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- \\
         python3 check-linux-screen-reader.py /usr/bin/flick VIDEO OUT_DIR
 
-Orca runs with no speech server, so nothing is spoken aloud: it logs each
-utterance as "SPEECH OUTPUT: '...'" instead, which this script records the
-moment Orca says it. Flick starts on a throwaway profile whose library holds
+Orca runs with no speech server, so nothing is spoken aloud. Its debug log
+records each utterance as "SPEECH OUTPUT: '...'" (Orca 46 to 50 alike), and
+this script reads them the moment Orca says them. Flick starts on a
+throwaway profile whose library holds
 VIDEO, titled "Screen reader test". The script then uses Flick through the
 keyboard (xdotool), as a blind user would, and listens after each key:
 
@@ -23,13 +24,12 @@ keyboard (xdotool), as a blind user would, and listens after each key:
    Orca must say "Playing".
 
 OUT_DIR gets speech.txt (every utterance in order), transcript.txt (each key
-and what followed it), Orca's debug log, Flick's logs, and a screenshot at
-the end. A failure prints the transcript, the end of Orca's log, and
+and what followed it), Orca's debug log and output, Flick's logs, and a
+screenshot at the end. A failure prints the transcript, the end of Orca's log, and
 Flick's AT-SPI tree.
 """
 
 import json
-import logging
 import os
 from pathlib import Path
 import re
@@ -51,25 +51,28 @@ class Failure(Exception):
     pass
 
 
-def run_orca(speech_log, args):
-    """Runs Orca in this process with each utterance also logged to a file.
+def run_orca(debug_log):
+    """Runs Orca in this process with its debug log written line by line.
 
-    Orca's debug file is block-buffered, but with no speech server it also
-    logs utterances to its "speech" logger, which this handler writes and
-    flushes line by line.
+    `orca --debug-file` opens the log block-buffered, so the last utterance
+    could sit unwritten until more is logged. Opening it here, line-buffered,
+    before Orca starts (and not passing --debug-file) writes each line as
+    Orca logs it.
     """
-    handler = logging.FileHandler(speech_log, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s.%(msecs)03d %(message)s", "%H:%M:%S"))
-    logging.getLogger("speech").addHandler(handler)
-    sys.argv = ["orca", *args]
+    from orca import debug
+
+    debug.debugLevel = debug.LEVEL_INFO
+    debug.debugFile = open(debug_log, "w", encoding="utf-8", buffering=1)
+    sys.argv = ["orca"]
     runpy.run_path(shutil.which("orca") or "/usr/bin/orca", run_name="__main__")
 
 
-SPOKEN = re.compile(r"^\S+ SPEECH OUTPUT: '(.*)'(?: (?:None|\{.*\}|\[.*\]))?$")
+SPOKEN = re.compile(r"^\S+ - SPEECH OUTPUT: '(.*)'(?: (?:None|\{.*\}|\[.*\]))?$")
 
 
 def utterance(line):
-    """The text of one logged "SPEECH OUTPUT: 'text' voice" line, or None."""
+    """The text of one "HH:MM:SS.ffffff - SPEECH OUTPUT: 'text' voice" line
+    of Orca's debug log, or None."""
     match = SPOKEN.match(line.rstrip("\n"))
     return match.group(1).strip() if match else None
 
@@ -285,7 +288,6 @@ def stop(process, name):
 def main(executable, video, out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    speech_log = out / "speech.log"
     orca_log = out / "orca-debug.log"
     work = Path(tempfile.mkdtemp(prefix="flick-orca-"))
     # Turn AT-SPI on before Flick starts, as check-linux-accessibility.py does.
@@ -295,12 +297,16 @@ def main(executable, video, out):
          "org.a11y.Status", "IsEnabled", "<true>"],
         check=True, timeout=10,
     )
+    for folder in ("config", "data"):
+        (work / folder).mkdir()
     orca_env = {
         **os.environ,
         # No speech server: an address nothing listens on, and a spawn
         # command that fails, so speech-dispatcher never starts.
         "SPEECHD_ADDRESS": f"unix_socket:{work / 'no-speech-dispatcher'}",
         "SPEECHD_CMD": "/bin/false",
+        # Orca's default settings, as a new user has them, kept in memory.
+        "GSETTINGS_BACKEND": "memory",
         "XDG_CONFIG_HOME": str(work / "config"),
         "XDG_DATA_HOME": str(work / "data"),
     }
@@ -309,14 +315,10 @@ def main(executable, video, out):
     status = 1
     try:
         orca = subprocess.Popen(
-            [sys.executable, os.path.abspath(__file__), "--run-orca", str(speech_log), "--",
-             "--debug-file", str(orca_log), "--user-prefs", str(work / "orca"),
-             # Braille and sounds off; key echo off, so the log is what
-             # Flick exposes, not the keys pressed.
-             "--disable", "braille,braille-monitor,sound,key-echo"],
+            [sys.executable, os.path.abspath(__file__), "--run-orca", str(orca_log)],
             env=orca_env, stdout=open(out / "orca-stdout.log", "w"), stderr=subprocess.STDOUT,
         )
-        speech = Speech(speech_log)
+        speech = Speech(orca_log)
         if speech.wait_for(lambda s: "Screen reader on" in s, 60) is None:
             raise Failure("Orca didn't start (it never said 'Screen reader on')")
         print("Orca is running.", flush=True)
@@ -354,7 +356,7 @@ def main(executable, video, out):
         stop(orca, "Orca")
         if session is not None:
             (out / "transcript.txt").write_text("\n".join(session.transcript) + "\n", encoding="utf-8")
-        speech = Speech(speech_log)
+        speech = Speech(orca_log)
         speech.poll()
         (out / "speech.txt").write_text("\n".join(speech.heard) + "\n", encoding="utf-8")
         print("--- Everything Orca said", flush=True)
@@ -373,8 +375,8 @@ def main(executable, video, out):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 3 and sys.argv[1] == "--run-orca" and sys.argv[3] == "--":
-        run_orca(sys.argv[2], sys.argv[4:])
+    if len(sys.argv) == 3 and sys.argv[1] == "--run-orca":
+        run_orca(sys.argv[2])
     elif len(sys.argv) == 4:
         sys.exit(main(*sys.argv[1:]))
     else:

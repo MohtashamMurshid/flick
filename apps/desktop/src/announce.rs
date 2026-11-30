@@ -228,7 +228,11 @@ fn is_orca(command_line: &[u8]) -> bool {
             .unwrap_or_default()
             .to_vec()
     };
-    let mut words = command_line.split(|&b| b == 0).filter(|w| !w.is_empty());
+    // `setproctitle` may pad the title it writes over the arguments.
+    let mut words = command_line
+        .split(|&b| b == 0)
+        .map(<[u8]>::trim_ascii)
+        .filter(|w| !w.is_empty());
     match words.next().map(base) {
         Some(first) if first == b"orca" => true,
         Some(first) if first.starts_with(b"python") => {
@@ -339,6 +343,7 @@ mod tests {
         assert!(is_orca(b"/usr/bin/orca\0"));
         assert!(is_orca(b"/usr/bin/python3\0/usr/bin/orca\0--debug\0"));
         assert!(is_orca(b"python3.12\0orca\0"));
+        assert!(is_orca(b"orca      \0\0\0"));
         assert!(!is_orca(b"/usr/bin/python3\0/usr/bin/orca-dm\0"));
         assert!(!is_orca(b"/usr/bin/flick\0orca\0"));
         assert!(!is_orca(b"/opt/orca/bin/orca_6\0"));

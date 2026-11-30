@@ -375,7 +375,7 @@ jobs:
         run: |
           sudo apt-get install --no-install-recommends -y \
             orca at-spi2-core dbus-daemon imagemagick libglib2.0-bin mesa-vulkan-drivers python3-pyatspi xauth xdotool xvfb
-          orca --version
+          dpkg-query -W orca
           # Two minutes long, so it plays on through every step.
           ffmpeg -hide_banner -loglevel warning -nostdin -n -f lavfi -i 'testsrc2=size=1280x720:rate=30:duration=120' \
             -c:v libx264 -preset veryfast -pix_fmt yuv420p -an "$RUNNER_TEMP/screen-reader-test.mp4"
