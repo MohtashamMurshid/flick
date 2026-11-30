@@ -6,6 +6,53 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Desktop translation review on 2026-11-30
+
+Matched 1,330 English catalog keys to their Rust usage and corrected 2,781
+translations on `t3/fix-desktop-ui-translations`, based on `24fa9a2`. The
+counts measure changed catalog values and include terminology and typography
+corrections.
+
+| Language | Entries corrected |
+| --- | ---: |
+| Spanish (`es`) | 274 |
+| French (`fr`) | 447 |
+| German (`de`) | 283 |
+| Brazilian Portuguese (`pt-BR`) | 232 |
+| Italian (`it`) | 228 |
+| Japanese (`ja`) | 279 |
+| Simplified Chinese (`zh-Hans`) | 258 |
+| Korean (`ko`) | 243 |
+| Russian (`ru`) | 254 |
+| Dutch (`nl`) | 283 |
+
+The review corrected device playback, seeking, subtitle and audio delay,
+video adjustments, and sleep timer commands. It also corrected disk-space
+and storage-volume messages, file-removal instructions, TV series labels,
+torrent seeding, remote-library pairing, and copy placement. Menu wording,
+media terminology, and locale punctuation were brought into line with their
+use in the interface.
+
+Checks ran on Apple silicon macOS 27.2 with Rust 1.99.0.
+
+- `cargo test --locked --features runtime-shaders -p flick i18n` passed all
+  four desktop localization tests, including exact coverage and numbered
+  placeholders. An additional catalog comparison checked duplicate keys,
+  shortcut literals, format names, URLs, and mpv option examples.
+- `cargo fmt --all -- --check` and `git diff --check` passed.
+- `cargo build --locked --features runtime-shaders -p flick` passed as a
+  development desktop build.
+- A temporary startup driver in a separate source copy opened Settings and
+  the Video and Audio & Subtitles player popovers in German and Korean at
+  1100 × 740 with isolated profiles and a generated local clip. The visible
+  labels fit and the option rows wrapped within the popovers. The macOS
+  session was locked, so these captures verify layout only. Interactive
+  playback and backend transfers were unverified in this review.
+
+The queued-download notifications still interpolate the English words
+`download` or `downloads` in `replay_notification`. Fixing that requires a
+source change. This revision covers the catalog values.
+
 ### Desktop interface localization on 2026-11-30
 
 Checks ran on Apple silicon macOS 27.2 with Rust 1.99.0 on
