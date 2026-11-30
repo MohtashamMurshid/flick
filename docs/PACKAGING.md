@@ -78,6 +78,12 @@ Exactly one complete notarization set, or none, must be present. Partial or conf
 
 Apple documents that the hardened runtime makes dyld ignore `DYLD_*` variables. dyld is also expected to restrict a bare-name `dlopen` to the fallback directory `/usr/lib` in such a process. If so, the bundled copy is found before the Homebrew paths. That restriction comes from dyld's handling of restricted processes, not from Apple's documentation, and it has not been observed for Flick. On an Intel Mac with Homebrew mpv in `/usr/local/lib`, a process without the hardened runtime could load that copy first. With a Developer ID signature, library validation would reject Homebrew's ad-hoc-signed copy, and the loader would move on. `apps/desktop/src/playback.rs` was not changed. Listing `../Frameworks` first on macOS would remove the ambiguity; that is a small follow-up. CI proves the bundled copy loads by hiding Homebrew's libraries before running the smoke test.
 
+### How Flick finds libavcodec
+
+AVFoundation can't play some audio in MKV and WebM files (DTS, TrueHD, Vorbis, MPEG Layer II), so Flick decodes it with libavcodec, which ships in `Contents/Frameworks` because libmpv links it. `apps/desktop/src/ffmpeg_rt.rs` loads `libavcodec.63.dylib` at run time, trying the folder of `FLICK_MPV_LIBRARY`, then `../Frameworks/` and the folder beside the executable, then the bare name, and finally `/opt/homebrew/lib` and `/usr/local/lib`: the copy libmpv uses comes first. It reaches libavutil through libavcodec's own handle, so both always come from the same build. Nothing new is bundled.
+
+The binding reads a few fields of FFmpeg's public structures directly, which are fixed only within a major version, so it refuses anything but libavcodec 63 and libavutil 61 (FFmpeg 9). Those files then play through libmpv, as before. A bundle built against another FFmpeg major needs the offsets in `ffmpeg_rt.rs` updated; `cargo test -p flick --features runtime-shaders -- --ignored real_offsets_match_the_headers` compares them with the headers in `FFMPEG_INCLUDE` (default `/opt/homebrew/include`).
+
 ### Minimum macOS and architecture
 
 Homebrew bottles are built for one macOS release. Their `LC_BUILD_VERSION` minimum is usually that release, so a DMG built from Homebrew on macOS 15 requires macOS 15 or later. The script reports which library sets the minimum. Supporting older systems needs libmpv and its dependencies built with an older `MACOSX_DEPLOYMENT_TARGET`.
