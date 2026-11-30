@@ -69,6 +69,8 @@ mod video_geometry;
 mod video_wall;
 mod web_remote;
 mod window_ext;
+#[cfg(target_os = "windows")]
+mod windows_video;
 
 use gpui::{
     App, AppContext, Application, Bounds, KeyBinding, WindowBackgroundAppearance, WindowBounds,

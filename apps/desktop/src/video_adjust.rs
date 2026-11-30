@@ -7,13 +7,14 @@
 //!
 //! - **AVFoundation** (macOS, see `video_geometry`): Core Animation
 //!   places the picture and applies the supported Core Image filters.
-//! - **GPU presentation** (macOS, see `gpu_present`): libmpv's OpenGL
-//!   renderer applies the color equalizer, rotation (`video-rotate`), crop
-//!   (`video-crop`), zoom, and pan itself, and the effects, flip, and mirror
-//!   are small GLSL shaders at its `OUTPUT` hook, after scaling and before
-//!   subtitles, so they cost a little GPU time at the window's size and
-//!   leave subtitles readable. Decoded frames never leave the GPU, except
-//!   for deinterlacing with an FFmpeg filter other than VideoToolbox's own.
+//! - **GPU presentation** (macOS, see `gpu_present`, and Windows, see
+//!   `windows_video`): libmpv's OpenGL or Direct3D 11 renderer applies the
+//!   color equalizer, rotation (`video-rotate`), crop (`video-crop`),
+//!   zoom, and pan itself, and the effects, flip, and mirror are small GLSL
+//!   shaders at its `OUTPUT` hook, after scaling and before subtitles, so
+//!   they cost a little GPU time at the window's size and leave subtitles
+//!   readable. Decoded frames never leave the GPU, except for deinterlacing
+//!   with an FFmpeg filter other than the GPU's own (`GPU_DEINTERLACER`).
 //! - **Software presentation**: libmpv's software renderer
 //!   (`video/out/libmpv_sw.c`) has no color equalizer and does not rotate;
 //!   `vo_libmpv` declares `VO_CAP_ROTATE90`, so mpv never inserts a rotation
@@ -104,6 +105,13 @@ impl Zoom {
     }
 }
 
+/// The GPU deinterlacing filter for GPU-decoded frames: VideoToolbox's
+/// Yadif, or on Windows Direct3D 11's video processor.
+#[cfg(not(target_os = "windows"))]
+const GPU_DEINTERLACER: &str = "yadif_videotoolbox";
+#[cfg(target_os = "windows")]
+const GPU_DEINTERLACER: &str = "d3d11vpp=deint=yes";
+
 /// Deinterlacing, as in VLC's Deinterlace menu.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Deinterlace {
@@ -111,7 +119,8 @@ pub enum Deinterlace {
     Off,
     /// Only frames flagged as interlaced, with libmpv's choice of filter.
     Auto,
-    /// VideoToolbox's own Yadif, on the GPU; only with GPU decoding.
+    /// The GPU's own deinterlacer, [`GPU_DEINTERLACER`]; only with GPU
+    /// decoding.
     Gpu,
     /// Yadif at the frame rate.
     Yadif,
@@ -167,7 +176,7 @@ impl Deinterlace {
     fn filter(self) -> Option<&'static str> {
         match self {
             Self::Off | Self::Auto => None,
-            Self::Gpu => Some("yadif_videotoolbox"),
+            Self::Gpu => Some(GPU_DEINTERLACER),
             Self::Yadif => Some("yadif"),
             Self::Yadif2x => Some("yadif=mode=send_field"),
             Self::Bwdif => Some("bwdif"),
@@ -1358,13 +1367,13 @@ mod tests {
             property(&properties, "vf"),
             "fieldmatch,yadif=deint=interlaced,decimate"
         );
-        // VideoToolbox's deinterlacer needs GPU frames, so the software
+        // The GPU's deinterlacer needs GPU frames, so the software
         // renderer, which decodes into memory, leaves it out.
         adjust.deinterlace = Deinterlace::Gpu;
         assert_eq!(adjust.filters(0), "transpose=clock");
         assert_eq!(
             property(&adjust.properties(gpu((720, 480))), "vf"),
-            "yadif_videotoolbox"
+            GPU_DEINTERLACER
         );
     }
 
