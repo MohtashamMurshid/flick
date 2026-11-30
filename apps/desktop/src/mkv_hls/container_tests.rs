@@ -582,6 +582,100 @@ fn real_avplayer_plays_and_switches_decoded_audio() -> Result<()> {
     Ok(())
 }
 
+/// Without video, for files whose video Flick decodes itself, AVPlayer
+/// plays, seeks and resumes the sound alone: the interlaced fixtures, and
+/// the decoded ones, switching between the audio renditions of those with
+/// several tracks with the default rendition as the variant. A recording
+/// whose sound stops early plays to where it stops: AVPlayer stalls on a
+/// fragment without sound.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "drives macOS AVPlayer in real time on generated TS, M2TS, AVI and MKV files with libavcodec 63"]
+fn real_avplayer_plays_sound_alone_when_flick_decodes_the_video() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let tester = super::tests::compile_avplayer_tester(folder.path())?;
+    let video = folder.path().join("video.mkv");
+    source_video(&video)?;
+    let mut paths: Vec<PathBuf> = interlaced_fixtures(folder.path())?
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| !path.to_string_lossy().ends_with("lpcm.vob"))
+        .collect();
+    paths.extend(
+        decoded_fixtures(folder.path(), &video)?
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|extension| extension != "mkv")),
+    );
+    // 12 s of picture with 7.9 s of sound, cut every 4 s.
+    let short = folder.path().join("short-sound.ts");
+    ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=720x576:r=50,tinterlace=mode=interleave_top,setfield=tff,format=yuv420p",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=7.9",
+            "-t",
+            "12",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-x264opts",
+            "tff=1:interlaced=1",
+            "-g",
+            "50",
+            "-c:a",
+            "aac",
+        ],
+        &short,
+    )?;
+    paths.push(short.clone());
+    let mut switched = 0;
+    for path in paths {
+        let mut local = Local::open(&path)?;
+        let picture = local.duration();
+        local.without_video();
+        ensure!(!local.has_video(), "{}: still has video", path.display());
+        if path == short {
+            ensure!(
+                picture > 11.5 && (7.9..=10.).contains(&local.duration()),
+                "{}: {picture:.2} s of picture, served {:.2} s",
+                path.display(),
+                local.duration()
+            );
+        }
+        let server = Server::start(local)?;
+        let play = Command::new(&tester)
+            .arg("--audio-only")
+            .arg(server.url())
+            .output()?;
+        ensure!(
+            play.status.success(),
+            "{}: {}",
+            path.display(),
+            String::from_utf8_lossy(&play.stderr)
+        );
+        let requests = server.audio_requests();
+        ensure!(
+            requests.iter().all(|&count| count > 0),
+            "{}: renditions asked for {requests:?}",
+            path.display()
+        );
+        switched += usize::from(requests.len() > 1);
+        eprintln!(
+            "{}: {} {requests:?}",
+            path.display(),
+            String::from_utf8_lossy(&play.stdout).trim()
+        );
+    }
+    ensure!(switched > 0, "No fixture had several audio tracks");
+    Ok(())
+}
+
 /// Every fragment, last first, decodes after the init segment alone.
 fn check_fragments(path: &Path, folder: &Path) -> Result<()> {
     let mut local = Local::open(path).with_context(|| path.display().to_string())?;
@@ -670,10 +764,72 @@ fn fixture_folder_remuxes_and_plays() -> Result<()> {
                 if let Err(error) = check_avplayer(&tester, &path) {
                     failures.push(format!("{error:#}"));
                 }
+                if let Err(error) = check_own_decoder(&tester, &path, local) {
+                    failures.push(format!("{}: {error:#}", path.display()));
+                }
             }
         }
     }
     ensure!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+/// For interlaced H.264, which Flick decodes itself: every segment decodes
+/// in order with libavcodec, a picture per frame, and AVPlayer plays the
+/// sound alone.
+#[cfg(target_os = "macos")]
+fn check_own_decoder(tester: &Path, path: &Path, mut local: Local) -> Result<()> {
+    let Some(("h264", extradata)) = local.video_decoder() else {
+        return Ok(());
+    };
+    if !local.interlaced() {
+        return Ok(());
+    }
+    let mut decoder = crate::ffmpeg_rt::Decoder::video("h264", &extradata)?;
+    let (mut times, mut fields, mut size) = (Vec::new(), 0, (0, 0));
+    for number in 0..local.cuts().len() {
+        for (pts, data) in local.video_frames(number)? {
+            decoder.send(Some(&data), Some(pts))?;
+            while let Some(picture) = decoder.receive_picture()? {
+                fields += usize::from(picture.interlaced);
+                size = (picture.width, picture.height);
+                times.push(picture.pts.context("No time")?);
+            }
+        }
+    }
+    decoder.send(None, None)?;
+    while let Some(picture) = decoder.receive_picture()? {
+        fields += usize::from(picture.interlaced);
+        times.push(picture.pts.context("No time")?);
+    }
+    let frame = (local.fps() > 0.).then(|| (1e9 / local.fps()) as i64);
+    ensure!(times.len() > 1, "No pictures");
+    ensure!(
+        times.windows(2).all(|pair| pair[1] > pair[0]),
+        "Pictures out of order"
+    );
+    let span = (times[times.len() - 1] - times[0]) as f64 / 1e9;
+    eprintln!(
+        "{}: Flick's decoder gave {} {}×{} pictures over {span:.2} s ({} as fields, frame {:?} ns)",
+        path.display(),
+        times.len(),
+        size.0,
+        size.1,
+        fields,
+        frame
+    );
+    let mut sound = Local::open(path)?;
+    sound.without_video();
+    let server = Server::start(sound)?;
+    let play = Command::new(tester)
+        .arg("--audio-only")
+        .arg(server.url())
+        .output()?;
+    ensure!(
+        play.status.success(),
+        "sound alone: {}",
+        String::from_utf8_lossy(&play.stderr)
+    );
     Ok(())
 }
 
@@ -960,6 +1116,87 @@ fn real_mpeg2_and_interlaced_files_remux_to_fragments_that_decode_alone() -> Res
         );
         drop(local);
         check_fragments(&path, folder.path())?;
+    }
+    Ok(())
+}
+
+/// Each fixture's video, as AVPlayer gets it, decodes with libavcodec to
+/// whole 720×576 frames flagged as fields when interlaced, in
+/// presentation order a frame apart, before and after a flush: what
+/// Flick's own decoder (`av_software_video`) shows.
+#[test]
+#[ignore = "generates MPEG-2 and interlaced H.264 with FFmpeg 9 and decodes them with libavcodec 63 (set FLICK_MPV_LIBRARY beside it)"]
+fn real_interlaced_video_decodes_with_libavcodec() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    for (path, interlaced) in interlaced_fixtures(folder.path())? {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with("lpcm") {
+            continue;
+        }
+        let mut local = Local::open(&path).with_context(|| name.to_string())?;
+        let (decoder_name, extradata) = local.video_decoder().context("No decoder")?;
+        let mut decoder = crate::ffmpeg_rt::Decoder::video(decoder_name, &extradata)?;
+        let segments = local.cuts().len();
+        ensure!(segments >= 2, "{name}: {segments} segments");
+        let decode = |decoder: &mut crate::ffmpeg_rt::Decoder,
+                      frames: Vec<(i64, Vec<u8>)>,
+                      times: &mut Vec<i64>|
+         -> Result<()> {
+            let mut receive = |decoder: &mut crate::ffmpeg_rt::Decoder| -> Result<()> {
+                while let Some(picture) = decoder.receive_picture()? {
+                    ensure!(
+                        (picture.width, picture.height) == (720, 576),
+                        "{name}: {}×{}",
+                        picture.width,
+                        picture.height
+                    );
+                    ensure!(
+                        picture.interlaced == interlaced,
+                        "{name}: interlaced {}",
+                        picture.interlaced
+                    );
+                    times.push(picture.pts.context("No time")?);
+                }
+                Ok(())
+            };
+            for (pts, data) in frames {
+                decoder.send(Some(&data), Some(pts))?;
+                receive(decoder)?;
+            }
+            decoder.send(None, None)?;
+            receive(decoder)
+        };
+        let mut times = Vec::new();
+        for number in 0..segments {
+            let frames = local.video_frames(number)?;
+            decoder.flush();
+            decode(&mut decoder, frames, &mut times)?;
+        }
+        // 10 s at 25 frames a second; an open GOP's leading pictures are
+        // left out at each cut, as in the fragments.
+        ensure!(
+            (240..=250).contains(&times.len()),
+            "{name}: {} pictures",
+            times.len()
+        );
+        ensure!(
+            times
+                .windows(2)
+                .all(|pair| (40_000_000..=120_000_000).contains(&(pair[1] - pair[0]))),
+            "{name}: times out of order or apart: {times:?}"
+        );
+        // A seek: the second segment again, after a flush, gives the same
+        // pictures.
+        let mut again = Vec::new();
+        decoder.flush();
+        decode(&mut decoder, local.video_frames(1)?, &mut again)?;
+        let cut = local.cuts()[1];
+        let expected: Vec<i64> = times
+            .iter()
+            .copied()
+            .filter(|&time| time >= cut && again.last().is_some_and(|&last| time <= last))
+            .collect();
+        ensure!(again == expected, "{name}: {again:?} against {expected:?}");
     }
     Ok(())
 }

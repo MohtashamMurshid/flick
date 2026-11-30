@@ -687,8 +687,10 @@ fn playlist(cuts: &[i64], end: i64, prefix: &str) -> String {
 }
 
 /// A multivariant playlist: the video, and each audio track as an
-/// alternate rendition AVPlayer can switch to, in order.
-fn master(renditions: &[Rendition], bitrate: f64) -> String {
+/// alternate rendition AVPlayer can switch to, in order. Without video,
+/// the variant is the default rendition's own playlist, as Apple's HLS
+/// authoring specification allows for audio-only streams.
+fn master(renditions: &[Rendition], bitrate: f64, video: bool) -> String {
     let mut playlist = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
     for (index, rendition) in renditions.iter().enumerate() {
         // A language tag only when it names one: letters, digits and
@@ -710,9 +712,18 @@ fn master(renditions: &[Rendition], bitrate: f64) -> String {
             rendition.id
         );
     }
+    let variant = if video {
+        "video.m3u8".to_owned()
+    } else {
+        let default = renditions
+            .iter()
+            .position(|rendition| rendition.default)
+            .unwrap_or_default();
+        format!("a{default}.m3u8")
+    };
     let _ = writeln!(
         playlist,
-        "#EXT-X-STREAM-INF:BANDWIDTH={},AUDIO=\"audio\"\nvideo.m3u8",
+        "#EXT-X-STREAM-INF:BANDWIDTH={},AUDIO=\"audio\"\n{variant}",
         (bitrate.max(1.) as u64).max(1)
     );
     playlist
@@ -739,12 +750,17 @@ fn renditions_make_a_multivariant_playlist() {
         },
     ];
     assert_eq!(
-        master(&renditions, 4_000_000.4),
+        master(&renditions, 4_000_000.4, true),
         "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n\
          #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"1\",LANGUAGE=\"en-US\",DEFAULT=NO,AUTOSELECT=NO,URI=\"a0.m3u8\"\n\
          #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"3\",DEFAULT=YES,AUTOSELECT=YES,URI=\"a1.m3u8\"\n\
          #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"4\",DEFAULT=NO,AUTOSELECT=NO,URI=\"a2.m3u8\"\n\
          #EXT-X-STREAM-INF:BANDWIDTH=4000000,AUDIO=\"audio\"\nvideo.m3u8\n"
+    );
+    // Without video, the variant is the default rendition's playlist.
+    assert!(
+        master(&renditions, 128_000., false)
+            .ends_with("#EXT-X-STREAM-INF:BANDWIDTH=128000,AUDIO=\"audio\"\na1.m3u8\n")
     );
     let audio = playlist(&[4_000_000_000], 9_500_000_000, "a1-");
     assert!(audio.contains(
@@ -802,6 +818,10 @@ pub trait Source: Send + 'static {
     /// track is in the video's segments.
     fn renditions(&self) -> Vec<Rendition>;
     fn bitrate(&self) -> f64;
+    /// Whether the main playlist carries video.
+    fn has_video(&self) -> bool {
+        true
+    }
     fn init(&mut self, part: Part) -> Result<Vec<u8>>;
     fn fragment(&mut self, part: Part, number: usize) -> Result<Vec<u8>>;
 }
@@ -1009,6 +1029,41 @@ impl Local {
         }
     }
 
+    /// Serves sound alone, for video Flick decodes itself; see
+    /// `packets::Remux::without_video`. Matroska keeps its video.
+    pub fn without_video(&mut self) {
+        if let Self::Packets(remux) = self {
+            remux.without_video();
+        }
+    }
+
+    /// Where each segment starts, in ns; none for Matroska, whose video
+    /// the hardware always decodes.
+    pub fn cuts(&self) -> &[i64] {
+        match self {
+            Self::Mkv(_) => &[],
+            Self::Packets(remux) => remux.cuts(),
+        }
+    }
+
+    /// libavcodec's decoder for the video and its extradata, for video
+    /// Flick can decode itself.
+    pub fn video_decoder(&self) -> Option<(&'static str, Vec<u8>)> {
+        match self {
+            Self::Mkv(_) => None,
+            Self::Packets(remux) => remux.video_decoder(),
+        }
+    }
+
+    /// Segment `number`'s video samples in decode order with their
+    /// presentation times in ns, as AVPlayer gets them.
+    pub fn video_frames(&mut self, number: usize) -> Result<Vec<(i64, Vec<u8>)>> {
+        match self {
+            Self::Mkv(_) => anyhow::bail!("Matroska video isn't decoded by Flick"),
+            Self::Packets(remux) => remux.video_frames(number),
+        }
+    }
+
     pub fn bitrate(&self) -> f64 {
         match self {
             Self::Mkv(mkv) => mkv.bitrate,
@@ -1067,6 +1122,13 @@ impl Source for Local {
 
     fn bitrate(&self) -> f64 {
         Local::bitrate(self)
+    }
+
+    fn has_video(&self) -> bool {
+        match self {
+            Self::Mkv(_) => true,
+            Self::Packets(remux) => remux.has_video(),
+        }
     }
 
     fn init(&mut self, part: Part) -> Result<Vec<u8>> {
@@ -1268,7 +1330,7 @@ impl Server {
             index: if renditions.is_empty() {
                 video.clone()
             } else {
-                Bytes::from(master(&renditions, source.bitrate()))
+                Bytes::from(master(&renditions, source.bitrate(), source.has_video()))
             },
             video,
             audio: Arc::new(

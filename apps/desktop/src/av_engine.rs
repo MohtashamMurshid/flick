@@ -809,6 +809,7 @@ pub(crate) mod mac {
     use crate::audio_dsp::volume_amplitude;
     use crate::audio_tap::Tap;
     use crate::av_deinterlace::Deinterlacer;
+    use crate::av_software_video::SoftwareVideo;
     use crate::gpu_present::CGSize;
     use crate::mkv_hls::{Local, Server};
     use crate::native_subtitles::{Subtitles, mov};
@@ -1110,6 +1111,25 @@ pub(crate) mod mac {
         }
     }
 
+    /// Whether Flick decodes a remuxed file's video itself while AVPlayer
+    /// gets only its sound: MPEG-2 and interlaced H.264, which VideoToolbox
+    /// decodes only in software, when the bundled libavcodec opens its
+    /// decoder (see `av_software_video`). Played that way, 1080i took
+    /// about half the CPU AVPlayer's own decoding did. For comparisons,
+    /// `FLICK_AV_SOFTWARE_VIDEO=0` leaves the video to AVPlayer.
+    fn decodes_video_itself(mkv: &Local) -> bool {
+        let codec = mkv.video_codec();
+        let wanted = std::env::var("FLICK_AV_SOFTWARE_VIDEO").as_deref() != Ok("0")
+            && ((codec == u32::from_be_bytes(*b"avc1") && mkv.interlaced())
+                || codec == MPEG2_ENTRY);
+        wanted
+            && mkv.video_decoder().is_some_and(|(name, extradata)| {
+                crate::ffmpeg_rt::Decoder::video(name, &extradata)
+                    .inspect_err(|error| tracing::info!(%error, "Leaving the video to AVPlayer"))
+                    .is_ok()
+            })
+    }
+
     fn hardware_decode_supported(codec: u32) -> bool {
         const VP9: u32 = u32::from_be_bytes(*b"vp09");
         static REGISTER_VP9: Once = Once::new();
@@ -1255,6 +1275,11 @@ pub(crate) mod mac {
         /// Deinterlaces interlaced video while automatic deinterlacing is
         /// on.
         deinterlacer: Option<Deinterlacer>,
+        /// Automatic deinterlacing is on.
+        deinterlace: bool,
+        /// Flick's own decoder, for MPEG-2 and interlaced H.264, which then
+        /// reach AVPlayer as sound alone; see `decodes_video_itself`.
+        software: Option<SoftwareVideo>,
     }
 
     impl Engine {
@@ -1266,9 +1291,14 @@ pub(crate) mod mac {
             volume_limit: u32,
             deinterlace: bool,
         ) -> anyhow::Result<Self> {
+            let mut software_video = false;
             let (mkv, timeline_offset, mut tracks, chapters, mkv_probe, mkv_subtitles) =
                 if uses_hls(path) {
                     let mut mkv = open_mkv(path)?;
+                    software_video = decodes_video_itself(&mkv);
+                    if software_video {
+                        mkv.without_video();
+                    }
                     let tracks = std::mem::take(mkv.tracks());
                     let video = tracks
                         .iter()
@@ -1431,10 +1461,16 @@ pub(crate) mod mac {
                         pending_audio: None,
                         switched_audio: None,
                         deinterlacer: None,
+                        deinterlace,
+                        software: None,
                     };
                     engine.apply_sound();
                     engine.apply_rate();
-                    engine.set_deinterlace(deinterlace);
+                    if software_video {
+                        engine.start_software_video()?;
+                    } else {
+                        engine.set_deinterlace(deinterlace);
+                    }
                     Ok(engine)
                 }
             })
@@ -1444,9 +1480,43 @@ pub(crate) mod mac {
             self.player as usize
         }
 
+        /// The time between frames, in seconds.
+        fn frame_seconds(&self) -> f64 {
+            if self.probe.fps > 0. {
+                1. / self.probe.fps
+            } else {
+                0.04
+            }
+        }
+
+        /// Starts Flick's own decoder for a file opened without video for
+        /// AVPlayer (see `decodes_video_itself`), showing its pictures over
+        /// the player layer from the start.
+        fn start_software_video(&mut self) -> anyhow::Result<()> {
+            // SAFETY: the item is retained until Drop, which stops the
+            // decoder first.
+            let software = unsafe {
+                SoftwareVideo::start(
+                    &self.path,
+                    self.item,
+                    self.frame_seconds(),
+                    self.deinterlace,
+                )
+            }?;
+            self.layer.set_overlay(software.layer());
+            self.software = Some(software);
+            tracing::info!("Decoding video with FFmpeg while AVFoundation plays the sound");
+            Ok(())
+        }
+
         /// Turns automatic deinterlacing on or off: it runs while on for
         /// video flagged as interlaced.
         pub fn set_deinterlace(&mut self, automatic: bool) {
+            self.deinterlace = automatic;
+            if let Some(software) = &self.software {
+                software.set_deinterlace(automatic);
+                return;
+            }
             let wanted = automatic && self.probe.interlaced;
             if wanted == self.deinterlacer.is_some() {
                 return;
@@ -1456,14 +1526,9 @@ pub(crate) mod mac {
                 self.deinterlacer = None;
                 return;
             }
-            let frame = if self.probe.fps > 0. {
-                1. / self.probe.fps
-            } else {
-                0.04
-            };
             // SAFETY: the item is retained until Drop, which stops the
             // deinterlacer first.
-            match unsafe { Deinterlacer::start(self.item, frame) } {
+            match unsafe { Deinterlacer::start(self.item, self.frame_seconds()) } {
                 Ok(deinterlacer) => {
                     self.layer.set_overlay(deinterlacer.layer());
                     self.deinterlacer = Some(deinterlacer);
@@ -1738,6 +1803,9 @@ pub(crate) mod mac {
         fn seek_to(&mut self, target: f64, exact: bool) {
             let target = target.clamp(0., self.probe.duration);
             self.ended = false;
+            if let Some(software) = &self.software {
+                software.seek(target + self.timeline_offset);
+            }
             let complete = Arc::new(AtomicBool::new(false));
             self.seeking = Some((target, Instant::now(), complete.clone()));
             let completion = block2::RcBlock::new(move |_: objc2::runtime::Bool| {
@@ -1780,9 +1848,18 @@ pub(crate) mod mac {
                 Action::Step(count) => {
                     self.paused = true;
                     self.apply_rate();
-                    // SAFETY: the item is live.
-                    unsafe {
-                        let _: () = msg_send![self.item, stepByCount: count];
+                    if self.software.is_some() {
+                        // AVPlayer has no video frames to step through.
+                        let from = self
+                            .seeking
+                            .as_ref()
+                            .map_or_else(|| self.position(), |(at, _, _)| *at);
+                        self.seek_to(from + count as f64 * self.frame_seconds(), true);
+                    } else {
+                        // SAFETY: the item is live.
+                        unsafe {
+                            let _: () = msg_send![self.item, stepByCount: count];
+                        }
                     }
                 }
                 Action::AddSpeed(step) => {
@@ -1825,7 +1902,9 @@ pub(crate) mod mac {
         pub fn ready_for_display(&self) -> bool {
             // SAFETY: the layer is live.
             let ready: bool = unsafe { msg_send![self.layer.video, isReadyForDisplay] };
-            ready || self.deinterlacer.as_ref().is_some_and(Deinterlacer::shown)
+            ready
+                || self.deinterlacer.as_ref().is_some_and(Deinterlacer::shown)
+                || self.software.as_ref().is_some_and(SoftwareVideo::shown)
         }
 
         pub fn events(&mut self) -> Vec<PlayerEvent> {
@@ -1840,6 +1919,12 @@ pub(crate) mod mac {
                     tracing::warn!(index, "Could not choose the audio rendition");
                 }
                 events.push(PlayerEvent::FileLoaded);
+            } else if !self.failed && self.software.as_ref().is_some_and(SoftwareVideo::failed) {
+                // AVPlayer has no video to fall back on: libmpv takes over.
+                self.failed = true;
+                events.push(PlayerEvent::Failed(
+                    "Flick's video decoder stopped".to_owned(),
+                ));
             } else if status == 2 && !self.failed {
                 self.failed = true;
                 let message = autoreleasepool(|_| {
@@ -1940,7 +2025,10 @@ pub(crate) mod mac {
             let duration = self.probe.duration;
             // SAFETY: the player is live.
             let status: isize = unsafe { msg_send![self.player, timeControlStatus] };
-            if self.loaded && !self.paused && status == 0 && position >= duration - 0.1 {
+            // AVPlayer stops a sound-only item up to a few audio frames
+            // before its playlist ends: 0.12 s early for HE-AAC here.
+            let tolerance = if self.software.is_some() { 0.5 } else { 0.1 };
+            if self.loaded && !self.paused && status == 0 && position >= duration - tolerance {
                 if self.loop_file {
                     self.seek_to(0., true);
                     self.apply_rate();
@@ -2020,7 +2108,15 @@ pub(crate) mod mac {
                         format!("{:.1} Mb/s", probe.bitrate / 1e6),
                     ]),
                 ),
-                ("Decoder", "Hardware (AVFoundation)".to_owned()),
+                (
+                    "Decoder",
+                    if self.software.is_some() {
+                        "Software (FFmpeg)"
+                    } else {
+                        "Hardware (AVFoundation)"
+                    }
+                    .to_owned(),
+                ),
             ];
             if let Some((codec, _)) = &probe.audio {
                 rows.push(("Audio", codec.clone()));
@@ -2061,9 +2157,11 @@ pub(crate) mod mac {
     impl Drop for Engine {
         fn drop(&mut self) {
             self.remove_subtitle_observer();
-            if self.deinterlacer.take().is_some() {
+            if self.deinterlacer.take().is_some() || self.software.is_some() {
                 self.layer.set_overlay(std::ptr::null_mut());
             }
+            // Its threads read the item's clock until they stop.
+            self.software = None;
             autoreleasepool(|_| {
                 // SAFETY: objects retained in `open`, released once here.
                 unsafe {

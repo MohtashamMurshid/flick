@@ -253,6 +253,11 @@ pub struct Remux {
     pub scan: Option<SubtitleScan>,
     pub chapters: Vec<Chapter>,
     pub bitrate: f64,
+    /// AVPlayer gets the video; see [`Remux::without_video`].
+    video_out: bool,
+    /// Without video, when the sound stops a segment or more before the
+    /// picture: the segments served, and where the last ends, in ns.
+    sound_end: Option<(usize, i64)>,
 }
 
 /// Whether libavcodec opens the decoder these parameters name.
@@ -380,6 +385,8 @@ impl Remux {
             scan,
             chapters,
             bitrate: size as f64 * 8. * NS as f64 / duration as f64,
+            video_out: true,
+            sound_end: None,
         };
         // The first track plays first: opening it checks it decodes.
         remux.output(0)?;
@@ -387,7 +394,7 @@ impl Remux {
     }
 
     pub fn duration(&self) -> f64 {
-        self.duration as f64 / NS as f64
+        self.sound_end.map_or(self.duration, |(_, end)| end) as f64 / NS as f64
     }
 
     pub fn fps(&self) -> f64 {
@@ -410,12 +417,108 @@ impl Remux {
     }
 
     pub fn segments(&self) -> usize {
-        self.demux.cuts().len()
+        self.sound_end
+            .map_or(self.demux.cuts().len(), |(segments, _)| segments)
     }
 
     /// Segment starts after the first, and the end, in ns.
     pub fn timeline(&self) -> (Vec<i64>, i64) {
-        (self.demux.cuts()[1..].to_vec(), self.duration)
+        let (segments, end) = self
+            .sound_end
+            .unwrap_or((self.demux.cuts().len(), self.duration));
+        (self.demux.cuts()[1..segments].to_vec(), end)
+    }
+
+    /// Serves no video, for files whose video Flick decodes itself
+    /// (`av_software_video`): AVPlayer decodes any video it gets, track
+    /// off or not. The main playlist then carries the first audio stream
+    /// alone, as an audio rendition does, and the HLS server's
+    /// multivariant playlist points at the default rendition.
+    pub fn without_video(&mut self) {
+        self.video_out = false;
+        // A recording's sound can stop before its picture, and AVPlayer
+        // stalls where its sound runs out before the playlist ends, so the
+        // playlists end where the sound does: segments without any are
+        // left out, and the last ends with its last frame.
+        let cuts = self.demux.cuts().to_vec();
+        let (mut segments, mut end) = (cuts.len(), self.duration);
+        while segments > 0 {
+            match self.sound_until(segments - 1) {
+                Some(None) if segments > 1 => {
+                    segments -= 1;
+                    end = cuts[segments];
+                }
+                Some(Some(until)) => {
+                    if until < end - NS / 10 {
+                        end = until.max(cuts[segments - 1] + 1);
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+        if (segments, end) != (cuts.len(), self.duration) {
+            tracing::info!(
+                segments,
+                end_s = end as f64 / NS as f64,
+                picture_s = self.duration as f64 / NS as f64,
+                "The sound stops before the picture; playing to where it stops"
+            );
+            self.sound_end = Some((segments, end));
+        }
+    }
+
+    /// Where the first audio stream's frames in segment `number` end, in
+    /// ns, read as the main part reads them: `Some(None)` when it has
+    /// none, and `None` for decoded sound, whose decoder only runs forward.
+    fn sound_until(&mut self, number: usize) -> Option<Option<i64>> {
+        self.output(0).ok()?;
+        let rate = match &self.outputs[0] {
+            Some(Output::Copy { entry, .. }) => i64::from(entry.rate),
+            _ => return None,
+        };
+        let read = self.demux.read(number, true, Some(0)).ok()?;
+        let (samples, last) = self.audio_samples(0, number, Some(read.audio)).ok()?;
+        Some(
+            samples
+                .last()
+                .map(|sample| (sample.pts + i64::from(last)) * NS / rate),
+        )
+    }
+
+    pub fn has_video(&self) -> bool {
+        self.video_out
+    }
+
+    /// Where each segment starts, in ns: its first keyframe's presentation
+    /// time.
+    pub fn cuts(&self) -> &[i64] {
+        self.demux.cuts()
+    }
+
+    /// libavcodec's decoder for the video, with the sample entry's
+    /// configuration as its extradata: `avcC`, or MPEG-2's sequence header.
+    pub fn video_decoder(&self) -> Option<(&'static str, Vec<u8>)> {
+        match self.codec {
+            VideoCodec::H264 => Some(("h264", self.video.config.clone())),
+            VideoCodec::Mpeg2 => Some(("mpeg2video", self.video.config.clone())),
+            VideoCodec::Hevc => None,
+        }
+    }
+
+    /// Segment `number`'s video as its fragment carries it, in decode
+    /// order, each sample with its presentation time in ns: for Flick's own
+    /// decoder, where VideoToolbox has no hardware one.
+    pub fn video_frames(&mut self, number: usize) -> Result<Vec<(i64, Vec<u8>)>> {
+        let cuts = self.demux.cuts();
+        ensure!(number < cuts.len(), "No such segment");
+        let start = cuts[number];
+        let read = self.demux.read(number, true, None)?;
+        Ok(self
+            .video_samples(start, read.video)?
+            .into_iter()
+            .map(|sample| (sample.pts * NS / i64::from(VIDEO_TIMESCALE), sample.data))
+            .collect())
     }
 
     /// The audio tracks AVPlayer can switch between, when there are
@@ -497,7 +600,7 @@ impl Remux {
             self.output(index)?;
         }
         let entry = audio.and_then(|index| self.outputs[index].as_ref().map(Output::entry));
-        let video = (part == Part::Main).then_some(&self.video);
+        let video = (part == Part::Main && self.video_out).then_some(&self.video);
         Ok(mp4::init_parts(video, entry.map(|entry| (entry, 0))))
     }
 
@@ -515,12 +618,16 @@ impl Remux {
             .filter(|&index| matches!(self.outputs[index], Some(Output::Copy { .. })))
             .filter(|_| part == Part::Main);
         let sequence = u32::try_from(number + 1)?;
+        let with_video = part == Part::Main && self.video_out;
+        // Without video too, the main part reads the segment as it would
+        // with it: a transport stream's sound read on its own came out
+        // 0.64 s late on a DVB-T recording with LATM.
         let mut read = if part == Part::Main {
             self.demux.read(number, true, copied)?
         } else {
             Read::default()
         };
-        let video = if part == Part::Main {
+        let video = if with_video {
             Some(self.video_samples(start, std::mem::take(&mut read.video))?)
         } else {
             None
@@ -552,7 +659,7 @@ impl Remux {
                 samples,
                 last: *last,
                 seek_preroll: None,
-                start: audio_start.filter(|_| part != Part::Main),
+                start: audio_start.filter(|_| !with_video),
             }),
         )
     }

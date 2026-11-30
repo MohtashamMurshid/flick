@@ -1,8 +1,12 @@
 // AVPlayer's HTTP loading requires a running main event loop. This test
 // executable runs on the main thread with an offscreen AVPlayerLayer.
+// With --audio-only, the streams carry no video (Flick decodes it itself),
+// and the checks leave the picture out.
 import AVFoundation
 import Foundation
 import VideoToolbox
+
+let audioOnly = CommandLine.arguments.contains("--audio-only")
 
 func wait(_ label: String, _ player: AVPlayer, _ test: () -> Bool) throws {
     let deadline = Date().addingTimeInterval(10)
@@ -27,6 +31,9 @@ func check(url: URL) throws {
     let player = AVPlayer(playerItem: item)
     let layer = AVPlayerLayer(player: player)
     func hasPicture() -> Bool {
+        if audioOnly {
+            return true
+        }
         let time = output.itemTime(forHostTime: CACurrentMediaTime())
         return output.hasNewPixelBuffer(forItemTime: time)
             && output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) != nil
@@ -35,7 +42,7 @@ func check(url: URL) throws {
     player.play()
     try wait("ready", player) { item.status == .readyToPlay }
     try wait("playing", player) {
-        player.currentTime().seconds > 2 && layer.isReadyForDisplay && hasPicture()
+        player.currentTime().seconds > 2 && (audioOnly || layer.isReadyForDisplay) && hasPicture()
     }
     try wait("audio enabled", player) {
         item.tracks.contains { $0.isEnabled && $0.assetTrack?.mediaType == .audio }
@@ -81,7 +88,7 @@ func check(url: URL) throws {
 
 VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)
 do {
-    for argument in CommandLine.arguments.dropFirst() {
+    for argument in CommandLine.arguments.dropFirst() where argument != "--audio-only" {
         try check(url: URL(string: argument)!)
     }
 } catch {
