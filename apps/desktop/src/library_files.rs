@@ -486,6 +486,9 @@ struct Work {
     due: HashMap<PathBuf, Instant>,
     order: Vec<PathBuf>,
     cursor: Option<usize>,
+    /// The sweep in progress was restarted by a reconcile, so it runs to
+    /// its end before another restart.
+    restarted: bool,
 }
 
 #[derive(Default)]
@@ -581,7 +584,27 @@ impl ReadyResults {
 impl Work {
     fn full(&mut self) {
         // Repeated focus/errors must not restart a sweep before its tail runs.
-        self.cursor.get_or_insert(0);
+        if self.cursor.is_none() {
+            self.cursor = Some(0);
+            self.restarted = false;
+        }
+    }
+
+    /// An explicit reconcile, after something outside changed (a volume
+    /// came back, the watcher lost events): it restarts a sweep in progress
+    /// once, so paths that sweep already passed, such as a file recovered
+    /// since, are seen again rather than after the whole sweep. A restarted
+    /// sweep then runs to its end, so repeated reconciles can't starve its
+    /// tail.
+    fn restart(&mut self) {
+        match self.cursor {
+            Some(_) if self.restarted => {}
+            Some(_) => {
+                self.cursor = Some(0);
+                self.restarted = true;
+            }
+            None => self.full(),
+        }
     }
     fn queue(&mut self, path: PathBuf, when: Instant) {
         if let Some(existing) = self.due.get_mut(&path) {
@@ -613,6 +636,7 @@ impl Work {
             }
             if *cursor == self.order.len() {
                 self.cursor = None;
+                self.restarted = false;
             }
         }
         batch
@@ -857,7 +881,9 @@ fn run(shared: Arc<Shared>) {
             }
         }
         let focused = focus && focus_sweeps.accept(now);
-        if full || focused {
+        if full {
+            work.restart();
+        } else if focused {
             work.full();
         }
         if watch_error {
@@ -2343,6 +2369,30 @@ mod tests {
         };
         work.full();
         assert_eq!(work.cursor, Some(4321));
+    }
+
+    #[test]
+    fn a_reconcile_restarts_the_active_sweep_once() {
+        let mut work = Work {
+            cursor: Some(4321),
+            ..Work::default()
+        };
+        work.restart();
+        assert_eq!(work.cursor, Some(0));
+        work.cursor = Some(17);
+        work.restart();
+        assert_eq!(work.cursor, Some(17), "a restarted sweep runs to its end");
+        // Once that sweep ends, the next reconcile starts a sweep, which
+        // may be restarted again.
+        work.order = vec![PathBuf::from("/a")];
+        work.cursor = Some(0);
+        assert_eq!(work.batch(Instant::now()), [PathBuf::from("/a")]);
+        assert_eq!(work.cursor, None);
+        work.restart();
+        assert_eq!(work.cursor, Some(0));
+        work.cursor = Some(1);
+        work.restart();
+        assert_eq!(work.cursor, Some(0));
     }
 
     #[test]
