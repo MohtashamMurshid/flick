@@ -443,22 +443,8 @@ impl Remux {
         // renditions share that timeline, as HLS has every rendition of a
         // group do; a broadcast's tracks end together.
         let cuts = self.demux.cuts().to_vec();
-        let (mut segments, mut end) = (cuts.len(), self.duration);
-        while segments > 0 {
-            match self.sound_until(segments - 1) {
-                Some(None) if segments > 1 => {
-                    segments -= 1;
-                    end = cuts[segments];
-                }
-                Some(Some(until)) => {
-                    if until < end - NS / 10 {
-                        end = until.max(cuts[segments - 1] + 1);
-                    }
-                    break;
-                }
-                _ => break,
-            }
-        }
+        let (segments, end) =
+            sound_timeline(&cuts, self.duration, |number| self.sound_until(number));
         if (segments, end) != (cuts.len(), self.duration) {
             tracing::info!(
                 segments,
@@ -1077,13 +1063,42 @@ fn snap(pts: i64, origin: i64, samples: u32, rate: i64) -> i64 {
     }
 }
 
+/// The segments to serve and where the last ends, in ns, when the sound
+/// may stop before the picture: segments that `sound_until` finds silent
+/// are left out from the end, and the last kept ends where its sound does.
+/// An answer of `None` (can't tell) keeps that segment whole.
+fn sound_timeline(
+    cuts: &[i64],
+    duration: i64,
+    mut sound_until: impl FnMut(usize) -> Option<Option<i64>>,
+) -> (usize, i64) {
+    let (mut segments, mut end) = (cuts.len(), duration);
+    while segments > 0 {
+        match sound_until(segments - 1) {
+            Some(None) if segments > 1 => {
+                segments -= 1;
+                end = cuts[segments];
+            }
+            Some(Some(until)) => {
+                if until < end - NS / 10 {
+                    end = until.max(cuts[segments - 1] + 1);
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+    (segments, end)
+}
+
 /// Where a segment's sound ends, in ns, from its audio packets alone, for
 /// sound whose decoder only runs forward: `Some(None)` when none of it
 /// plays in `span`, `None` when the packets can't tell. Packets without a
-/// time of their own (a PES without a PTS) follow the last timed one, and
-/// last as long as their bytes take at the rate between the timed packets
-/// read; with a single timed packet, its start is the end, leaving out at
-/// most the packets after it.
+/// time of their own (a PES without a PTS) continue the last timed one,
+/// and last as long as their bytes take at the rate between the timed
+/// packets read; without that rate their length is unknown. With no
+/// packets after the last timed one, its start is the end, leaving out at
+/// most that packet.
 fn packets_end(units: &[Unit], span: std::ops::Range<i64>) -> Option<Option<i64>> {
     if units.is_empty() {
         return Some(None);
@@ -1092,7 +1107,8 @@ fn packets_end(units: &[Unit], span: std::ops::Range<i64>) -> Option<Option<i64>
     let mut offset = 0;
     let mut timed = Vec::new();
     let mut constant = None;
-    for unit in units {
+    let mut last_index = None;
+    for (index, unit) in units.iter().enumerate() {
         match unit.stamp {
             Stamp::Frame(ns) => timed.push((offset, ns)),
             Stamp::Byte(ns, per_byte) => {
@@ -1100,6 +1116,9 @@ fn packets_end(units: &[Unit], span: std::ops::Range<i64>) -> Option<Option<i64>
                 constant = Some(per_byte);
             }
             Stamp::Follows => {}
+        }
+        if !matches!(unit.stamp, Stamp::Follows) {
+            last_index = Some(index);
         }
         offset += unit.data.len();
     }
@@ -1109,10 +1128,18 @@ fn packets_end(units: &[Unit], span: std::ops::Range<i64>) -> Option<Option<i64>
         (last_offset > first_offset && last > first)
             .then(|| (last - first) as f64 / (last_offset - first_offset) as f64)
     });
-    let end = per_byte.map_or(last, |per_byte| {
-        last + ((offset - last_offset) as f64 * per_byte) as i64
-    });
-    Some((end > span.start).then_some(end))
+    let followed = last_index.is_some_and(|index| index + 1 < units.len());
+    let (end, sounding) = match per_byte {
+        Some(per_byte) => {
+            let end = last + ((offset - last_offset) as f64 * per_byte) as i64;
+            (end, end > span.start)
+        }
+        // Untimed packets of unknown length: can't tell where it ends.
+        None if followed => return None,
+        // A packet starting at the cut still sounds in the segment.
+        None => (last, last >= span.start),
+    };
+    Some(sounding.then_some(end))
 }
 
 #[cfg(test)]
@@ -1487,16 +1514,18 @@ mod tests {
             packets_end(&[unit(Stamp::Follows, 1000)], ms(0)..ms(4000)),
             None
         );
-        // One timed packet and no rate: its start.
+        // One timed packet at the cut, untimed ones after it, and no rate:
+        // can't tell, rather than silent.
+        let at_cut = [
+            unit(Stamp::Frame(ms(4000)), 1000),
+            unit(Stamp::Follows, 1000),
+            unit(Stamp::Follows, 1000),
+        ];
+        assert_eq!(packets_end(&at_cut, ms(4000)..ms(8000)), None);
+        // One timed packet at the cut and nothing after: it sounds there.
         assert_eq!(
-            packets_end(
-                &[
-                    unit(Stamp::Frame(ms(5000)), 1000),
-                    unit(Stamp::Follows, 1000)
-                ],
-                ms(4000)..ms(8000)
-            ),
-            Some(Some(ms(5000)))
+            packets_end(&at_cut[..1], ms(4000)..ms(8000)),
+            Some(Some(ms(4000)))
         );
         // Constant-rate AVI: to the end of the last packet's bytes.
         assert_eq!(
@@ -1506,5 +1535,45 @@ mod tests {
             ),
             Some(Some(ms(6010)))
         );
+    }
+
+    #[test]
+    fn playlists_keep_segments_whose_sound_end_is_unknown() {
+        let unit = |stamp, bytes: usize| Unit {
+            data: vec![0; bytes],
+            stamp,
+            key: true,
+        };
+        let s = |seconds: i64| seconds * NS;
+        let cuts = [0, s(4), s(8)];
+        let ends = |segments: [Vec<Unit>; 3]| {
+            sound_timeline(&cuts, s(12), |number| {
+                let span = cuts[number]..cuts.get(number + 1).copied().unwrap_or(i64::MAX);
+                packets_end(&segments[number], span)
+            })
+        };
+        let sounding = || {
+            vec![
+                unit(Stamp::Frame(s(4)), 1000),
+                unit(Stamp::Frame(s(5)), 1000),
+            ]
+        };
+        // The last segment starts with a timed packet at its cut and goes
+        // on untimed: kept whole, not dropped as silent.
+        assert_eq!(
+            ends([
+                sounding(),
+                sounding(),
+                vec![
+                    unit(Stamp::Frame(s(8)), 1000),
+                    unit(Stamp::Follows, 1000),
+                    unit(Stamp::Follows, 1000),
+                ],
+            ]),
+            (3, s(12))
+        );
+        // Silent last segment: left out, and the one before ends with its
+        // sound (two 1000-byte packets 1 s apart: 6 s).
+        assert_eq!(ends([sounding(), sounding(), Vec::new()]), (2, s(6)));
     }
 }
