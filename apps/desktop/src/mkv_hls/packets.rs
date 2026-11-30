@@ -472,10 +472,15 @@ impl Remux {
             );
         }
         // Decoded sound's decoder only runs forward, so its packets stand
-        // in; see `packets_end`.
+        // in; see `packets_end`. Their rate comes from the segment before
+        // when this one has too few timed packets to measure it.
         let cuts = self.demux.cuts();
         let span = cuts[number]..cuts.get(number + 1).copied().unwrap_or(i64::MAX);
-        packets_end(&read.audio, span)
+        let rate = packet_rate(&read.audio).or_else(|| {
+            let previous = number.checked_sub(1)?;
+            packet_rate(&self.demux.read(previous, true, Some(0)).ok()?.audio)
+        });
+        packets_end(&read.audio, span, rate)
     }
 
     pub fn has_video(&self) -> bool {
@@ -1095,41 +1100,35 @@ fn sound_timeline(
 /// sound whose decoder only runs forward: `Some(None)` when none of it
 /// plays in `span`, `None` when the packets can't tell. Packets without a
 /// time of their own (a PES without a PTS) continue the last timed one,
-/// and last as long as their bytes take at the rate between the timed
-/// packets read; without that rate their length is unknown. With no
-/// packets after the last timed one, its start is the end, leaving out at
-/// most that packet.
-fn packets_end(units: &[Unit], span: std::ops::Range<i64>) -> Option<Option<i64>> {
+/// and last as long as their bytes take at `rate`, in ns per byte (see
+/// `packet_rate`); without it their length is unknown. With no packets
+/// after the last timed one and no rate, its start is the end, leaving out
+/// at most that packet.
+fn packets_end(
+    units: &[Unit],
+    span: std::ops::Range<i64>,
+    rate: Option<f64>,
+) -> Option<Option<i64>> {
     if units.is_empty() {
         return Some(None);
     }
-    // Each packet's start, where known, and where its bytes begin.
+    // The last timed packet's start, where its bytes begin, and whether
+    // untimed packets follow it.
     let mut offset = 0;
-    let mut timed = Vec::new();
-    let mut constant = None;
-    let mut last_index = None;
-    for (index, unit) in units.iter().enumerate() {
+    let mut last = None;
+    let mut followed = false;
+    for unit in units {
         match unit.stamp {
-            Stamp::Frame(ns) => timed.push((offset, ns)),
-            Stamp::Byte(ns, per_byte) => {
-                timed.push((offset, ns));
-                constant = Some(per_byte);
+            Stamp::Frame(ns) | Stamp::Byte(ns, _) => {
+                last = Some((offset, ns));
+                followed = false;
             }
-            Stamp::Follows => {}
-        }
-        if !matches!(unit.stamp, Stamp::Follows) {
-            last_index = Some(index);
+            Stamp::Follows => followed = true,
         }
         offset += unit.data.len();
     }
-    let &(last_offset, last) = timed.last()?;
-    let per_byte = constant.or_else(|| {
-        let &(first_offset, first) = timed.first()?;
-        (last_offset > first_offset && last > first)
-            .then(|| (last - first) as f64 / (last_offset - first_offset) as f64)
-    });
-    let followed = last_index.is_some_and(|index| index + 1 < units.len());
-    let (end, sounding) = match per_byte {
+    let (last_offset, last) = last?;
+    let (end, sounding) = match rate {
         Some(per_byte) => {
             let end = last + ((offset - last_offset) as f64 * per_byte) as i64;
             (end, end > span.start)
@@ -1140,6 +1139,27 @@ fn packets_end(units: &[Unit], span: std::ops::Range<i64>) -> Option<Option<i64>
         None => (last, last >= span.start),
     };
     Some(sounding.then_some(end))
+}
+
+/// A stream's rate in ns per byte, from its packets: the constant rate of
+/// byte-timed ones, or the time between the first and last timed packets
+/// over the bytes between them.
+fn packet_rate(units: &[Unit]) -> Option<f64> {
+    let (mut offset, mut first, mut last) = (0, None, None);
+    for unit in units {
+        match unit.stamp {
+            Stamp::Byte(_, per_byte) => return Some(per_byte),
+            Stamp::Frame(ns) => {
+                first.get_or_insert((offset, ns));
+                last = Some((offset, ns));
+            }
+            Stamp::Follows => {}
+        }
+        offset += unit.data.len();
+    }
+    let ((first_offset, first), (last_offset, last)) = (first?, last?);
+    (last_offset > first_offset && last > first)
+        .then(|| (last - first) as f64 / (last_offset - first_offset) as f64)
 }
 
 #[cfg(test)]
@@ -1502,16 +1522,19 @@ mod tests {
             unit(Stamp::Follows, 1000),
         ];
         assert_eq!(
-            packets_end(&units, ms(4000)..ms(8000)),
+            packets_end(&units, ms(4000)..ms(8000), packet_rate(&units)),
             Some(Some(ms(4040)))
         );
         // Sound that stopped before the segment.
-        assert_eq!(packets_end(&units, ms(4100)..ms(8000)), Some(None));
+        assert_eq!(
+            packets_end(&units, ms(4100)..ms(8000), packet_rate(&units)),
+            Some(None)
+        );
         // No packets at all: no sound.
-        assert_eq!(packets_end(&[], ms(0)..ms(4000)), Some(None));
+        assert_eq!(packets_end(&[], ms(0)..ms(4000), None), Some(None));
         // Only untimed packets: can't tell.
         assert_eq!(
-            packets_end(&[unit(Stamp::Follows, 1000)], ms(0)..ms(4000)),
+            packets_end(&[unit(Stamp::Follows, 1000)], ms(0)..ms(4000), None),
             None
         );
         // One timed packet at the cut, untimed ones after it, and no rate:
@@ -1521,18 +1544,22 @@ mod tests {
             unit(Stamp::Follows, 1000),
             unit(Stamp::Follows, 1000),
         ];
-        assert_eq!(packets_end(&at_cut, ms(4000)..ms(8000)), None);
+        assert_eq!(packets_end(&at_cut, ms(4000)..ms(8000), None), None);
         // One timed packet at the cut and nothing after: it sounds there.
         assert_eq!(
-            packets_end(&at_cut[..1], ms(4000)..ms(8000)),
+            packets_end(&at_cut[..1], ms(4000)..ms(8000), None),
             Some(Some(ms(4000)))
         );
-        // Constant-rate AVI: to the end of the last packet's bytes.
+        // The same with the rate measured in the segment before (1 ms a
+        // byte): the untimed packets run on 3 s past the cut.
         assert_eq!(
-            packets_end(
-                &[unit(Stamp::Byte(ms(6000), 10_000.), 1000)],
-                ms(4000)..ms(8000)
-            ),
+            packets_end(&at_cut, ms(4000)..ms(8000), Some(1e6)),
+            Some(Some(ms(7000)))
+        );
+        // Constant-rate AVI: to the end of the last packet's bytes.
+        let avi = [unit(Stamp::Byte(ms(6000), 10_000.), 1000)];
+        assert_eq!(
+            packets_end(&avi, ms(4000)..ms(8000), packet_rate(&avi)),
             Some(Some(ms(6010)))
         );
     }
@@ -1549,7 +1576,7 @@ mod tests {
         let ends = |segments: [Vec<Unit>; 3]| {
             sound_timeline(&cuts, s(12), |number| {
                 let span = cuts[number]..cuts.get(number + 1).copied().unwrap_or(i64::MAX);
-                packets_end(&segments[number], span)
+                packets_end(&segments[number], span, packet_rate(&segments[number]))
             })
         };
         let sounding = || {

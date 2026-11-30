@@ -642,6 +642,18 @@ fn real_avplayer_plays_sound_alone_when_flick_decodes_the_video() -> Result<()> 
         paths.push(path.clone());
         short.push(path);
     }
+    // The DTS file again with two of every three audio packets untimed,
+    // as a PES may be without a PTS.
+    let untimed = folder.path().join("short-dts-untimed.ts");
+    let mut bytes = std::fs::read(&short[1])?;
+    let stripped = strip_audio_pts(&mut bytes, 3);
+    ensure!(
+        stripped > 100,
+        "Only {stripped} audio packets lost their times"
+    );
+    std::fs::write(&untimed, bytes)?;
+    paths.push(untimed.clone());
+    short.push(untimed);
     let mut switched = 0;
     for path in paths {
         let mut local = Local::open(&path)?;
@@ -682,6 +694,37 @@ fn real_avplayer_plays_sound_alone_when_flick_decodes_the_video() -> Result<()> 
     }
     ensure!(switched > 0, "No fixture had several audio tracks");
     Ok(())
+}
+
+/// Takes the PTS out of all but one in `keep` of a transport stream's
+/// private-stream-1 PES headers (DTS, as FFmpeg writes it), leaving
+/// stuffing bytes in its place so nothing moves. Returns how many it took.
+fn strip_audio_pts(ts: &mut [u8], keep: usize) -> usize {
+    let (mut seen, mut stripped) = (0, 0);
+    for packet in ts.chunks_exact_mut(188) {
+        if packet[0] != 0x47 || packet[1] & 0x40 == 0 {
+            continue;
+        }
+        let mut at = 4;
+        if packet[3] & 0x20 != 0 {
+            at += 1 + usize::from(packet[4]);
+        }
+        let Some(pes) = packet.get_mut(at..) else {
+            continue;
+        };
+        // Start code, private stream 1, a PTS alone, and its 5 bytes.
+        if pes.len() < 14 || pes[..4] != [0, 0, 1, 0xbd] || pes[7] & 0xc0 != 0x80 || pes[8] < 5 {
+            continue;
+        }
+        seen += 1;
+        if seen % keep == 1 {
+            continue;
+        }
+        pes[7] &= 0x3f;
+        pes[9..14].fill(0xff);
+        stripped += 1;
+    }
+    stripped
 }
 
 /// Every fragment, last first, decodes after the init segment alone.
