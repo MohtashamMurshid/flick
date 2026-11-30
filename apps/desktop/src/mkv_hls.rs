@@ -5,13 +5,14 @@
 //! cache live only as long as the player item.
 //!
 //! The server takes any [`Source`]: indexed MKV and WebM through this
-//! module's Matroska reader, and MPEG-TS and M2TS through
+//! module's Matroska reader, and MPEG-TS, M2TS and AVI through
 //! [`packets`], where each container's demuxer hands over timed packets
 //! and the core turns them into MP4 samples.
 
 // Only macOS plays through it; elsewhere it is built for its tests.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+mod avi;
 mod codecs;
 mod frames;
 mod matroska;
@@ -455,7 +456,7 @@ pub fn remuxes(path: &std::path::Path) -> bool {
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "mkv" | "webm" | "ts" | "m2ts" | "mts" | "m2t" | "tp" | "trp"
+                "mkv" | "webm" | "ts" | "m2ts" | "mts" | "m2t" | "tp" | "trp" | "avi"
             )
         })
 }
@@ -480,6 +481,14 @@ impl Local {
             "mkv" | "webm" => Self::Mkv(Box::new(Mkv::open(path)?)),
             "ts" | "m2ts" | "mts" | "m2t" | "tp" | "trp" => {
                 let (demux, description) = ts::Ts::open(path)?;
+                Self::Packets(Box::new(packets::Remux::new(
+                    description,
+                    Box::new(demux),
+                    size,
+                )?))
+            }
+            "avi" => {
+                let (demux, description) = avi::Avi::open(path)?;
                 Self::Packets(Box::new(packets::Remux::new(
                     description,
                     Box::new(demux),
