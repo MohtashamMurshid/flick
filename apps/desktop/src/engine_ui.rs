@@ -72,6 +72,17 @@ impl Flick {
                 );
             }
             cx.notify();
+        } else if !self.native_picture
+            && player.native_picture_shown()
+            && (self.pip.is_some() || self.view == View::Player)
+        {
+            // Leaving the player for the library clears its picture, but
+            // AVPlayer's stays on the layer: show it again when playback
+            // resumed from the library returns to the player or opens in
+            // picture in picture.
+            self.native_picture = true;
+            self.sync_native_video();
+            cx.notify();
         }
         let Some(player) = &self.player else {
             return;

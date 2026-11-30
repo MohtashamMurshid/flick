@@ -649,6 +649,12 @@ impl Native {
             .is_some_and(mac::Engine::is_mkv)
     }
 
+    /// Whether this file's picture is on AVPlayer's layer, where it stays,
+    /// paused or not, until the file closes.
+    pub fn picture_shown(&self) -> bool {
+        self.picture.get()
+    }
+
     /// True once, when AVPlayer's first picture is on the layer.
     pub fn take_picture(&self) -> bool {
         #[cfg(target_os = "macos")]

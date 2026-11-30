@@ -457,6 +457,11 @@ impl PlayerProxy {
         self.native.take_picture()
     }
 
+    /// Whether AVFoundation's picture of the loaded file is on its layer.
+    pub fn native_picture_shown(&self) -> bool {
+        self.native.picture_shown()
+    }
+
     /// Where libmpv must take over from AVFoundation, once.
     pub fn take_native_fallback(&self) -> Option<crate::av_engine::Fallback> {
         self.native.take_fallback()
