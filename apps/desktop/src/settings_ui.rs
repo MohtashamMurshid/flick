@@ -5,13 +5,14 @@ use super::{
     chrome_ui::{group, notice, row, section_title},
     *,
 };
+use crate::i18n::Language;
+use crate::i18n::{tr, trf};
 use crate::player_prefs::{ControlsChoice, MAX_VOLUMES, ReplayGain, SEEK_STEPS, ScreenshotFormat};
 use crate::{
     shortcuts::{Preset, Shortcut, display},
     theme::{
-        ACCENTS, ContrastChoice, Fonts, MotionChoice, SUBTITLE_COLORS, SUBTITLE_OUTLINES,
-        SUBTITLE_POSITION, SUBTITLE_SCALE, SchemeChoice, StyleChoice, SubtitleBackground,
-        TEXT_SCALE,
+        ContrastChoice, Fonts, MotionChoice, SUBTITLE_POSITION, SUBTITLE_SCALE, SchemeChoice,
+        StyleChoice, SubtitleBackground, TEXT_SCALE, accents, subtitle_colors, subtitle_outlines,
     },
 };
 use gpui::{AnyElement, FontWeight, Rgba, hsla, linear_color_stop, linear_gradient};
@@ -20,17 +21,30 @@ impl Flick {
     pub(super) fn settings_page(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme().clone();
         let appearance = self.store.data.appearance.clone();
-        let native = format!("{} detected", Style::native().label());
+        let mut languages = h_flex().flex_wrap().gap_2();
+        for (index, &language) in Language::ALL.iter().enumerate() {
+            languages = languages.child(self.button(
+                ("language", index),
+                None,
+                language.label(),
+                appearance.language == language,
+                cx,
+                move |this, window, cx| {
+                    this.set_appearance(|a| a.language = language, window, cx);
+                },
+            ));
+        }
+        let native = trf("{0} detected", &[&Style::native().label()]);
         let tiles = [
-            (StyleChoice::System, "Match System", native.as_str()),
+            (StyleChoice::System, tr("Match System"), native.as_str()),
             (StyleChoice::Mac, "macOS", "Liquid Glass"),
-            (StyleChoice::Windows, "Windows 11", "Fluent with Mica"),
+            (StyleChoice::Windows, "Windows 11", tr("Fluent with Mica")),
             (StyleChoice::Gnome, "GNOME", "libadwaita"),
         ];
         let company_tiles = [
             (StyleChoice::Cloudflare, "Cloudflare", "Kumo"),
             (StyleChoice::Vercel, "Vercel", "Geist"),
-            (StyleChoice::Linear, "Linear", "Linear app"),
+            (StyleChoice::Linear, "Linear", tr("Linear app")),
             (StyleChoice::PostHog, "PostHog", "Lemon UI"),
         ];
         let tile_row = |tiles: &[(StyleChoice, &'static str, &str)]| {
@@ -51,9 +65,9 @@ impl Flick {
         let scheme = self.segmented(
             "scheme",
             &[
-                (SchemeChoice::System, "Auto"),
-                (SchemeChoice::Light, "Light"),
-                (SchemeChoice::Dark, "Dark"),
+                (SchemeChoice::System, tr("Auto")),
+                (SchemeChoice::Light, tr("Light")),
+                (SchemeChoice::Dark, tr("Dark")),
             ],
             appearance.scheme,
             cx,
@@ -67,8 +81,8 @@ impl Flick {
         )
         .accent;
         let mut dots = h_flex().gap_1p5();
-        for (index, (name, color)) in std::iter::once(("Default", None))
-            .chain(ACCENTS.iter().map(|(name, color)| (*name, Some(*color))))
+        for (index, (name, color)) in std::iter::once((tr("Default"), None))
+            .chain(accents().iter().map(|(name, color)| (*name, Some(*color))))
             .enumerate()
         {
             let selected = appearance.accent == color;
@@ -134,7 +148,7 @@ impl Flick {
             )
             .child(self.slider(
                 "text-scale",
-                "Text size",
+                tr("Text size"),
                 appearance.text_scale,
                 TEXT_SCALE,
                 0.05,
@@ -145,9 +159,9 @@ impl Flick {
         let contrast = self.segmented(
             "contrast",
             &[
-                (ContrastChoice::System, "Auto"),
-                (ContrastChoice::Standard, "Standard"),
-                (ContrastChoice::High, "High"),
+                (ContrastChoice::System, tr("Auto")),
+                (ContrastChoice::Standard, tr("Standard")),
+                (ContrastChoice::High, tr("High")),
             ],
             appearance.contrast,
             cx,
@@ -156,9 +170,9 @@ impl Flick {
         let motion = self.segmented(
             "motion",
             &[
-                (MotionChoice::System, "Auto"),
-                (MotionChoice::Reduced, "On"),
-                (MotionChoice::Full, "Off"),
+                (MotionChoice::System, tr("Auto")),
+                (MotionChoice::Reduced, tr("On")),
+                (MotionChoice::Full, tr("Off")),
             ],
             appearance.motion,
             cx,
@@ -183,7 +197,7 @@ impl Flick {
             )
             .child(self.slider(
                 "subtitle-scale",
-                "Subtitle size",
+                tr("Subtitle size"),
                 subtitles.scale,
                 SUBTITLE_SCALE,
                 0.05,
@@ -193,8 +207,8 @@ impl Flick {
                     this.set_appearance(|a| a.subtitles.scale = value, window, cx)
                 },
             ));
-        let mut subtitle_colors = h_flex().gap_1p5();
-        for (index, (name, color)) in SUBTITLE_COLORS.into_iter().enumerate() {
+        let mut subtitle_color_dots = h_flex().gap_1p5();
+        for (index, (name, color)) in subtitle_colors().into_iter().enumerate() {
             let id = ElementId::from(("subtitle-color", index));
             let dot = div()
                 .id(id.clone())
@@ -223,7 +237,7 @@ impl Flick {
                         .border_1()
                         .border_color(rgba(0x00000040)),
                 );
-            subtitle_colors = subtitle_colors.child(self.focusable(
+            subtitle_color_dots = subtitle_color_dots.child(self.focusable(
                 dot,
                 &id,
                 Some(name.into()),
@@ -235,8 +249,8 @@ impl Flick {
         let subtitle_background = self.segmented(
             "subtitle-background",
             &[
-                (SubtitleBackground::Outline, "Outline"),
-                (SubtitleBackground::Box, "Box"),
+                (SubtitleBackground::Outline, tr("Outline")),
+                (SubtitleBackground::Box, tr("Box")),
             ],
             subtitles.background,
             cx,
@@ -246,7 +260,7 @@ impl Flick {
         );
         let subtitle_outline = self.segmented(
             "subtitle-outline",
-            &SUBTITLE_OUTLINES,
+            &subtitle_outlines(),
             subtitles.outline,
             cx,
             |this, outline, window, cx| {
@@ -283,14 +297,14 @@ impl Flick {
                     .text_right()
                     .text_color(t.muted)
                     .child(if raised == 0 {
-                        "Bottom".to_owned()
+                        tr("Bottom").to_owned()
                     } else {
                         format!("{raised}% up")
                     }),
             )
             .child(self.slider(
                 "subtitle-position",
-                "Subtitle position",
+                tr("Subtitle position"),
                 raised as f32,
                 (0., (SUBTITLE_POSITION.1 - SUBTITLE_POSITION.0) as f32),
                 5.,
@@ -304,27 +318,40 @@ impl Flick {
         v_flex()
             .w_full()
             .max_w(px(760.))
-            .child(section_title(&t, "Appearance"))
+            .child(section_title(&t, tr("Appearance")))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .mb_4()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("Language")))
+                    .child(languages)
+                    .child(
+                        div()
+                            .text_size(t.font(t.text_size - 1.))
+                            .text_color(t.muted)
+                            .child(tr("Takes effect when Flick restarts")),
+                    ),
+            )
             .child(
                 div()
                     .mb_2()
                     .text_size(t.font(t.text_size - 1.))
                     .text_color(t.muted)
-                    .child("The interface style changes window chrome, controls, typography, and the player for each platform."),
+                    .child(tr("The interface style changes window chrome, controls, typography, and the player for each platform.")),
             )
             .child(platform_row)
             .child(
                 div()
                     .mt_5()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(t.case("Company Design Systems")),
+                    .child(t.case(tr("Company Design Systems"))),
             )
             .child(
                 div()
                     .mb_2()
                     .text_size(t.font(t.text_size - 1.))
                     .text_color(t.muted)
-                    .child("The app shell, controls, type, icons, and colors of each company's product."),
+                    .child(tr("The app shell, controls, type, icons, and colors of each company's product.")),
             )
             .child(company_row)
             .child(div().h(px(16.)))
@@ -334,64 +361,64 @@ impl Flick {
                     row(
                         &t,
                         Some("sun"),
-                        "Color scheme",
-                        Some("Auto follows your system setting".into()),
+                        tr("Color scheme"),
+                        Some(tr("Auto follows your system setting").into()),
                         scheme,
                     )
                     .into_any_element(),
-                    row(&t, Some("palette"), "Accent color", None, dots).into_any_element(),
+                    row(&t, Some("palette"), tr("Accent color"), None, dots).into_any_element(),
                 ],
             ))
             .child(div().h(px(24.)))
-            .child(section_title(&t, "Accessibility"))
+            .child(section_title(&t, tr("Accessibility")))
             .child(group(
                 &t,
                 vec![
-                    row(&t, Some("sun"), "Text size", None, text_size).into_any_element(),
+                    row(&t, Some("sun"), tr("Text size"), None, text_size).into_any_element(),
                     row(
                         &t,
                         Some("eye-off"),
-                        "Contrast",
-                        Some("Auto follows your system's increased-contrast setting".into()),
+                        tr("Contrast"),
+                        Some(tr("Auto follows your system's increased-contrast setting").into()),
                         contrast,
                     )
                     .into_any_element(),
                     row(
                         &t,
                         Some("monitor"),
-                        "Reduce motion",
-                        Some("Shows player controls without fades. Auto follows your system".into()),
+                        tr("Reduce motion"),
+                        Some(tr("Shows player controls without fades. Auto follows your system").into()),
                         motion,
                     )
                     .into_any_element(),
                     row(
                         &t,
                         Some("info"),
-                        "Show button labels",
-                        Some("Toolbar buttons show text as well as icons".into()),
+                        tr("Show button labels"),
+                        Some(tr("Toolbar buttons show text as well as icons").into()),
                         labels,
                     )
                     .into_any_element(),
                 ],
             ))
             .child(div().h(px(24.)))
-            .child(section_title(&t, "Playback"))
+            .child(section_title(&t, tr("Playback")))
             .child(group(
                 &t,
                 [
                     row(
                         &t,
                         Some("eye-off"),
-                        "Hide controls while playing",
-                        Some("After 2.5 seconds without pointer movement".into()),
+                        tr("Hide controls while playing"),
+                        Some(tr("After 2.5 seconds without pointer movement").into()),
                         autohide,
                     )
                     .into_any_element(),
                     row(
                         &t,
                         Some("play"),
-                        "Play the next video automatically",
-                        Some("The next episode or queued video starts after an 8-second countdown".into()),
+                        tr("Play the next video automatically"),
+                        Some(tr("The next episode or queued video starts after an 8-second countdown").into()),
                         autoplay,
                     )
                     .into_any_element(),
@@ -415,53 +442,53 @@ impl Flick {
             .child(div().h(px(24.)))
             .child(self.web_remote_settings(cx))
             .child(div().h(px(24.)))
-            .child(section_title(&t, "Subtitles"))
+            .child(section_title(&t, tr("Subtitles")))
             .child(group(
                 &t,
                 vec![
-                    row(&t, Some("captions"), "Size", None, subtitle_size).into_any_element(),
-                    row(&t, Some("palette"), "Color", None, subtitle_colors).into_any_element(),
+                    row(&t, Some("captions"), tr("Size"), None, subtitle_size).into_any_element(),
+                    row(&t, Some("palette"), tr("Color"), None, subtitle_color_dots).into_any_element(),
                     row(
                         &t,
                         Some("captions"),
-                        "Background",
-                        Some("Box draws a dark background behind each line".into()),
+                        tr("Background"),
+                        Some(tr("Box draws a dark background behind each line").into()),
                         subtitle_background,
                     )
                     .into_any_element(),
                     row(
                         &t,
                         Some("captions"),
-                        "Position",
-                        Some("Subtitles still move above visible controls".into()),
+                        tr("Position"),
+                        Some(tr("Subtitles still move above visible controls").into()),
                         subtitle_position,
                     )
                     .into_any_element(),
                     row(
                         &t,
                         Some("captions"),
-                        "Font",
-                        Some("A font family for plain subtitles; press Return to apply".into()),
+                        tr("Font"),
+                        Some(tr("A font family for plain subtitles; press Return to apply").into()),
                         div()
                             .w(px(240.))
                             .child(self.text_field(&self.preference_fields.subtitle_font, cx)),
                     )
                     .into_any_element(),
-                    row(&t, Some("captions"), "Outline", None, subtitle_outline).into_any_element(),
-                    row(&t, Some("captions"), "Shadow", None, subtitle_shadow).into_any_element(),
+                    row(&t, Some("captions"), tr("Outline"), None, subtitle_outline).into_any_element(),
+                    row(&t, Some("captions"), tr("Shadow"), None, subtitle_shadow).into_any_element(),
                     row(
                         &t,
                         Some("captions"),
-                        "Restyle styled subtitles",
-                        Some("Use these settings for ASS subtitles with their own fonts and colors".into()),
+                        tr("Restyle styled subtitles"),
+                        Some(tr("Use these settings for ASS subtitles with their own fonts and colors").into()),
                         subtitle_override,
                     )
                     .into_any_element(),
                     row(
                         &t,
                         Some("captions"),
-                        "Text encoding",
-                        Some("For older subtitle files, such as cp1256 or big5; empty detects it".into()),
+                        tr("Text encoding"),
+                        Some(tr("For older subtitle files, such as cp1256 or big5; empty detects it").into()),
                         div()
                             .w(px(240.))
                             .child(self.text_field(&self.preference_fields.subtitle_encoding, cx)),
@@ -470,16 +497,16 @@ impl Flick {
                     row(
                         &t,
                         Some("search"),
-                        "OpenSubtitles API key",
-                        Some("Create a free key at opensubtitles.com to search from the player".into()),
+                        tr("OpenSubtitles API key"),
+                        Some(tr("Create a free key at opensubtitles.com to search from the player").into()),
                         div().w(px(240.)).child(self.text_field(&self.subtitle_key_field, cx)),
                     )
                     .into_any_element(),
                     row(
                         &t,
                         Some("search"),
-                        "Subtitle languages",
-                        Some("Comma-separated codes, such as en, es, pt-br".into()),
+                        tr("Subtitle languages"),
+                        Some(tr("Comma-separated codes, such as en, es, pt-br").into()),
                         div()
                             .w(px(240.))
                             .child(self.text_field(&self.subtitle_languages_field, cx)),
@@ -490,16 +517,16 @@ impl Flick {
             .child(div().h(px(24.)))
             .child(self.advanced_settings(cx))
             .child(div().h(px(24.)))
-            .child(section_title(&t, "Setup"))
+            .child(section_title(&t, tr("Setup")))
             .child(group(
                 &t,
                 vec![
                     row(
                         &t,
                         Some("rotate-ccw"),
-                        "Set up Flick again",
-                        Some("Choose where your videos are, whether to share this library, and where downloads go".into()),
-                        self.button("setup-again", None, "Set Up Again…", false, cx, |this, _, cx| {
+                        tr("Set up Flick again"),
+                        Some(tr("Choose where your videos are, whether to share this library, and where downloads go").into()),
+                        self.button("setup-again", None, tr("Set Up Again…"), false, cx, |this, _, cx| {
                             this.start_onboarding(cx)
                         }),
                     )
@@ -507,18 +534,15 @@ impl Flick {
                 ],
             ))
             .child(div().h(px(24.)))
-            .child(section_title(&t, "Updates"))
+            .child(section_title(&t, tr("Updates")))
             .child(group(
                 &t,
                 vec![
                     row(
                         &t,
                         Some("download"),
-                        "Check for updates",
-                        Some(format!(
-                            "This is Flick {}. Flick asks GitHub for the newest release when it opens and every 12 hours",
-                            env!("CARGO_PKG_VERSION")
-                        )
+                        tr("Check for updates"),
+                        Some(trf("This is Flick {0}. Flick asks GitHub for the newest release when it opens and every 12 hours", &[&(env!("CARGO_PKG_VERSION"))])
                         .into()),
                         self.switch("update-checks", self.store.data.updates.check, cx, |this, _, cx| {
                             this.set_update_checks(!this.store.data.updates.check, cx)
@@ -566,10 +590,10 @@ impl Flick {
         let controls = self.segmented(
             "controls-layout",
             &[
-                (ControlsChoice::Style, "Match Style"),
-                (ControlsChoice::Floating, "Floating"),
-                (ControlsChoice::Bar, "Bar"),
-                (ControlsChoice::Compact, "Compact"),
+                (ControlsChoice::Style, tr("Match Style")),
+                (ControlsChoice::Floating, tr("Floating")),
+                (ControlsChoice::Bar, tr("Bar")),
+                (ControlsChoice::Compact, tr("Compact")),
             ],
             player.controls,
             cx,
@@ -579,17 +603,19 @@ impl Flick {
             row(
                 &t,
                 Some("film"),
-                "Queue the rest of the folder",
-                Some("A video outside a show plays on into the next one in its folder".into()),
+                tr("Queue the rest of the folder"),
+                Some(tr("A video outside a show plays on into the next one in its folder").into()),
                 queue,
             )
             .into_any_element(),
-            row(&t, Some("rotate-cw"), "Arrow keys seek", None, step).into_any_element(),
+            row(&t, Some("rotate-cw"), tr("Arrow keys seek"), None, step).into_any_element(),
             row(
                 &t,
                 Some("rotate-cw"),
-                "Exact seeking",
-                Some("Off jumps to the nearest keyframe, which is faster on large files".into()),
+                tr("Exact seeking"),
+                Some(
+                    tr("Off jumps to the nearest keyframe, which is faster on large files").into(),
+                ),
                 exact,
             )
             .into_any_element(),
@@ -600,8 +626,8 @@ impl Flick {
                 row(
                     &t,
                     Some("picture-in-picture"),
-                    "Float on top while playing",
-                    Some("The window stays above others until the video pauses or ends".into()),
+                    tr("Float on top while playing"),
+                    Some(tr("The window stays above others until the video pauses or ends").into()),
                     float,
                 )
                 .into_any_element(),
@@ -612,9 +638,9 @@ impl Flick {
                 row(
                     &t,
                     Some("monitor"),
-                    "Play with macOS's video engine when possible",
+                    tr("Play with macOS's video engine when possible"),
                     Some(
-                        "H.264, HEVC, and ProRes videos without subtitles use a third of the power. Effects, subtitles, and audio effects switch to Flick's own engine in place"
+                        tr("H.264, HEVC, and ProRes videos without subtitles use a third of the power. Effects, subtitles, and audio effects switch to Flick's own engine in place")
                             .into(),
                     ),
                     self.switch("system-player", player.system_player, cx, |this, _, cx| {
@@ -627,7 +653,7 @@ impl Flick {
                 row(
                     &t,
                     Some("keyboard"),
-                    "Control playback from any app",
+                    tr("Control playback from any app"),
                     Some(crate::global_keys::description().into()),
                     self.switch("global-keys", player.global_keys, cx, |this, _, cx| {
                         this.set_player(|p| p.global_keys = !p.global_keys, cx)
@@ -642,9 +668,9 @@ impl Flick {
                 row(
                     &t,
                     Some("monitor"),
-                    "High-quality scaling",
+                    tr("High-quality scaling"),
                     Some(
-                        "Sharper resizing with more GPU work. Off uses about half the power, as other players do"
+                        tr("Sharper resizing with more GPU work. Off uses about half the power, as other players do")
                             .into(),
                     ),
                     quality,
@@ -656,8 +682,8 @@ impl Flick {
             row(
                 &t,
                 Some("sliders"),
-                "Player controls",
-                Some("Match Style uses the controls of the interface style".into()),
+                tr("Player controls"),
+                Some(tr("Match Style uses the controls of the interface style").into()),
                 controls,
             )
             .into_any_element(),
@@ -683,9 +709,9 @@ impl Flick {
             row(
                 &t,
                 Some("monitor"),
-                "Control from a phone",
+                tr("Control from a phone"),
                 Some(
-                    "Open the address in a browser on the same network, or add it to a VLC remote app"
+                    tr("Open the address in a browser on the same network, or add it to a VLC remote app")
                         .into(),
                 ),
                 enabled,
@@ -703,16 +729,16 @@ impl Flick {
                 row(
                     &t,
                     Some("share-2"),
-                    "Address",
+                    tr("Address"),
                     Some(if addresses.is_empty() {
-                        "No network connection".into()
+                        tr("No network connection").into()
                     } else {
                         addresses.join("  ·  ").into()
                     }),
                     self.button(
                         "web-remote-copy-address",
                         Some("copy"),
-                        "Copy",
+                        tr("Copy"),
                         false,
                         cx,
                         move |_, _, cx| {
@@ -727,14 +753,14 @@ impl Flick {
                 row(
                     &t,
                     Some("keyboard"),
-                    "Password",
-                    Some(format!("{password} · Any user name works, as in VLC").into()),
+                    tr("Password"),
+                    Some(trf("{0} · Any user name works, as in VLC", &[&password]).into()),
                     h_flex()
                         .gap_2()
                         .child(self.button(
                             "web-remote-copy-password",
                             Some("copy"),
-                            "Copy",
+                            tr("Copy"),
                             false,
                             cx,
                             move |_, _, cx| {
@@ -744,7 +770,7 @@ impl Flick {
                         .child(self.button(
                             "web-remote-new-password",
                             Some("rotate-ccw"),
-                            "New",
+                            tr("New"),
                             false,
                             cx,
                             |this, _, cx| {
@@ -766,7 +792,7 @@ impl Flick {
                     row(
                         &t,
                         Some("circle-alert"),
-                        "Not running",
+                        tr("Not running"),
                         Some(error.into()),
                         div(),
                     )
@@ -775,7 +801,7 @@ impl Flick {
             }
         }
         v_flex()
-            .child(section_title(&t, "Remote Control"))
+            .child(section_title(&t, tr("Remote Control")))
             .child(group(&t, rows))
     }
 
@@ -796,9 +822,9 @@ impl Flick {
         let replaygain = self.segmented(
             "replaygain",
             &[
-                (ReplayGain::Off, "Off"),
-                (ReplayGain::Track, "Track"),
-                (ReplayGain::Album, "Album"),
+                (ReplayGain::Off, tr("Off")),
+                (ReplayGain::Track, tr("Track")),
+                (ReplayGain::Album, tr("Album")),
             ],
             player.replaygain,
             cx,
@@ -808,8 +834,8 @@ impl Flick {
             row(
                 &t,
                 Some("volume-2"),
-                "Maximum volume",
-                Some("Above 100% amplifies quiet videos and can distort loud ones".into()),
+                tr("Maximum volume"),
+                Some(tr("Above 100% amplifies quiet videos and can distort loud ones").into()),
                 max_volume,
             )
             .into_any_element(),
@@ -817,18 +843,21 @@ impl Flick {
                 &t,
                 Some("audio-lines"),
                 "ReplayGain",
-                Some("Evens out loudness using the file's ReplayGain tags".into()),
+                Some(tr("Evens out loudness using the file's ReplayGain tags").into()),
                 replaygain,
             )
             .into_any_element(),
             row(
                 &t,
                 Some("audio-lines"),
-                "Equalizer",
+                tr("Equalizer"),
                 Some(
-                    format!(
-                        "{} · Change it in the player's audio menu",
-                        player.equalizer_preset().unwrap_or("Custom")
+                    trf(
+                        "{0} · Change it in the player's audio menu",
+                        &[&(player
+                            .equalizer_preset()
+                            .map(crate::player_prefs::eq_preset_label)
+                            .unwrap_or(tr("Custom")))],
                     )
                     .into(),
                 ),
@@ -855,8 +884,10 @@ impl Flick {
             row(
                 &t,
                 Some("volume-2"),
-                "Output channels",
-                Some("Stereo or Mono mixes surround sound down; Auto follows the device".into()),
+                tr("Output channels"),
+                Some(
+                    tr("Stereo or Mono mixes surround sound down; Auto follows the device").into(),
+                ),
                 channels,
             )
             .into_any_element(),
@@ -865,9 +896,9 @@ impl Flick {
             row(
                 &t,
                 Some("audio-lines"),
-                "Pass surround sound through",
+                tr("Pass surround sound through"),
                 Some(
-                    "Sends Dolby and DTS untouched to a receiver over HDMI or optical, which decodes them"
+                    tr("Sends Dolby and DTS untouched to a receiver over HDMI or optical, which decodes them")
                         .into(),
                 ),
                 passthrough,
@@ -882,15 +913,15 @@ impl Flick {
                 row(
                     &t,
                     Some("audio-lines"),
-                    "Spatial Audio",
-                    Some("Plays through AVFoundation, for Spatial Audio with AirPods".into()),
+                    tr("Spatial Audio"),
+                    Some(tr("Plays through AVFoundation, for Spatial Audio with AirPods").into()),
                     spatial,
                 )
                 .into_any_element(),
             );
         }
         v_flex()
-            .child(section_title(&t, "Audio"))
+            .child(section_title(&t, tr("Audio")))
             .child(group(&t, rows))
     }
 
@@ -931,7 +962,7 @@ impl Flick {
             .child(self.button(
                 "screenshot-folder",
                 Some("folder-open"),
-                "Choose…",
+                tr("Choose…"),
                 false,
                 cx,
                 |this, window, cx| this.choose_screenshot_folder(window, cx),
@@ -940,32 +971,38 @@ impl Flick {
                 d.child(self.button(
                     "screenshot-folder-default",
                     None,
-                    "Use Default",
+                    tr("Use Default"),
                     false,
                     cx,
                     |this, _, cx| this.set_player(|p| p.screenshot_folder = None, cx),
                 ))
             });
         v_flex()
-            .child(section_title(&t, "Screenshots"))
+            .child(section_title(&t, tr("Screenshots")))
             .child(group(
                 &t,
                 vec![
                     row(
                         &t,
                         Some("camera"),
-                        "Show screenshot button",
-                        Some("A camera button in the player controls saves the frame".into()),
+                        tr("Show screenshot button"),
+                        Some(tr("A camera button in the player controls saves the frame").into()),
                         button,
                     )
                     .into_any_element(),
-                    row(&t, Some("camera"), "Format", None, format).into_any_element(),
-                    row(&t, Some("captions"), "Include subtitles", None, subtitles)
-                        .into_any_element(),
+                    row(&t, Some("camera"), tr("Format"), None, format).into_any_element(),
+                    row(
+                        &t,
+                        Some("captions"),
+                        tr("Include subtitles"),
+                        None,
+                        subtitles,
+                    )
+                    .into_any_element(),
                     row(
                         &t,
                         Some("folder-open"),
-                        "Folder",
+                        tr("Folder"),
                         Some(folder.into()),
                         chooser,
                     )
@@ -979,40 +1016,40 @@ impl Flick {
         let field = |input| div().w(px(280.)).child(self.text_field(input, cx));
         let fields = &self.preference_fields;
         v_flex()
-            .child(section_title(&t, "Advanced"))
+            .child(section_title(&t, tr("Advanced")))
             .child(
                 div()
                     .mb_2()
                     .text_size(t.font(t.text_size - 1.))
                     .text_color(t.muted)
-                    .child("Filters use mpv's syntax and apply to every video. Press Return in a field to apply it."),
+                    .child(tr("Filters use mpv's syntax and apply to every video. Press Return in a field to apply it.")),
             )
             .child(group(
                 &t,
                 vec![
-                    row(&t, Some("sliders"), "Video filters", None, field(&fields.video_filters))
+                    row(&t, Some("sliders"), tr("Video filters"), None, field(&fields.video_filters))
                         .into_any_element(),
-                    row(&t, Some("audio-lines"), "Audio filters", None, field(&fields.audio_filters))
+                    row(&t, Some("audio-lines"), tr("Audio filters"), None, field(&fields.audio_filters))
                         .into_any_element(),
                     row(
                         &t,
                         Some("keyboard"),
-                        "mpv options",
-                        Some("Set after Flick's own, such as interpolation=yes; video-sync=display-resample".into()),
+                        tr("mpv options"),
+                        Some(tr("Set after Flick's own, such as interpolation=yes; video-sync=display-resample").into()),
                         field(&fields.mpv_options),
                     )
                     .into_any_element(),
                     row(
                         &t,
                         Some("info"),
-                        "Log file",
-                        Some("Flick's and libmpv's messages, for reporting a problem".into()),
+                        tr("Log file"),
+                        Some(tr("Flick's and libmpv's messages, for reporting a problem").into()),
                         h_flex()
                             .gap_2()
-                            .child(self.button("show-messages", Some("list"), "Messages", false, cx, |this, window, cx| {
+                            .child(self.button("show-messages", Some("list"), tr("Messages"), false, cx, |this, window, cx| {
                                 this.show_page(Page::Messages, window, cx)
                             }))
-                            .child(self.button("show-log", Some("folder-open"), "Show Log", false, cx, |this, _, cx| {
+                            .child(self.button("show-log", Some("folder-open"), tr("Show Log"), false, cx, |this, _, cx| {
                                 this.show_log(cx)
                             })),
                     )
@@ -1033,24 +1070,24 @@ impl Flick {
             .unwrap_or_else(crate::scripts::default_folder);
         let count = crate::scripts::find(&folder).len();
         let detail = match (player.scripts, count) {
-            (_, 0) => format!("Put .lua or .js scripts in {}", folder.display()),
-            (true, 1) => "1 script runs in the player".to_owned(),
-            (true, n) => format!("{n} scripts run in the player"),
-            (false, 1) => "1 script found; turn on to run it".to_owned(),
-            (false, n) => format!("{n} scripts found; turn on to run them"),
+            (_, 0) => trf("Put .lua or .js scripts in {0}", &[&folder.display()]),
+            (true, 1) => tr("1 script runs in the player").to_owned(),
+            (true, n) => trf("{0} scripts run in the player", &[&n]),
+            (false, 1) => tr("1 script found; turn on to run it").to_owned(),
+            (false, n) => trf("{0} scripts found; turn on to run them", &[&n]),
         };
         let shown = folder.clone();
         row(
             &t,
             Some("keyboard"),
-            "mpv scripts",
+            tr("mpv scripts"),
             Some(detail.into()),
             h_flex()
                 .gap_2()
                 .child(self.button(
                     "scripts-folder",
                     Some("folder-open"),
-                    "Show Folder",
+                    tr("Show Folder"),
                     false,
                     cx,
                     move |_, _, cx| {
@@ -1071,8 +1108,8 @@ impl Flick {
         row(
             &t,
             Some("share-2"),
-            "Control by other programs",
-            Some(format!("mpv's JSON IPC at {}", crate::scripts::ipc_path()).into()),
+            tr("Control by other programs"),
+            Some(trf("mpv's JSON IPC at {0}", &[&crate::scripts::ipc_path()]).into()),
             self.switch("ipc", self.store.data.player.ipc, cx, |this, _, cx| {
                 this.set_player(|p| p.ipc = !p.ipc, cx)
             }),
@@ -1085,7 +1122,7 @@ impl Flick {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Save screenshots here".into()),
+            prompt: Some(tr("Save screenshots here").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
@@ -1102,8 +1139,8 @@ impl Flick {
     fn transfer_settings(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme().clone();
         let preferences = &self.store.data.transfers;
-        let mut rows = vec![row(&t, Some("share-2"), "Keep sharing completed downloads",
-            Some("When off, completed downloads pause. Explicit shares keep sharing. Transfers stop when Flick closes.".into()),
+        let mut rows = vec![row(&t, Some("share-2"), tr("Keep sharing completed downloads"),
+            Some(tr("When off, completed downloads pause. Explicit shares keep sharing. Transfers stop when Flick closes.").into()),
             self.switch("seed-completed", preferences.seed_completed.unwrap_or(false), cx, |this, _, cx| {
                 let enabled = !this.store.data.transfers.seed_completed.unwrap_or(false);
                 this.store.data.transfers.seed_completed = Some(enabled);
@@ -1113,17 +1150,22 @@ impl Flick {
             (
                 false,
                 "download-limit",
-                "Download limit",
+                tr("Download limit"),
                 preferences.download_bps,
             ),
-            (true, "upload-limit", "Upload limit", preferences.upload_bps),
+            (
+                true,
+                "upload-limit",
+                tr("Upload limit"),
+                preferences.upload_bps,
+            ),
         ] {
             // 0 is unlimited; each step adds 256 KiB/s, up to 32 MiB/s.
             let value = bps as f32 / (256. * 1024.);
             let control = h_flex()
                 .gap_3()
                 .child(div().text_color(t.muted).child(if bps == 0 {
-                    "Unlimited".to_owned()
+                    tr("Unlimited").to_owned()
                 } else {
                     format!("{}/s", flick_core::library::format_bytes(u64::from(bps)))
                 }))
@@ -1150,14 +1192,14 @@ impl Flick {
                     &t,
                     None,
                     label,
-                    Some("Applies immediately to torrent transfers · 0 = unlimited".into()),
+                    Some(tr("Applies immediately to torrent transfers · 0 = unlimited").into()),
                     control,
                 )
                 .into_any_element(),
             );
         }
         v_flex()
-            .child(section_title(&t, "Transfers"))
+            .child(section_title(&t, tr("Transfers")))
             .child(group(&t, rows))
     }
 
@@ -1185,7 +1227,7 @@ impl Flick {
                     .child(self.button(
                         ("remote-rename-done", index),
                         None,
-                        "Done",
+                        tr("Done"),
                         true,
                         cx,
                         |this, _, cx| {
@@ -1199,7 +1241,7 @@ impl Flick {
                     trailing.child(self.button(
                         ("remote-rename", index),
                         None,
-                        "Rename",
+                        tr("Rename"),
                         false,
                         cx,
                         move |this, window, cx| this.rename_remote(&id, &name, window, cx),
@@ -1211,7 +1253,10 @@ impl Flick {
             trailing = trailing.child(self.button(
                 ("remote-quality", index),
                 Some("monitor"),
-                format!("Quality: {}", server.quality.label()),
+                trf(
+                    "Quality: {0}",
+                    &[&crate::remote_quality::quality_label(server.quality)],
+                ),
                 false,
                 cx,
                 move |this, _, cx| {
@@ -1241,7 +1286,7 @@ impl Flick {
             trailing = trailing.child(self.icon_button(
                 ("remote-refresh", index),
                 "rotate-cw",
-                "Refresh",
+                tr("Refresh"),
                 cx,
                 move |this, _, cx| {
                     this.remote.refresh_server(&this.store.data, &id);
@@ -1252,7 +1297,7 @@ impl Flick {
             trailing = trailing.child(self.icon_button(
                 ("remote-remove", index),
                 "x",
-                format!("Remove {}", server.name),
+                trf("Remove {0}", &[&server.name]),
                 cx,
                 move |this, window, cx| {
                     this.remote.remove_server(&mut this.store.data, &id);
@@ -1283,11 +1328,11 @@ impl Flick {
                 row(
                     &t,
                     None,
-                    "Automatic quality",
+                    tr("Automatic quality"),
                     Some(
-                        format!(
-                            "Drops one tier when {} buffers early in a video",
-                            server.name
+                        trf(
+                            "Drops one tier when {0} buffers early in a video",
+                            &[&server.name],
                         )
                         .into(),
                     ),
@@ -1321,23 +1366,27 @@ impl Flick {
                 .child(self.button(
                     "remote-add",
                     Some("plus"),
-                    "Add",
+                    tr("Add"),
                     true,
                     cx,
                     |this, _, cx| this.submit_pairing(cx),
                 ))
-                .child(
-                    self.icon_button("remote-add-cancel", "x", "Cancel", cx, |this, _, cx| {
+                .child(self.icon_button(
+                    "remote-add-cancel",
+                    "x",
+                    tr("Cancel"),
+                    cx,
+                    |this, _, cx| {
                         this.remote.fields.pairing = None;
                         this.remote.fields.pairing_error = None;
                         this.remote_ui.discovery.code = None;
                         cx.notify();
-                    }),
-                ),
+                    },
+                )),
             None => h_flex().child(self.button(
                 "remote-add",
                 Some("plus"),
-                "Add Server…",
+                tr("Add Server…"),
                 false,
                 cx,
                 |this, window, cx| this.open_pairing_field(window, cx),
@@ -1348,12 +1397,12 @@ impl Flick {
             row(
                 &t,
                 Some("plus"),
-                "Add a remote library",
+                tr("Add a remote library"),
                 Some(
                     if adding {
-                        "Paste the pairing string shown by Flick on the other machine"
+                        tr("Paste the pairing string shown by Flick on the other machine")
                     } else {
-                        "Find a Flick on your Tailscale network, or paste its pairing string"
+                        tr("Find a Flick on your Tailscale network, or paste its pairing string")
                     }
                     .into(),
                 ),
@@ -1374,13 +1423,15 @@ impl Flick {
         rows.extend(serve_rows);
         rows.extend(self.serve_extra_rows(cx));
         v_flex()
-            .child(section_title(&t, "Remote Libraries"))
+            .child(section_title(&t, tr("Remote Libraries")))
             .child(
                 div()
                     .mb_2()
                     .text_size(t.font(t.text_size - 1.))
                     .text_color(t.muted)
-                    .child("Watch videos stored on another Flick in your Tailscale network."),
+                    .child(tr(
+                        "Watch videos stored on another Flick in your Tailscale network.",
+                    )),
             )
             .child(group(&t, rows))
             .when_some(fields.pairing_error.clone(), |d, error| {
@@ -1398,7 +1449,7 @@ impl Flick {
         let remote = &self.store.data.remote;
         let allow = remote.allow_downloads;
         let mut detail =
-            "Paired Flicks can start torrents, link downloads, and shares on this computer"
+            tr("Paired Flicks can start torrents, link downloads, and shares on this computer")
                 .to_owned();
         if allow && !remote.serve {
             detail.push_str(". Turn on Share my library on Tailscale to accept them");
@@ -1408,9 +1459,9 @@ impl Flick {
                 &t,
                 Some("download"),
                 if cfg!(target_os = "macos") {
-                    "Let paired Flicks download to this Mac"
+                    tr("Let paired Flicks download to this Mac")
                 } else {
-                    "Let paired Flicks download to this computer"
+                    tr("Let paired Flicks download to this computer")
                 },
                 Some(detail.into()),
                 self.switch("remote-allow-downloads", allow, cx, move |this, _, cx| {
@@ -1428,7 +1479,7 @@ impl Flick {
         let mut folder_actions = h_flex().gap_2().child(self.button(
             "remote-download-folder",
             Some("folder-open"),
-            "Choose…",
+            tr("Choose…"),
             false,
             cx,
             |this, window, cx| this.choose_remote_folder(false, window, cx),
@@ -1437,7 +1488,7 @@ impl Flick {
             folder_actions = folder_actions.child(self.button(
                 "remote-download-folder-reset",
                 None,
-                "Use Default",
+                tr("Use Default"),
                 false,
                 cx,
                 |this, _, cx| {
@@ -1450,12 +1501,11 @@ impl Flick {
             row(
                 &t,
                 Some("folder-open"),
-                "Downloads folder",
+                tr("Downloads folder"),
                 Some(
-                    format!(
-                        "{} · {} free",
-                        folder.display(),
-                        flick_core::library::format_bytes(free)
+                    trf(
+                        "{0} · {1} free",
+                        &[&folder.display(), &flick_core::library::format_bytes(free)],
                     )
                     .into(),
                 ),
@@ -1476,7 +1526,7 @@ impl Flick {
                     self.icon_button(
                         ("remote-share-root-remove", index),
                         "x",
-                        format!("Stop offering {}", root.display()),
+                        trf("Stop offering {0}", &[&root.display()]),
                         cx,
                         move |this, _, cx| {
                             this.store
@@ -1495,19 +1545,19 @@ impl Flick {
             row(
                 &t,
                 Some("folder-plus"),
-                "Folders others may seed from",
+                tr("Folders others may seed from"),
                 Some(
                     if remote.share_roots.is_empty() {
-                        "None yet. Paired Flicks can share only files inside these folders"
+                        tr("None yet. Paired Flicks can share only files inside these folders")
                     } else {
-                        "Paired Flicks can share only files inside these folders"
+                        tr("Paired Flicks can share only files inside these folders")
                     }
                     .into(),
                 ),
                 self.button(
                     "remote-share-root-add",
                     Some("plus"),
-                    "Add Folder…",
+                    tr("Add Folder…"),
                     false,
                     cx,
                     |this, window, cx| this.choose_remote_folder(true, window, cx),
@@ -1519,9 +1569,9 @@ impl Flick {
             .child(section_title(
                 &t,
                 if cfg!(target_os = "macos") {
-                    "Let Paired Flicks Download to This Mac"
+                    tr("Let Paired Flicks Download to This Mac")
                 } else {
-                    "Let Paired Flicks Download to This Computer"
+                    tr("Let Paired Flicks Download to This Computer")
                 },
             ))
             .child(group(&t, rows))
@@ -1530,7 +1580,7 @@ impl Flick {
                     .mt_2()
                     .text_size(t.font(t.text_size - 1.))
                     .text_color(t.muted)
-                    .child("Completed downloads follow Keep sharing completed downloads in Transfers. Bandwidth limits apply too."),
+                    .child(tr("Completed downloads follow Keep sharing completed downloads in Transfers. Bandwidth limits apply too.")),
             )
     }
 
@@ -1549,15 +1599,15 @@ impl Flick {
         if cfg!(target_os = "macos") {
             let on = self.store.data.remote.keep_awake;
             let detail = if on && self.serve.keeping_awake().is_some() {
-                "On now. The Mac does not idle-sleep while sharing; the display still can"
+                tr("On now. The Mac does not idle-sleep while sharing; the display still can")
             } else {
-                "The Mac does not idle-sleep while sharing; the display still can"
+                tr("The Mac does not idle-sleep while sharing; the display still can")
             };
             rows.push(
                 row(
                     &t,
                     Some("sun"),
-                    "Keep this Mac awake while sharing",
+                    tr("Keep this Mac awake while sharing"),
                     Some(detail.into()),
                     self.switch("remote-serve-keep-awake", on, cx, move |this, _, cx| {
                         this.store.data.remote.keep_awake = !on;
@@ -1578,26 +1628,24 @@ impl Flick {
         let t = cx.theme().clone();
         let name = self.serve.server_name().unwrap_or_else(|| {
             if cfg!(target_os = "macos") {
-                "this Mac".to_owned()
+                tr("this Mac").to_owned()
             } else {
-                "this computer".to_owned()
+                tr("this computer").to_owned()
             }
         });
         let Some((code, left)) = self.serve.pairing_code() else {
             return row(
                 &t,
                 None,
-                "Pairing code",
+                tr("Pairing code"),
                 Some(
-                    format!(
-                        "Other Flicks find {name} by name and type a code shown here. A code lasts ten minutes"
-                    )
+                    trf("Other Flicks find {0} by name and type a code shown here. A code lasts ten minutes", &[&name])
                     .into(),
                 ),
                 self.button(
                     "remote-serve-pair-code",
                     None,
-                    "Show Pairing Code",
+                    tr("Show Pairing Code"),
                     false,
                     cx,
                     |this, _, cx| this.show_pairing_code(cx),
@@ -1622,7 +1670,7 @@ impl Flick {
             .child(self.button(
                 "remote-serve-pair-code-copy",
                 Some("copy"),
-                if copied { "Copied" } else { "Copy" },
+                if copied { tr("Copied") } else { tr("Copy") },
                 true,
                 cx,
                 move |this, _, cx| {
@@ -1634,7 +1682,7 @@ impl Flick {
             .child(self.button(
                 "remote-serve-pair-code-new",
                 Some("rotate-ccw"),
-                "New Code",
+                tr("New Code"),
                 false,
                 cx,
                 |this, _, cx| this.show_pairing_code(cx),
@@ -1642,10 +1690,11 @@ impl Flick {
         row(
             &t,
             None,
-            "Pairing code",
+            tr("Pairing code"),
             Some(
-                format!(
-                    "On the other Flick, choose {name} and type this code. Expires in {minutes} min"
+                trf(
+                    "On the other Flick, choose {0} and type this code. Expires in {1} min",
+                    &[&name, &minutes],
                 )
                 .into(),
             ),
@@ -1712,9 +1761,9 @@ impl Flick {
             multiple: false,
             prompt: Some(
                 if share_root {
-                    "Let paired Flicks seed from this folder"
+                    tr("Let paired Flicks seed from this folder")
                 } else {
-                    "Download to folder"
+                    tr("Download to folder")
                 }
                 .into(),
             ),
@@ -1790,7 +1839,7 @@ impl Flick {
     /// Edits a server's name in place; every change is saved.
     fn rename_remote(&mut self, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let field = cx.new(|cx| {
-            let mut field = TextInput::with_placeholder(cx, "Server name");
+            let mut field = TextInput::with_placeholder(cx, tr("Server name"));
             field.set_value(name.to_owned(), cx);
             field
         });
@@ -1840,7 +1889,7 @@ impl Flick {
                 .gap_2()
                 .child(key_pill(
                     if capturing {
-                        "Press a key…".into()
+                        tr("Press a key…").into()
                     } else {
                         display(binding)
                     },
@@ -1849,7 +1898,11 @@ impl Flick {
                 .child(self.button(
                     ("change-shortcut", index),
                     None,
-                    if capturing { "Cancel" } else { "Change" },
+                    if capturing {
+                        tr("Cancel")
+                    } else {
+                        tr("Change")
+                    },
                     false,
                     cx,
                     move |this, _, cx| {
@@ -1865,7 +1918,7 @@ impl Flick {
                 self.icon_button(
                     ("reset-shortcut", index),
                     "rotate-ccw",
-                    format!("Restore {}", display(shortcut.default_binding())),
+                    trf("Restore {0}", &[&display(shortcut.default_binding())]),
                     cx,
                     move |this, _, cx| {
                         this.store.data.shortcuts.reset(shortcut);
@@ -1885,18 +1938,21 @@ impl Flick {
             "Ctrl+"
         };
         let fixed = [
-            ("0 – 9".to_owned(), "Jump to 0–90% of the video"),
+            ("0 – 9".to_owned(), tr("Jump to 0–90% of the video")),
             (
                 format!("{command}O"),
-                "Add videos, or open a video in the player",
+                tr("Add videos, or open a video in the player"),
             ),
-            (format!("{command}L"), "Load subtitles"),
-            (format!("{command}K"), "Search"),
-            (format!("{command},"), "Settings"),
-            ("Tab / Shift+Tab".to_owned(), "Move between controls"),
-            ("Arrow keys".to_owned(), "Move between video cards"),
-            ("Enter / Space".to_owned(), "Activate the focused control"),
-            ("Escape".to_owned(), "Exit fullscreen or close a menu"),
+            (format!("{command}L"), tr("Load subtitles")),
+            (format!("{command}K"), tr("Search")),
+            (format!("{command},"), tr("Settings")),
+            ("Tab / Shift+Tab".to_owned(), tr("Move between controls")),
+            (tr("Arrow keys").to_owned(), tr("Move between video cards")),
+            (
+                "Enter / Space".to_owned(),
+                tr("Activate the focused control"),
+            ),
+            ("Escape".to_owned(), tr("Exit fullscreen or close a menu")),
         ]
         .into_iter()
         .map(|(key, action)| row(&t, None, action, None, key_pill(key, false)).into_any_element())
@@ -1913,13 +1969,13 @@ impl Flick {
                             .flex_1()
                             .text_size(t.font(t.text_size - 1.))
                             .text_color(t.muted)
-                            .child("Choose Change, then press the new key. Escape cancels."),
+                            .child(tr("Choose Change, then press the new key. Escape cancels.")),
                     )
                     .when(!bindings.is_default(), |d| {
                         d.child(self.button(
                             "reset-shortcuts",
                             Some("rotate-ccw"),
-                            "Restore Defaults",
+                            tr("Restore Defaults"),
                             false,
                             cx,
                             |this, _, cx| {
@@ -1937,16 +1993,16 @@ impl Flick {
                     row(
                         &t,
                         Some("keyboard"),
-                        "Keys like",
+                        tr("Keys like"),
                         Some(
-                            "Replaces every player key with that player's; change any afterwards"
+                            tr("Replaces every player key with that player's; change any afterwards")
                                 .into(),
                         ),
                         self.segmented(
                             "key-preset",
                             &[
                                 (Preset::Flick, "Flick"),
-                                (Preset::Mpv, "mpv and IINA"),
+                                (Preset::Mpv, tr("mpv and IINA")),
                                 (Preset::Vlc, "VLC"),
                             ],
                             Preset::of(bindings),
@@ -1963,10 +2019,10 @@ impl Flick {
                 ],
             ))
             .child(div().h(px(16.)))
-            .child(section_title(&t, "Player"))
+            .child(section_title(&t, tr("Player")))
             .child(group(&t, rows))
             .child(div().h(px(24.)))
-            .child(section_title(&t, "Always Available"))
+            .child(section_title(&t, tr("Always Available")))
             .child(group(&t, fixed))
     }
 
@@ -2057,7 +2113,7 @@ impl Flick {
                 )
             }
         };
-        let id = ElementId::from(SharedString::from(format!("style-{label}")));
+        let id = ElementId::from(("style", choice as usize));
         let tile = v_flex()
             .id(id.clone())
             .relative()
@@ -2091,6 +2147,7 @@ impl Flick {
                     .child(
                         div()
                             .flex()
+                            .flex_none()
                             .items_center()
                             .justify_center()
                             .size(px(16.))
@@ -2102,7 +2159,14 @@ impl Flick {
                                     .child(div().size(px(6.)).rounded_full().bg(t.on_accent))
                             }),
                     )
-                    .child(div().font_weight(FontWeight::MEDIUM).child(t.case(label))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .whitespace_normal()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(t.case(label)),
+                    ),
             )
             .child(
                 div()

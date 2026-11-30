@@ -6,6 +6,40 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Desktop interface localization on 2026-11-30
+
+Checks ran on Apple silicon macOS 27.2 with Rust 1.99.0 on
+`t3/localize-desktop-ui`.
+
+- **Formatting and lint:** `cargo fmt --all -- --check` and
+  `cargo clippy --locked --features runtime-shaders -p flick --all-targets -- -D warnings`
+  passed.
+- **Desktop tests:** `cargo test --locked --features runtime-shaders -p flick`
+  reported 476 passing tests and 21 ignored. The localization tests cover
+  exact catalog coverage, stale keys, numbered placeholders, English fallback,
+  and preferred-language matching. The appearance round-trip test saves a
+  language override.
+- **Backend and workspace tests:** `cargo test --locked --workspace --exclude flick`
+  reported 271 passing tests and 5 ignored. Transfer tests used local fixtures and
+  loopback peers.
+- **Desktop build:** `cargo build --locked --features runtime-shaders -p flick`
+  passed as a development build.
+- **Running desktop:** A temporary startup driver opened Settings with isolated
+  German and Japanese profiles at 1100 × 740. Captures from the locked macOS
+  session showed the translated sidebar, Appearance page, language choices,
+  and restart message. A second capture showed the corrected German style
+  label. A Russian capture at 760 × 740 showed the language choices and style
+  tiles wrapping. A separate launch with the System preference also opened a
+  window. The driver was removed after capture.
+- **Font fallback:** GPUI's macOS text system uses Core Text's shaped font runs.
+  A Core Text probe using Flick's bundled Inter and Geist fonts returned
+  system CJK glyph runs for Japanese, Simplified Chinese, and Korean samples.
+  The Japanese Settings capture also showed the Chinese and Korean language
+  names.
+
+Interactive playback and native Windows and Linux locale selection were
+unverified.
+
 ### VLC parity: GPU presentation, player features, and integration on 2026-11-30
 
 On the Mac mini (Apple M6, macOS 27.2, screen locked) with Rust 1.99.0, on branch `t3/vlc-feature-parity`. libmpv for the real tests and the app was the shipping 0.1.2 DMG's own `Contents/Frameworks` (libmpv 0.42.0, FFmpeg 9.0.2), loaded with `DYLD_LIBRARY_PATH` and `FLICK_MPV_LIBRARY`. Fixtures were generated with FFmpeg 7 (`h264_videotoolbox`, `hevc_videotoolbox`).

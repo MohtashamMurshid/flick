@@ -22,6 +22,7 @@
 //!   so those players run with `video-rotate=no` and the file's rotation
 //!   from `demux-rotation` joins the user's turns in the same filter.
 
+use crate::i18n::tr;
 /// Aspect ratios offered, with their `video-aspect-override` values. The
 /// first keeps the video's own.
 pub const ASPECTS: [(&str, &str); 8] = [
@@ -47,6 +48,22 @@ pub const CROPS: [(&str, Option<f64>); 8] = [
     ("1:1", Some(1.)),
     ("9:16", Some(9. / 16.)),
 ];
+
+pub fn aspect_label(index: usize) -> &'static str {
+    if index == 0 {
+        tr("Default")
+    } else {
+        ASPECTS[index].0
+    }
+}
+
+pub fn crop_label(index: usize) -> &'static str {
+    if index == 0 {
+        tr("None")
+    } else {
+        CROPS[index].0
+    }
+}
 
 /// How the picture fills the video area, as in VLC's Zoom menu.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,8 +92,8 @@ impl Zoom {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Fit => "Fit",
-            Self::Fill => "Fill",
+            Self::Fit => tr("Fit"),
+            Self::Fill => tr("Fill"),
             Self::Half => "1:2",
             Self::Original => "1:1",
             Self::Double => "2:1",
@@ -128,17 +145,17 @@ impl Deinterlace {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Off => "Off",
-            Self::Auto => "Auto",
+            Self::Off => tr("Off"),
+            Self::Auto => tr("Auto"),
             Self::Gpu => "GPU",
             Self::Yadif => "Yadif",
             Self::Yadif2x => "Yadif 2×",
             Self::Bwdif => "Bwdif",
             Self::W3fdif => "W3FDIF",
-            Self::Estdif => "Edge",
-            Self::Kernel => "Kernel",
-            Self::Ivtc => "Film (IVTC)",
-            Self::Discard => "Discard",
+            Self::Estdif => tr("Edge"),
+            Self::Kernel => tr("Kernel"),
+            Self::Ivtc => tr("Film (IVTC)"),
+            Self::Discard => tr("Discard"),
         }
     }
 
@@ -199,20 +216,20 @@ impl Effect {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Sharpen => "Sharpen",
-            Self::Denoise => "Denoise",
-            Self::Deband => "Deband",
-            Self::Grain => "Film grain",
-            Self::Blur => "Blur",
-            Self::Grayscale => "Grayscale",
-            Self::Sepia => "Sepia",
-            Self::Invert => "Invert",
-            Self::Posterize => "Posterize",
-            Self::Edges => "Edges",
-            Self::Vignette => "Vignette",
-            Self::Psychedelic => "Psychedelic",
-            Self::Wave => "Wave",
-            Self::Ripple => "Ripple",
+            Self::Sharpen => tr("Sharpen"),
+            Self::Denoise => tr("Denoise"),
+            Self::Deband => tr("Deband"),
+            Self::Grain => tr("Film grain"),
+            Self::Blur => tr("Blur"),
+            Self::Grayscale => tr("Grayscale"),
+            Self::Sepia => tr("Sepia"),
+            Self::Invert => tr("Invert"),
+            Self::Posterize => tr("Posterize"),
+            Self::Edges => tr("Edges"),
+            Self::Vignette => tr("Vignette"),
+            Self::Psychedelic => tr("Psychedelic"),
+            Self::Wave => tr("Wave"),
+            Self::Ripple => tr("Ripple"),
         }
     }
 
@@ -441,11 +458,11 @@ impl Color {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Brightness => "Brightness",
-            Self::Contrast => "Contrast",
-            Self::Saturation => "Saturation",
-            Self::Gamma => "Gamma",
-            Self::Hue => "Hue",
+            Self::Brightness => tr("Brightness"),
+            Self::Contrast => tr("Contrast"),
+            Self::Saturation => tr("Saturation"),
+            Self::Gamma => tr("Gamma"),
+            Self::Hue => tr("Hue"),
         }
     }
 

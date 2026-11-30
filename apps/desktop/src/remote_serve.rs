@@ -37,6 +37,7 @@
 //! even if it crashes. The switch applies at once through a watch channel;
 //! until the settings page sets it, each start reads the saved choice.
 
+use crate::i18n::{tr, trf};
 use crate::services::{
     FetchListing, FetchState, QueryError, QueryHandle, QueryReply, QueryRequest, TransferListing,
 };
@@ -67,11 +68,13 @@ use std::{
 pub use flick_remote::transfers::storage;
 
 /// Shown when `tailscale ip -4` gives no Tailscale address.
-pub const TAILSCALE_MISSING: &str = if cfg!(target_os = "macos") {
-    "Tailscale is not running on this Mac"
-} else {
-    "Tailscale is not running on this computer"
-};
+fn tailscale_missing() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr("Tailscale is not running on this Mac")
+    } else {
+        tr("Tailscale is not running on this computer")
+    }
+}
 
 /// What the settings row shows. `Debug` redacts the pairing token.
 #[derive(Clone, Default, PartialEq)]
@@ -242,7 +245,7 @@ impl RemoteServe {
     pub fn open_pairing_code(&mut self) -> Result<String, String> {
         let codes = match (&self.status, &self.pairing) {
             (ServeStatus::Running { .. }, Some(codes)) => codes,
-            _ => return Err("Turn on Share my library on Tailscale first".into()),
+            _ => return Err(tr("Turn on Share my library on Tailscale first").into()),
         };
         let code = codes.open();
         self.shown_code = Some((code.clone(), Instant::now()));
@@ -391,7 +394,7 @@ impl RemoteServe {
                     Err(error) => {
                         let _ = events.send((
                             generation,
-                            ServeStatus::Failed(format!("Could not start sharing: {error}")),
+                            ServeStatus::Failed(trf("Could not start sharing: {0}", &[&error])),
                         ));
                         return;
                     }
@@ -404,7 +407,7 @@ impl RemoteServe {
         match spawned {
             Ok(thread) => self.running = Some(Running { stop, thread }),
             Err(error) => {
-                self.status = ServeStatus::Failed(format!("Could not start sharing: {error}"))
+                self.status = ServeStatus::Failed(trf("Could not start sharing: {0}", &[&error]))
             }
         }
     }
@@ -518,7 +521,7 @@ async fn serve(
             Ok(ip) => SocketAddr::new(IpAddr::V4(ip), protocol::DEFAULT_PORT),
             Err(error) => {
                 tracing::info!(%error, "No Tailscale address for the in-app server");
-                return send(ServeStatus::Failed(TAILSCALE_MISSING.into()));
+                return send(ServeStatus::Failed(tailscale_missing().into()));
             }
         },
     };

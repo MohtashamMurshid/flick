@@ -2,20 +2,22 @@ use super::{
     chrome_ui::{popover, poster_frame, spinner, thumbnail},
     *,
 };
+use crate::i18n::{tr, trf};
 use crate::{
     cast::{self, Command, Device, Event, Playback, SessionEvent, SessionState},
     motion,
 };
 use gpui::{AnyElement, FontWeight};
 
-const LOCAL: &str = if cfg!(target_os = "macos") {
-    "This Mac"
-} else {
-    "This PC"
-};
+fn local_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr("This Mac")
+    } else {
+        tr("This PC")
+    }
+}
 const TRIGGER: &str = "player-cast";
 const LOCAL_ROW: &str = "cast-local";
-const UNAVAILABLE: &str = "Casting is unavailable.";
 
 #[derive(Default)]
 enum Search {
@@ -122,7 +124,7 @@ impl Flick {
             self.cast.search_spinner.update(true);
             Search::Searching
         } else {
-            Search::Failed(UNAVAILABLE.into())
+            Search::Failed(tr("Casting is unavailable.").into())
         };
         cx.notify();
     }
@@ -184,7 +186,7 @@ impl Flick {
             self.cast_event(
                 id,
                 SessionEvent::Failed(
-                    "Wait for this download to finish before playing it on a TV.".into(),
+                    tr("Wait for this download to finish before playing it on a TV.").into(),
                     None,
                 ),
                 cx,
@@ -195,7 +197,7 @@ impl Flick {
             tracing::debug!(%error, "Could not pause local playback for TV");
             self.cast_event(
                 id,
-                SessionEvent::Failed("Can't pause playback on this computer.".into(), None),
+                SessionEvent::Failed(tr("Can't pause playback on this computer.").into(), None),
                 cx,
             );
             return;
@@ -220,7 +222,11 @@ impl Flick {
             self.cast.apply_snapshot(&mut self.snapshot);
             self.close_cast_panel(window, cx);
         } else {
-            self.cast_event(id, SessionEvent::Failed(UNAVAILABLE.into(), None), cx);
+            self.cast_event(
+                id,
+                SessionEvent::Failed(tr("Casting is unavailable.").into(), None),
+                cx,
+            );
         }
         cx.notify();
     }
@@ -229,7 +235,11 @@ impl Flick {
         if let Some((id, sample)) = self.cast.session.return_here()
             && !self.cast.send(Command::Stop { id, sample })
         {
-            self.cast_event(id, SessionEvent::Failed(UNAVAILABLE.into(), None), cx);
+            self.cast_event(
+                id,
+                SessionEvent::Failed(tr("Casting is unavailable.").into(), None),
+                cx,
+            );
             return;
         }
         if matches!(self.cast.session.state, SessionState::Failed { .. }) {
@@ -361,7 +371,7 @@ impl Flick {
                 if !target.device.has_volume()
                     && matches!(command, cast::Control::Volume(_) | cast::Control::Mute(_))
                 {
-                    self.show_status("Change the volume on the TV");
+                    self.show_status(tr("Change the volume on the TV"));
                     cx.notify();
                     return true;
                 }
@@ -381,7 +391,11 @@ impl Flick {
         };
         let id = self.cast.session.id;
         if !self.cast.send(Command::Control(id, command)) {
-            self.cast_event(id, SessionEvent::Failed(UNAVAILABLE.into(), None), cx);
+            self.cast_event(
+                id,
+                SessionEvent::Failed(tr("Casting is unavailable.").into(), None),
+                cx,
+            );
         } else {
             match command {
                 cast::Control::Pause(paused) => self.snapshot.paused = paused,
@@ -414,11 +428,11 @@ impl Flick {
                     .items_center()
                     .justify_between()
                     .px_2()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Play on"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("Play on")))
                     .child(self.button(
                         "cast-search",
                         None,
-                        "Search Again",
+                        tr("Search Again"),
                         false,
                         cx,
                         |this, window, cx| {
@@ -429,7 +443,7 @@ impl Flick {
                     )),
             )
             .child(
-                self.cast_row(LOCAL_ROW.into(), LOCAL.into(), None, local, cx)
+                self.cast_row(LOCAL_ROW.into(), local_label().into(), None, local, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.return_cast_here(window, cx))),
             );
         if let SessionState::Failed { device, message } = &self.cast.session.state {
@@ -439,7 +453,7 @@ impl Flick {
                 .child(self.button(
                     "cast-retry",
                     None,
-                    "Try Again",
+                    tr("Try Again"),
                     true,
                     cx,
                     move |this, window, cx| {
@@ -464,14 +478,14 @@ impl Flick {
                                     d.child(spinner(t, "cast-discovery-spinner", 14., t.muted))
                                 }),
                         )
-                        .child("Searching for TVs…"),
+                        .child(tr("Searching for TVs…")),
                 );
             }
             Search::Ready(devices) => {
                 if devices.is_empty()
                     && !matches!(self.cast.session.state, SessionState::Failed { .. })
                 {
-                    panel = panel.child(div().p_2().text_color(t.muted).child("No TVs found. Check that the TV and this computer are on the same network."));
+                    panel = panel.child(div().p_2().text_color(t.muted).child(tr("No TVs found. Check that the TV and this computer are on the same network.")));
                 }
                 for device in devices {
                     let device = device.clone();
@@ -549,9 +563,9 @@ impl Flick {
         let t = cx.theme();
         let name = target.device.name();
         let label = match self.cast.session.state {
-            SessionState::Starting(_) => format!("Connecting to {name}…"),
-            SessionState::Active(_) => format!("Playing on {name}"),
-            SessionState::Returning { .. } => format!("Switching to {LOCAL}…"),
+            SessionState::Starting(_) => trf("Connecting to {0}…", &[&name]),
+            SessionState::Active(_) => trf("Playing on {0}", &[&name]),
+            SessionState::Returning { .. } => trf("Switching to {0}…", &[&local_label()]),
             _ => return None,
         };
         let working = !matches!(self.cast.session.state, SessionState::Active(_))
@@ -620,7 +634,7 @@ impl Flick {
                         d.child(self.button(
                             "cast-return",
                             None,
-                            LOCAL,
+                            local_label(),
                             false,
                             cx,
                             |this, window, cx| {

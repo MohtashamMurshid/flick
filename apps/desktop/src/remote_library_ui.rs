@@ -10,6 +10,7 @@ use super::{
     library_ui::{GridStep, card_grid, columns},
     *,
 };
+use crate::i18n::{tr, trf};
 use crate::remote_client::{
     Command, MachineTransfers, Outcome, Ready, ServerView, Sheet, Status, SubtitleRef,
 };
@@ -308,7 +309,7 @@ pub(super) fn group_videos<'a>(library: &'a Library, query: &str) -> Vec<Group<'
     let mut groups = Vec::new();
     if !films.is_empty() {
         groups.push(Group {
-            title: (!shows.is_empty()).then(|| "Videos".to_owned()),
+            title: (!shows.is_empty()).then(|| tr("Videos").to_owned()),
             key: "videos".into(),
             videos: films,
         });
@@ -354,21 +355,21 @@ pub(super) fn card_detail(
         .episode
         .as_ref()
         .filter(|e| e.number > 0)
-        .map(|e| format!("S{} E{} · ", e.season, e.number))
+        .map(|e| trf("S{0} E{1} · ", &[&e.season, &e.number]))
         .unwrap_or_default();
     if !video.complete {
-        return (None, format!("{episode}Still downloading on the server"));
+        return (None, trf("{0}Still downloading on the server", &[&episode]));
     }
     if resume > 0. && duration > 0. {
         return (
             Some((resume / duration).clamp(0., 1.) as f32),
-            format!("{episode}{} left", format_time(duration - resume)),
+            trf("{0}{1} left", &[&episode, &format_time(duration - resume)]),
         );
     }
     let state = if progress.is_some_and(|p| p.finished) {
-        "Watched"
+        tr("Watched")
     } else {
-        "Not started"
+        tr("Not started")
     };
     if duration > 0. {
         (
@@ -411,13 +412,12 @@ struct Card<'a> {
 }
 
 /// Shown under Add Server and on onboarding step one while a code is typed.
+#[cfg(test)]
 pub(super) const CODE_HINT: &str = "Ask the owner for a code: open one from its Settings → Remote Libraries, or run flick-serve pair-code on that machine.";
 
 /// The discovery list after a pass that found nothing.
+#[cfg(test)]
 pub(super) const NO_FLICKS: &str = "No Flicks found. Tailscale must be running on this computer, and the other Flick must be sharing its library on Tailscale.";
-
-/// Wake's tooltip and the note beside its result.
-const WAKE_NOTE: &str = "Wake works only from the same network as the sleeping machine.";
 
 /// Finding Flicks and pairing by code, for Add Server and onboarding step
 /// one. Only one of them is on screen at a time, so they share this.
@@ -500,8 +500,10 @@ pub(super) fn discovery_note(
     found: Option<&[FoundFlick]>,
 ) -> Option<&'static str> {
     match (discovering, found) {
-        (true, _) => Some("Looking for Flicks on your Tailscale network…"),
-        (false, Some([])) => Some(NO_FLICKS),
+        (true, _) => Some(tr("Looking for Flicks on your Tailscale network…")),
+        (false, Some([])) => Some(tr(
+            "No Flicks found. Tailscale must be running on this computer, and the other Flick must be sharing its library on Tailscale.",
+        )),
         _ => None,
     }
 }
@@ -527,41 +529,47 @@ pub(super) fn wake_target<'a>(server: &'a RemoteServer, status: &Status) -> Opti
 /// The line under an offline server after Wake was pressed.
 pub(super) fn wake_message(result: &Result<(), String>) -> String {
     match result {
-        Ok(()) => "Wake packet sent; give it a minute.".to_owned(),
-        Err(message) => format!("Could not wake it: {} {WAKE_NOTE}", sentence(message)),
+        Ok(()) => tr("Wake packet sent; give it a minute.").to_owned(),
+        Err(message) => trf(
+            "Could not wake it: {0} {1}",
+            &[
+                &sentence(message),
+                &tr("Wake works only from the same network as the sleeping machine."),
+            ],
+        ),
     }
 }
 
 /// "Keep on this Mac", named like the Save to picker names this machine.
 pub(super) fn keep_label() -> &'static str {
     if cfg!(target_os = "macos") {
-        "Keep on this Mac"
+        tr("Keep on this Mac")
     } else if cfg!(windows) {
-        "Keep on this PC"
+        tr("Keep on this PC")
     } else {
-        "Keep on this computer"
+        tr("Keep on this computer")
     }
 }
 
 /// The Downloads section of copies kept here.
 pub(super) fn kept_section_title() -> &'static str {
     if cfg!(target_os = "macos") {
-        "Copies to this Mac"
+        tr("Copies to this Mac")
     } else if cfg!(windows) {
-        "Copies to this PC"
+        tr("Copies to this PC")
     } else {
-        "Copies to this computer"
+        tr("Copies to this computer")
     }
 }
 
 /// The mark on a remote card whose video is kept here.
 pub(super) fn kept_here_badge() -> &'static str {
     if cfg!(target_os = "macos") {
-        "On this Mac"
+        tr("On this Mac")
     } else if cfg!(windows) {
-        "On this PC"
+        tr("On this PC")
     } else {
-        "On this computer"
+        tr("On this computer")
     }
 }
 
@@ -585,8 +593,8 @@ pub(super) fn kept_from(
     let name = servers
         .iter()
         .find(|server| server.id == copy.server)
-        .map_or("another Flick", |server| server.name.as_str());
-    Some(format!("Kept from {name}"))
+        .map_or(tr("another Flick"), |server| server.name.as_str());
+    Some(trf("Kept from {0}", &[&name]))
 }
 
 /// Drops kept copies whose file has left the library, by Delete File… or
@@ -627,11 +635,11 @@ impl RemoteMenuItem {
 
     pub(super) fn label(&self) -> &'static str {
         match self {
-            Self::Play => "Play",
+            Self::Play => tr("Play"),
             Self::Keep => keep_label(),
-            Self::CancelCopy => "Cancel Copy",
-            Self::ShowCopy(_) => "Show Local Copy in Folder",
-            Self::RemoveCopy(_) => "Remove Local Copy…",
+            Self::CancelCopy => tr("Cancel Copy"),
+            Self::ShowCopy(_) => tr("Show Local Copy in Folder"),
+            Self::RemoveCopy(_) => tr("Remove Local Copy…"),
         }
     }
 }
@@ -677,15 +685,22 @@ pub(super) fn keep_request(
 /// A copy row's detail: bytes so far, size, and speed.
 pub(super) fn keep_detail(progress: &KeepProgress, server_name: &str) -> String {
     if progress.downloaded == 0 && progress.bytes_per_second == 0 {
-        return format!("From {server_name} · waiting to start");
+        return trf("From {0} · waiting to start", &[&server_name]);
     }
-    let mut text = format!("From {server_name} · {}", format_bytes(progress.downloaded));
+    let mut text = trf(
+        "From {0} · {1}",
+        &[&server_name, &format_bytes(progress.downloaded)],
+    );
     if let Some(total) = progress.total.filter(|total| *total > 0) {
         let percent = (progress.downloaded as f64 / total as f64 * 100.).clamp(0., 100.);
-        text = format!(
-            "From {server_name} · {} of {} ({percent:.0}%)",
-            format_bytes(progress.downloaded),
-            format_bytes(total)
+        text = trf(
+            "From {0} · {1} of {2} ({3}%)",
+            &[
+                &server_name,
+                &format_bytes(progress.downloaded),
+                &format_bytes(total),
+                &format_args!("{:.0}", percent),
+            ],
         );
     }
     if progress.bytes_per_second > 0 {
@@ -706,7 +721,7 @@ pub(super) fn queued_title(command: &QueuedCommand) -> String {
             .find_map(|pair| pair.strip_prefix("dn="))
             .map(|name| percent_decode(&name.replace('+', " ")))
             .filter(|name| !name.trim().is_empty());
-        return name.unwrap_or_else(|| "Magnet link".to_owned());
+        return name.unwrap_or_else(|| tr("Magnet link").to_owned());
     }
     input.to_owned()
 }
@@ -714,15 +729,15 @@ pub(super) fn queued_title(command: &QueuedCommand) -> String {
 /// A queued command's detail line under its server.
 pub(super) fn queued_detail(command: &QueuedCommand, server_name: &str) -> String {
     let what = if command.link {
-        "Link download".to_owned()
+        tr("Link download").to_owned()
     } else if command.files.is_empty() {
-        "Download".to_owned()
+        tr("Download").to_owned()
     } else if command.files.len() == 1 {
-        "Download · 1 file".to_owned()
+        tr("Download · 1 file").to_owned()
     } else {
-        format!("Download · {} files", command.files.len())
+        trf("Download · {0} files", &[&command.files.len()])
     };
-    format!("{what} · Waiting for {server_name} to answer")
+    trf("{0} · Waiting for {1} to answer", &[&what, &server_name])
 }
 
 /// The queued commands for one server, in the order they were made.
@@ -926,7 +941,7 @@ impl Flick {
     /// "Keep on this Mac": copies the original file into the download folder.
     pub(super) fn keep_remote_video(&mut self, server: &str, video: &str, cx: &mut Context<Self>) {
         let Some(playback) = self.remote.playback(&self.store.data, server, video) else {
-            self.remote_ui.notice = Some("That library no longer lists this video.".into());
+            self.remote_ui.notice = Some(tr("That library no longer lists this video.").into());
             cx.notify();
             return;
         };
@@ -1020,14 +1035,19 @@ impl Flick {
     ) -> Option<Stateful<Div>> {
         let wake = wake_target(server, status)?.clone();
         let server_id = server.id.clone();
-        Some(
-            self.button(id, Some("sun"), "Wake", false, cx, move |this, _, cx| {
+        Some(self.button(
+            id,
+            Some("sun"),
+            tr("Wake"),
+            false,
+            cx,
+            move |this, _, cx| {
                 this.remote_ui.discovery.woke.remove(&server_id);
                 this.discovery
                     .wake(&server_id, wake.mac.clone(), wake.lan_ips.clone());
                 cx.notify();
-            }),
-        )
+            },
+        ))
     }
 
     /// The paired server's settings, for Wake.
@@ -1065,7 +1085,7 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let field = cx.new(|cx| TextInput::with_placeholder(cx, "Six-digit code"));
+        let field = cx.new(|cx| TextInput::with_placeholder(cx, tr("Six-digit code")));
         cx.subscribe(&field, |this, _, event, cx| {
             match event {
                 InputEvent::Changed => {
@@ -1100,7 +1120,7 @@ impl Flick {
         }
         let code = entry.field.read(cx).value().to_owned();
         if !code_ready(&code) {
-            entry.error = Some("A pairing code is six digits.".into());
+            entry.error = Some(tr("A pairing code is six digits.").into());
             cx.notify();
             return;
         }
@@ -1127,7 +1147,7 @@ impl Flick {
                     div()
                         .flex_1()
                         .font_weight(FontWeight::MEDIUM)
-                        .child("Find on my Tailscale network"),
+                        .child(tr("Find on my Tailscale network")),
                 )
                 .child(if discovering {
                     h_flex()
@@ -1135,16 +1155,16 @@ impl Flick {
                         .text_size(t.font(12.))
                         .text_color(t.muted)
                         .child(spinner(&t, "discovery-spinner", 14., t.muted))
-                        .child("Searching…")
+                        .child(tr("Searching…"))
                         .into_any_element()
                 } else {
                     self.button(
                         "remote-discover",
                         Some("rotate-cw"),
                         if found.is_some() {
-                            "Search Again"
+                            tr("Search Again")
                         } else {
-                            "Search"
+                            tr("Search")
                         },
                         false,
                         cx,
@@ -1160,7 +1180,10 @@ impl Flick {
         for (index, row) in rows.into_iter().enumerate() {
             let pairing_this = entry.is_some_and(|e| e.host == row.address && e.port == row.port);
             let detail = if row.code_open && !row.paired {
-                format!("{} · {} · showing a pairing code", row.host, row.address)
+                trf(
+                    "{0} · {1} · showing a pairing code",
+                    &[&row.host, &row.address],
+                )
             } else {
                 format!("{} · {}", row.host, row.address)
             };
@@ -1168,7 +1191,7 @@ impl Flick {
                 div()
                     .text_size(t.font(12.))
                     .text_color(t.muted)
-                    .child("Paired")
+                    .child(tr("Paired"))
                     .into_any_element()
             } else if pairing_this {
                 div().into_any_element()
@@ -1177,7 +1200,7 @@ impl Flick {
                 self.button(
                     ("remote-found-pair", index),
                     Some("plus"),
-                    "Pair",
+                    tr("Pair"),
                     false,
                     cx,
                     move |this, window, cx| this.open_code_field(&found, window, cx),
@@ -1204,7 +1227,11 @@ impl Flick {
                     .child(self.button(
                         "remote-code-pair",
                         Some("plus"),
-                        if entry.sending { "Pairing…" } else { "Pair" },
+                        if entry.sending {
+                            tr("Pairing…")
+                        } else {
+                            tr("Pair")
+                        },
                         true,
                         cx,
                         |this, _, cx| this.submit_code(cx),
@@ -1212,7 +1239,7 @@ impl Flick {
                     .child(self.icon_button(
                         "remote-code-cancel",
                         "x",
-                        "Cancel",
+                        tr("Cancel"),
                         cx,
                         |this, _, cx| {
                             this.remote_ui.discovery.code = None;
@@ -1224,7 +1251,7 @@ impl Flick {
                 div()
                     .text_size(t.font(12.))
                     .text_color(t.muted)
-                    .child(format!("Pairing with {}. {CODE_HINT}", entry.name)),
+                    .child(trf("Pairing with {0}. {1}", &[&entry.name, &tr("Ask the owner for a code: open one from its Settings → Remote Libraries, or run flick-serve pair-code on that machine.")])),
             )
             .when_some(entry.error.clone(), |d, error| {
                 d.child(
@@ -1262,7 +1289,7 @@ impl Flick {
                         self.button(
                             ("keep-cancel", index),
                             None,
-                            "Cancel",
+                            tr("Cancel"),
                             false,
                             cx,
                             move |this, _, cx| {
@@ -1296,13 +1323,13 @@ impl Flick {
                     &t,
                     Some("info"),
                     self.remote_video_title(&failure.server, &failure.video),
-                    Some(format!("From {name} · {}", failure.message).into()),
+                    Some(trf("From {0} · {1}", &[&name, &failure.message]).into()),
                     h_flex()
                         .gap_2()
                         .child(self.button(
                             ("keep-retry", index),
                             Some("rotate-cw"),
-                            "Retry",
+                            tr("Retry"),
                             false,
                             cx,
                             move |this, _, cx| this.keep_remote_video(&retry.0, &retry.1, cx),
@@ -1310,7 +1337,7 @@ impl Flick {
                         .child(self.icon_button(
                             ("keep-dismiss", index),
                             "x",
-                            "Dismiss",
+                            tr("Dismiss"),
                             cx,
                             move |this, _, cx| {
                                 this.remote_ui
@@ -1343,7 +1370,7 @@ impl Flick {
                         .map(|v| display_title(v).to_owned())
                 })
             })
-            .unwrap_or_else(|| "A video".to_owned())
+            .unwrap_or_else(|| tr("A video").to_owned())
     }
 
     /// Downloads rows for commands waiting for this server to answer.
@@ -1367,7 +1394,7 @@ impl Flick {
                     self.button(
                         SharedString::from(format!("queued-cancel-{key}")),
                         None,
-                        "Cancel",
+                        tr("Cancel"),
                         false,
                         cx,
                         move |this, _, cx| {
@@ -1445,7 +1472,7 @@ impl Flick {
         cx: &mut Context<Self>,
     ) {
         let Some(server) = self.remote_server(server_id) else {
-            self.remote_ui.notice = Some("That library is no longer paired.".into());
+            self.remote_ui.notice = Some(tr("That library is no longer paired.").into());
             cx.notify();
             return;
         };
@@ -1457,7 +1484,7 @@ impl Flick {
         }
         let Some(playback) = self.remote.playback(&self.store.data, server_id, video_id) else {
             self.remote.refresh_server(&self.store.data, server_id);
-            self.remote_ui.notice = Some(format!("{} no longer lists this video.", server.name));
+            self.remote_ui.notice = Some(trf("{0} no longer lists this video.", &[&server.name]));
             cx.notify();
             return;
         };
@@ -1486,7 +1513,7 @@ impl Flick {
         Some(notice(t, false, text).mb_4().child(self.icon_button(
             "remote-notice-dismiss",
             "x",
-            "Dismiss",
+            tr("Dismiss"),
             cx,
             |this, _, cx| {
                 this.remote_ui.notice = None;
@@ -1550,7 +1577,7 @@ impl Flick {
                 let state = if unreachable(&server.status) {
                     server.status.label()
                 } else {
-                    format!("{} left", format_time(duration - resume))
+                    trf("{0} left", &[&format_time(duration - resume)])
                 };
                 self.remote_card(
                     Card {
@@ -1623,7 +1650,7 @@ impl Flick {
                     self.button(
                         SharedString::from(format!("remote-retry:{id}")),
                         Some("rotate-cw"),
-                        "Retry",
+                        tr("Retry"),
                         false,
                         cx,
                         move |this, _, cx| {
@@ -1645,7 +1672,11 @@ impl Flick {
                             .text_size(t.font(12.))
                             .text_color(t.accent_text)
                             .cursor_pointer()
-                            .child(t.case(if expanded { "Show Less" } else { "Show All" }))
+                            .child(t.case(if expanded {
+                                tr("Show Less")
+                            } else {
+                                tr("Show All")
+                            }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.remote_ui.expanded.remove(&id) {
                                     this.remote_ui.expanded.insert(id.clone());
@@ -1687,7 +1718,7 @@ impl Flick {
                         .child(self.button(
                             SharedString::from(format!("remote-retry:{id}")),
                             Some("rotate-cw"),
-                            "Retry",
+                            tr("Retry"),
                             false,
                             cx,
                             move |this, _, cx| {
@@ -1704,7 +1735,7 @@ impl Flick {
                     div()
                         .text_size(t.font(12.))
                         .text_color(t.muted)
-                        .child("No videos in this library yet."),
+                        .child(tr("No videos in this library yet.")),
                 );
             }
             for group in groups {
@@ -1783,7 +1814,7 @@ impl Flick {
         let (server, video) = (card.server.to_owned(), card.video.to_owned());
         let kept = match self.keep_status(card.server, card.video) {
             KeepStatus::Kept(_) => Some(kept_here_badge()),
-            KeepStatus::Copying => Some("Copying…"),
+            KeepStatus::Copying => Some(tr("Copying…")),
             KeepStatus::NotKept => None,
         };
         let focused_card = self
@@ -2028,10 +2059,10 @@ impl Flick {
                     .clone()
                     .filter(|t| !t.is_empty())
                     .or_else(|| stream.language.clone().filter(|l| !l.is_empty()))
-                    .unwrap_or_else(|| format!("Track {}", stream.track));
+                    .unwrap_or_else(|| trf("Track {0}", &[&stream.track]));
                 choices.push((
                     SubtitleRef::Embedded(stream.track),
-                    format!("{label} (from the file)"),
+                    trf("{0} (from the file)", &[&label]),
                 ));
             }
         }
@@ -2094,8 +2125,8 @@ impl Flick {
                         continue;
                     }
                     let added = result.and_then(|path| {
-                        let path = path.to_str().ok_or("unsupported file name")?.to_owned();
-                        let player = self.player.as_ref().ok_or("playback is unavailable")?;
+                        let path = path.to_str().ok_or(tr("unsupported file name"))?.to_owned();
+                        let player = self.player.as_ref().ok_or(tr("playback is unavailable"))?;
                         player
                             .command(&["sub-add", &path, "select"])
                             .map_err(|error| error.to_string())
@@ -2103,11 +2134,11 @@ impl Flick {
                     match added {
                         Ok(()) => {
                             self.remote_ui.subtitles.insert(which, SubtitleLoad::Loaded);
-                            self.show_status("Subtitles added");
+                            self.show_status(tr("Subtitles added"));
                         }
                         Err(error) => {
                             self.remote_ui.subtitles.insert(which, SubtitleLoad::Failed);
-                            self.show_status(format!("Could not load subtitles: {error}"));
+                            self.show_status(trf("Could not load subtitles: {0}", &[&error]));
                         }
                     }
                     cx.notify();
@@ -2170,10 +2201,12 @@ impl Flick {
                                 auto.refused(playing, std::time::Instant::now());
                             }
                             self.status = None;
-                            let reason = format!(
-                                "Could not play this video at {}. {}",
-                                pending.remote.quality.label(),
-                                sentence(&message)
+                            let reason = trf(
+                                "Could not play this video at {0}. {1}",
+                                &[
+                                    &crate::remote_quality::quality_label(pending.remote.quality),
+                                    &sentence(&message),
+                                ],
                             );
                             self.open_refused(&Source::Remote(pending.remote), reason);
                             cx.notify();
@@ -2211,7 +2244,7 @@ impl Flick {
         self.persist();
         let Some(settings_path) = self.store.path().map(PathBuf::from) else {
             self.serve
-                .fail("Flick has no settings file to share on this system".into());
+                .fail(tr("Flick has no settings file to share on this system").into());
             return;
         };
         let barrier = self.store.save_barrier();
@@ -2245,19 +2278,19 @@ impl Flick {
         let on = self.store.data.remote.serve;
         let status = self.serve.status().clone();
         let detail = match (&status, on) {
-            (ServeStatus::Running { listen, .. }, _) => format!("Sharing on {listen}"),
-            (ServeStatus::Starting, _) => "Starting…".to_owned(),
-            (ServeStatus::Failed(_), _) => "Not sharing".to_owned(),
-            (ServeStatus::Off, true) => "Starting…".to_owned(),
+            (ServeStatus::Running { listen, .. }, _) => trf("Sharing on {0}", &[&listen]),
+            (ServeStatus::Starting, _) => tr("Starting…").to_owned(),
+            (ServeStatus::Failed(_), _) => tr("Not sharing").to_owned(),
+            (ServeStatus::Off, true) => tr("Starting…").to_owned(),
             (ServeStatus::Off, false) => {
-                "Other Flicks on your tailnet can play this library at full quality".to_owned()
+                tr("Other Flicks on your tailnet can play this library at full quality").to_owned()
             }
         };
         let mut rows = vec![
             row(
                 &t,
                 Some("share-2"),
-                "Share my library on Tailscale",
+                tr("Share my library on Tailscale"),
                 Some(detail.into()),
                 self.switch("remote-serve", on, cx, move |this, _, cx| {
                     this.set_serving(!on, cx)
@@ -2285,7 +2318,7 @@ impl Flick {
                 .child(self.button(
                     "remote-serve-copy",
                     Some("copy"),
-                    if copied { "Copied" } else { "Copy" },
+                    if copied { tr("Copied") } else { tr("Copy") },
                     true,
                     cx,
                     move |this, _, cx| {
@@ -2297,7 +2330,7 @@ impl Flick {
                 .child(self.button(
                     "remote-serve-new-token",
                     Some("rotate-ccw"),
-                    "New Token",
+                    tr("New Token"),
                     false,
                     cx,
                     |this, _, cx| {
@@ -2310,11 +2343,9 @@ impl Flick {
                 row(
                     &t,
                     None,
-                    "Pairing string",
+                    tr("Pairing string"),
                     Some(
-                        format!(
-                            "{shown} · Listening on {listen}. Paste it into Remote Libraries on the other Flick. New Token unpairs every Flick using this one."
-                        )
+                        trf("{0} · Listening on {1}. Paste it into Remote Libraries on the other Flick. New Token unpairs every Flick using this one.", &[&shown, &listen])
                         .into(),
                     ),
                     actions,
@@ -2337,7 +2368,7 @@ impl Flick {
             .servers
             .iter()
             .find(|server| server.id == server_id)
-            .map_or_else(|| "The server".to_owned(), |server| server.name.clone())
+            .map_or_else(|| tr("The server").to_owned(), |server| server.name.clone())
     }
 
     /// Whether a Save to picker is worth showing for a sheet.
@@ -2457,7 +2488,7 @@ impl Flick {
             return;
         }
         if sheet.selected.is_empty() {
-            self.error = Some("Select at least one file to download.".into());
+            self.error = Some(tr("Select at least one file to download.").into());
             cx.notify();
             return;
         }
@@ -2583,7 +2614,7 @@ impl Flick {
             self.remote
                 .transfer_playback(&self.store.data, server_id, video_id, title)
         else {
-            self.error = Some("That library is no longer paired.".into());
+            self.error = Some(tr("That library is no longer paired.").into());
             cx.notify();
             return;
         };
@@ -2697,8 +2728,9 @@ impl Flick {
                     save_to.delete = again;
                 } else if again.is_some() {
                     // Closed while waiting: nothing was deleted, so say so.
-                    self.error = Some(format!(
-                        "{name}: Nothing was deleted because its files changed. Try again."
+                    self.error = Some(trf(
+                        "{0}: Nothing was deleted because its files changed. Try again.",
+                        &[&name],
                     ));
                 }
                 if let Some(message) = refused {
@@ -2849,9 +2881,9 @@ impl Flick {
             .px_3()
             .py_2()
             .child(div().child(if sheet == Sheet::Share {
-                "Seed from"
+                tr("Seed from")
             } else {
-                "Save to"
+                tr("Save to")
             }))
             .child(segments)
     }
@@ -2883,7 +2915,7 @@ impl Flick {
             rows.push(row(&t, Some("magnet"), question.clone(), None, div()).into_any_element());
             return Some(
                 v_flex()
-                    .child(section_title(&t, "New Download"))
+                    .child(section_title(&t, tr("New Download")))
                     .child(super::chrome_ui::group(&t, rows))
                     .child(
                         h_flex()
@@ -2893,7 +2925,7 @@ impl Flick {
                             .child(self.button(
                                 "remote-queue-cancel",
                                 None,
-                                "Cancel",
+                                tr("Cancel"),
                                 false,
                                 cx,
                                 |this, _, cx| this.cancel_remote_torrent(cx),
@@ -2901,7 +2933,7 @@ impl Flick {
                             .child(self.button(
                                 "remote-queue-confirm",
                                 Some("download"),
-                                "Queue",
+                                tr("Queue"),
                                 true,
                                 cx,
                                 |this, _, cx| this.queue_remote_torrent(cx),
@@ -2914,12 +2946,15 @@ impl Flick {
                 row(
                     &t,
                     Some("magnet"),
-                    format!("Finding peers on {name}…"),
-                    Some("The file list appears when the server has the torrent's details".into()),
+                    trf("Finding peers on {0}…", &[&name]),
+                    Some(
+                        tr("The file list appears when the server has the torrent's details")
+                            .into(),
+                    ),
                     self.button(
                         "remote-resolve-cancel",
                         None,
-                        "Cancel",
+                        tr("Cancel"),
                         false,
                         cx,
                         |this, _, cx| this.cancel_remote_torrent(cx),
@@ -2929,7 +2964,7 @@ impl Flick {
             );
             return Some(
                 v_flex()
-                    .child(section_title(&t, "New Download"))
+                    .child(section_title(&t, tr("New Download")))
                     .child(super::chrome_ui::group(&t, rows)),
             );
         };
@@ -2940,10 +2975,9 @@ impl Flick {
                 Some("magnet"),
                 info.name.clone(),
                 Some(
-                    format!(
-                        "{} files · {} · downloads on {name}",
-                        info.files.len(),
-                        format_bytes(total)
+                    trf(
+                        "{0} files · {1} · downloads on {2}",
+                        &[&info.files.len(), &format_bytes(total), &name],
                     )
                     .into(),
                 ),
@@ -3000,7 +3034,7 @@ impl Flick {
         }
         Some(
             v_flex()
-                .child(section_title(&t, "New Download"))
+                .child(section_title(&t, tr("New Download")))
                 .child(super::chrome_ui::group(&t, rows))
                 .child(
                     h_flex()
@@ -3010,7 +3044,7 @@ impl Flick {
                         .child(self.button(
                             "remote-download-cancel",
                             None,
-                            "Cancel",
+                            tr("Cancel"),
                             false,
                             cx,
                             |this, _, cx| this.cancel_remote_torrent(cx),
@@ -3019,9 +3053,9 @@ impl Flick {
                             "remote-download-confirm",
                             Some("download"),
                             if sheet.starting {
-                                "Starting…"
+                                tr("Starting…")
                             } else {
-                                "Download Selected"
+                                tr("Download Selected")
                             },
                             true,
                             cx,
@@ -3039,7 +3073,7 @@ impl Flick {
             row(
                 &t,
                 Some("download"),
-                format!("Download video from {}", sheet.link.site()),
+                trf("Download video from {0}", &[&(sheet.link.site())]),
                 Some(sheet.url.clone().into()),
                 div(),
             )
@@ -3061,7 +3095,7 @@ impl Flick {
         ];
         Some(
             v_flex()
-                .child(section_title(&t, "New Link Download"))
+                .child(section_title(&t, tr("New Link Download")))
                 .child(super::chrome_ui::group(&t, rows))
                 .child(
                     h_flex()
@@ -3072,7 +3106,7 @@ impl Flick {
                         .child(self.button(
                             "link-sheet-cancel",
                             None,
-                            "Cancel",
+                            tr("Cancel"),
                             false,
                             cx,
                             |this, _, cx| {
@@ -3083,7 +3117,7 @@ impl Flick {
                         .child(self.button(
                             "link-sheet-confirm",
                             Some("download"),
-                            "Download",
+                            tr("Download"),
                             true,
                             cx,
                             |this, _, cx| this.confirm_link(cx),
@@ -3111,12 +3145,12 @@ impl Flick {
                 row(
                     &t,
                     Some("share-2"),
-                    "Files or a folder on this Mac",
-                    Some("Keep Flick open while others download".into()),
+                    tr("Files or a folder on this Mac"),
+                    Some(tr("Keep Flick open while others download").into()),
                     self.button(
                         "share-sheet-choose",
                         Some("folder-open"),
-                        "Choose…",
+                        tr("Choose…"),
                         false,
                         cx,
                         |this, window, cx| {
@@ -3136,7 +3170,7 @@ impl Flick {
                     self.button(
                         "share-browse-up",
                         None,
-                        "Up",
+                        tr("Up"),
                         false,
                         cx,
                         move |this, _, cx| this.browse_remote(&server, parent.clone(), cx),
@@ -3148,7 +3182,7 @@ impl Flick {
                     self.button(
                         "share-browse-here",
                         Some("share-2"),
-                        "Share This Folder",
+                        tr("Share This Folder"),
                         true,
                         cx,
                         move |this, _, cx| this.share_remote(&server, dir.clone(), cx),
@@ -3159,17 +3193,18 @@ impl Flick {
                         &t,
                         Some("folder-open"),
                         if dir.is_empty() {
-                            format!("Shared folders on {name}")
+                            trf("Shared folders on {0}", &[&name])
                         } else {
                             dir.clone()
                         },
                         Some(
                             match &sheet.sharing {
                                 Some(path) => {
-                                    format!("Creating piece hashes for {path} on {name}…")
+                                    trf("Creating piece hashes for {0} on {1}…", &[&path, &name])
                                 }
-                                None => format!(
-                                    "Seeds from {name} and keeps going after this Mac closes"
+                                None => trf(
+                                    "Seeds from {0} and keeps going after this Mac closes",
+                                    &[&name],
                                 ),
                             }
                             .into(),
@@ -3195,7 +3230,7 @@ impl Flick {
                             .px_3()
                             .py_2()
                             .text_color(t.muted)
-                            .child("Reading folders…")
+                            .child(tr("Reading folders…"))
                             .into_any_element(),
                     ),
                     None => {}
@@ -3205,9 +3240,9 @@ impl Flick {
                             .py_2()
                             .text_color(t.muted)
                             .child(if dir.is_empty() {
-                                format!("{name}'s owner has not allowed any folders yet.")
+                                trf("{0}'s owner has not allowed any folders yet.", &[&name])
                             } else {
-                                "This folder is empty.".to_owned()
+                                tr("This folder is empty.").to_owned()
                             })
                             .into_any_element(),
                     ),
@@ -3253,7 +3288,7 @@ impl Flick {
                                 line = line.child(self.button(
                                     ElementId::from(("share-entry-share", index)),
                                     None,
-                                    "Share",
+                                    tr("Share"),
                                     false,
                                     cx,
                                     move |this, _, cx| this.share_remote(&server, path.clone(), cx),
@@ -3280,12 +3315,12 @@ impl Flick {
         }
         Some(
             v_flex()
-                .child(section_title(&t, "Share Files"))
+                .child(section_title(&t, tr("Share Files")))
                 .child(super::chrome_ui::group(&t, rows))
                 .child(h_flex().mt_3().mb_6().justify_end().child(self.button(
                     "share-sheet-cancel",
                     None,
-                    "Close",
+                    tr("Close"),
                     false,
                     cx,
                     |this, _, cx| {
@@ -3353,9 +3388,9 @@ impl Flick {
                                 if machine.transfers.is_empty() && machine.fetches.is_empty() {
                                     sentence(problem)
                                 } else {
-                                    format!(
-                                        "{} Showing the last known transfers.",
-                                        sentence(problem)
+                                    trf(
+                                        "{0} Showing the last known transfers.",
+                                        &[&sentence(problem)],
                                     )
                                 },
                             ))
@@ -3412,9 +3447,9 @@ impl Flick {
                     section =
                         section.child(div().text_size(t.font(12.)).text_color(t.muted).child(
                             if machine.loaded {
-                                format!("No transfers on {}.", machine.name)
+                                trf("No transfers on {0}.", &[&machine.name])
                             } else {
-                                "Asking for transfers…".to_owned()
+                                tr("Asking for transfers…").to_owned()
                             },
                         ));
                 }
@@ -3452,9 +3487,10 @@ impl Flick {
                 && transfer.phase == TransferPhase::Downloading
         });
         let mut actions = h_flex().flex_wrap().gap_2();
-        for (file, label, unfinished) in
-            [(playable, "Play", false), (streamable, "Watch Now", true)]
-        {
+        for (file, label, unfinished) in [
+            (playable, tr("Play"), false),
+            (streamable, tr("Watch Now"), true),
+        ] {
             let Some(file) = file else { continue };
             let (server, video) = (server.clone(), file.video_id.clone().unwrap_or_default());
             let title = Path::new(&file.path)
@@ -3485,7 +3521,7 @@ impl Flick {
                 div()
                     .text_size(t.font(12.))
                     .text_color(t.muted)
-                    .child(REMOVING),
+                    .child(tr("Removing…")),
             );
         } else {
             let (toggle_server, toggle_id) = (server.clone(), id.clone());
@@ -3493,11 +3529,15 @@ impl Flick {
                 SharedString::from(format!("remote-pause-{key}")),
                 Some(if paused { "play" } else { "pause" }),
                 // Pausing… or Resuming… while the server answers.
-                busy.unwrap_or(if paused { "Resume" } else { "Pause" }),
+                busy.unwrap_or(if paused { tr("Resume") } else { tr("Pause") }),
                 false,
                 cx,
                 move |this, _, cx| {
-                    let label = if paused { "Resuming…" } else { "Pausing…" };
+                    let label = if paused {
+                        tr("Resuming…")
+                    } else {
+                        tr("Pausing…")
+                    };
                     let busy = &mut this.remote_ui.save_to.busy;
                     if !start_row_command(busy, &toggle_server, &toggle_id, label) {
                         return;
@@ -3582,7 +3622,7 @@ impl Flick {
         let (remove_server, remove_id) = (server.to_owned(), id.to_owned());
         let mut items: Vec<super::library_ui::MenuItem> = vec![(
             "x",
-            "Remove · Keep Files".into(),
+            tr("Remove · Keep Files").into(),
             Rc::new(move |this, _, cx| {
                 let busy = &mut this.remote_ui.save_to.busy;
                 if !start_row_command(busy, &remove_server, &remove_id, REMOVING) {
@@ -3608,7 +3648,7 @@ impl Flick {
             };
             items.push((
                 "x",
-                "Remove and Delete Files…".into(),
+                tr("Remove and Delete Files…").into(),
                 Rc::new(move |this, window, cx| {
                     this.delete_transfer = None;
                     this.remote_ui.save_to.delete = Some(RemoteDelete {

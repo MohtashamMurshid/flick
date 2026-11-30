@@ -7,6 +7,7 @@ use super::{
     library_ui::{is_torrent_link, result_detail},
     *,
 };
+use crate::i18n::{tr, trf};
 use crate::remote_client::Sheet;
 use gpui::{AnyElement, FontWeight, ScrollHandle, deferred};
 
@@ -154,9 +155,9 @@ pub(super) fn online_state<'a>(
         return Online::Failed(error.to_owned());
     }
     match results {
-        Some(results) if !results.unavailable.is_empty() => Online::Failed(format!(
-            "Unavailable sources: {}.",
-            results.unavailable.join(", ")
+        Some(results) if !results.unavailable.is_empty() => Online::Failed(trf(
+            "Unavailable sources: {0}.",
+            &[&results.unavailable.join(", ")],
         )),
         Some(_) => Online::NoResults,
         // Cancelled before anything came back.
@@ -251,12 +252,12 @@ impl Flick {
         // A link is something to download, not words to look for.
         if is_torrent_link(&query) {
             items.push(Item {
-                section: "Download",
+                section: tr("Download"),
                 icon: "magnet",
-                title: "Download this torrent".into(),
-                detail: Some("Magnet link · See its files before downloading".into()),
+                title: tr("Download this torrent").into(),
+                detail: Some(tr("Magnet link · See its files before downloading").into()),
                 keys: None,
-                verb: "Download",
+                verb: tr("Download"),
                 action: Action::Link,
             });
             items.extend(self.download_to_items(Sheet::Torrent));
@@ -264,12 +265,12 @@ impl Flick {
         }
         if let Some(url) = crate::streams::network_stream(&query) {
             items.push(Item {
-                section: "Play",
+                section: tr("Play"),
                 icon: "play",
-                title: "Play network stream".into(),
+                title: tr("Play network stream").into(),
                 detail: Some(crate::streams::title(url).into()),
                 keys: None,
-                verb: "Play",
+                verb: tr("Play"),
                 action: Action::Stream,
             });
             return items;
@@ -278,33 +279,33 @@ impl Flick {
             let page = matches!(link, Ok(flick_fetch::WebLink::Page(_)));
             if let Ok(link) = &link {
                 items.push(Item {
-                    section: "Play",
+                    section: tr("Play"),
                     icon: "play",
-                    title: "Play without downloading".into(),
-                    detail: Some(format!("Stream from {}", link.site()).into()),
+                    title: tr("Play without downloading").into(),
+                    detail: Some(trf("Stream from {0}", &[&link.site()]).into()),
                     keys: None,
-                    verb: "Play",
+                    verb: tr("Play"),
                     action: Action::Stream,
                 });
             }
             let (title, detail) = match link {
                 Ok(link @ flick_fetch::WebLink::Archive(_)) => (
-                    format!("Download from {}", link.site()),
-                    "Choose files first".to_owned(),
+                    trf("Download from {0}", &[&link.site()]),
+                    tr("Choose files first").to_owned(),
                 ),
-                Ok(link) => (format!("Download video from {}", link.site()), query),
+                Ok(link) => (trf("Download video from {0}", &[&link.site()]), query),
                 Err(error) => (
-                    "This link can't be downloaded".to_owned(),
+                    tr("This link can't be downloaded").to_owned(),
                     format!("{error:#}"),
                 ),
             };
             items.push(Item {
-                section: "Download",
+                section: tr("Download"),
                 icon: "download",
                 title: title.into(),
                 detail: Some(detail.into()),
                 keys: None,
-                verb: "Download",
+                verb: tr("Download"),
                 action: Action::Link,
             });
             if page {
@@ -318,13 +319,13 @@ impl Flick {
             && let Some(seconds) = crate::model::parse_time(&query)
         {
             items.push(Item {
-                section: "Player",
+                section: tr("Player"),
                 icon: "history",
-                title: format!("Go to {}", format_time(seconds)).into(),
+                title: trf("Go to {0}", &[&format_time(seconds)]).into(),
                 detail: (self.snapshot.duration > 0.)
                     .then(|| format!("of {}", format_time(self.snapshot.duration)).into()),
                 keys: None,
-                verb: "Go",
+                verb: tr("Go"),
                 action: Action::Control(Control::SeekTo(seconds)),
             });
         }
@@ -339,7 +340,7 @@ impl Flick {
         };
         let (section, videos) = if query.is_empty() {
             (
-                "Continue Watching",
+                tr("Continue Watching"),
                 self.store
                     .data
                     .continue_watching()
@@ -349,7 +350,7 @@ impl Flick {
             )
         } else {
             (
-                "Library",
+                tr("Library"),
                 self.store
                     .data
                     .library
@@ -372,7 +373,7 @@ impl Flick {
                 title: title.into(),
                 detail: Some(detail.into()),
                 keys: None,
-                verb: "Play",
+                verb: tr("Play"),
                 action: Action::Play(path),
             });
         }
@@ -380,7 +381,7 @@ impl Flick {
             Some(Online::Searching(results) | Online::Found(results)) => {
                 for (index, result) in results.iter().enumerate() {
                     items.push(Item {
-                        section: "Online",
+                        section: tr("Online"),
                         icon: if result.archive_id.is_some() {
                             "download"
                         } else {
@@ -389,27 +390,27 @@ impl Flick {
                         title: result.name.clone().into(),
                         detail: Some(result_detail(result).into()),
                         keys: None,
-                        verb: "Download",
+                        verb: tr("Download"),
                         action: Action::Result(index),
                     });
                 }
             }
             Some(Online::Offer) => items.push(Item {
-                section: "Online",
+                section: tr("Online"),
                 icon: "search",
-                title: format!("Search online for “{query}”").into(),
-                detail: Some("Find videos to download".into()),
+                title: trf("Search online for “{0}”", &[&query]).into(),
+                detail: Some(tr("Find videos to download").into()),
                 keys: None,
-                verb: "Search",
+                verb: tr("Search"),
                 action: Action::SearchOnline,
             }),
             Some(Online::Failed(error)) => items.push(Item {
-                section: "Online",
+                section: tr("Online"),
                 icon: "search",
-                title: "Try again".into(),
+                title: tr("Try again").into(),
                 detail: Some(error.into()),
                 keys: None,
-                verb: "Retry",
+                verb: tr("Retry"),
                 action: Action::SearchOnline,
             }),
             // Shown as a line under the section, not as a row to choose.
@@ -432,13 +433,13 @@ impl Flick {
             .filter(|destination| destination.selectable(sheet))
             .filter_map(|destination| {
                 Some(Item {
-                    section: "Download",
+                    section: tr("Download"),
                     icon: "download",
-                    title: format!("Download to {}", destination.name).into(),
+                    title: trf("Download to {0}", &[&destination.name]).into(),
                     detail: Some(destination.detail(sheet).into())
                         .filter(|d: &SharedString| !d.is_empty()),
                     keys: None,
-                    verb: "Download",
+                    verb: tr("Download"),
                     action: Action::LinkTo(destination.id?),
                 })
             })
@@ -447,12 +448,12 @@ impl Flick {
 
     fn palette_commands(&self) -> Vec<Item> {
         let command = |icon, title: &'static str, keys: Option<String>, action| Item {
-            section: "Commands",
+            section: tr("Commands"),
             icon,
             title: title.into(),
             detail: None,
             keys: keys.map(Into::into),
-            verb: "Run",
+            verb: tr("Run"),
             action,
         };
         let key = |key: &str| Some(crate::shortcuts::command(key));
@@ -462,122 +463,127 @@ impl Flick {
         };
         let mut items = Vec::new();
         if self.view == View::Library && self.source().is_some() {
-            items.push(command("play", "Return to Player", None, Action::Player));
+            items.push(command(
+                "play",
+                tr("Return to Player"),
+                None,
+                Action::Player,
+            ));
         }
         if self.view == View::Player && self.file_loaded {
             items.extend([
                 command(
                     "maximize",
-                    "Toggle Fullscreen",
+                    tr("Toggle Fullscreen"),
                     shortcut(Shortcut::Fullscreen),
                     Action::Control(Control::Fullscreen),
                 ),
                 command(
                     "picture-in-picture",
-                    "Picture in Picture",
+                    tr("Picture in Picture"),
                     shortcut(Shortcut::PictureInPicture),
                     Action::Control(Control::Pip),
                 ),
                 command(
                     "captions",
-                    "Load Subtitle File…",
+                    tr("Load Subtitle File…"),
                     key("l"),
                     Action::Control(Control::Subtitle),
                 ),
                 command(
                     "audio-lines",
-                    "Load Audio File…",
+                    tr("Load Audio File…"),
                     None,
                     Action::Control(Control::AudioFile),
                 ),
                 command(
                     "sliders",
-                    "Video Adjustments",
+                    tr("Video Adjustments"),
                     None,
                     Action::Control(Control::Video),
                 ),
                 command(
                     "list",
-                    "Queue and Chapters",
+                    tr("Queue and Chapters"),
                     None,
                     Action::Control(Control::Queue),
                 ),
                 command(
                     "camera",
                     if self.recording.is_some() {
-                        "Stop Recording"
+                        tr("Stop Recording")
                     } else {
-                        "Record the Stream"
+                        tr("Record the Stream")
                     },
                     shortcut(Shortcut::Record),
                     Action::Control(Control::Record),
                 ),
                 command(
                     "plus",
-                    "Add Bookmark",
+                    tr("Add Bookmark"),
                     shortcut(Shortcut::AddBookmark),
                     Action::Control(Control::AddBookmark),
                 ),
                 command(
                     "list",
-                    "Bookmarks",
+                    tr("Bookmarks"),
                     None,
                     Action::Control(Control::Bookmarks),
                 ),
                 command(
                     "history",
-                    "Sleep Timer",
+                    tr("Sleep Timer"),
                     None,
                     Action::Control(Control::SleepTimer),
                 ),
                 command(
                     "download",
-                    "Convert / Save",
+                    tr("Convert / Save"),
                     None,
                     Action::Control(Control::Convert),
                 ),
                 command(
                     "info",
-                    "Media Information",
+                    tr("Media Information"),
                     shortcut(Shortcut::MediaInfo),
                     Action::Control(Control::Info),
                 ),
                 command(
                     "audio-lines",
-                    "Audio Equalizer",
+                    tr("Audio Equalizer"),
                     None,
                     Action::Control(Control::Equalizer),
                 ),
                 command(
                     "play",
-                    "Playback Speed",
+                    tr("Playback Speed"),
                     None,
                     Action::Control(Control::Speed),
                 ),
                 command(
                     "camera",
-                    "Save a Screenshot",
+                    tr("Save a Screenshot"),
                     shortcut(Shortcut::Screenshot),
                     Action::Control(Control::Shortcut(Shortcut::Screenshot)),
                 ),
                 command(
                     "copy",
-                    "Copy the Frame",
+                    tr("Copy the Frame"),
                     shortcut(Shortcut::CopyScreenshot),
                     Action::Control(Control::Shortcut(Shortcut::CopyScreenshot)),
                 ),
                 command(
                     "copy",
-                    "Copy Text in the Frame",
+                    tr("Copy Text in the Frame"),
                     shortcut(Shortcut::CopyText),
                     Action::Control(Control::Shortcut(Shortcut::CopyText)),
                 ),
                 command(
                     "repeat",
                     if self.snapshot.loop_file {
-                        "Stop Repeating"
+                        tr("Stop Repeating")
                     } else {
-                        "Repeat This Video"
+                        tr("Repeat This Video")
                     },
                     shortcut(Shortcut::LoopFile),
                     Action::Control(Control::Shortcut(Shortcut::LoopFile)),
@@ -586,49 +592,53 @@ impl Flick {
         }
         items.push(command(
             "folder-open",
-            "Open Disc or Disc Image…",
+            tr("Open Disc or Disc Image…"),
             None,
             Action::OpenDisc,
         ));
         for device in super::media_open::capture_devices_cached() {
             items.push(Item {
-                section: "Commands",
+                section: tr("Commands"),
                 icon: "camera",
-                title: format!("Capture from {device}").into(),
+                title: trf(
+                    tr("Capture from {0}"),
+                    &[&super::media_open::capture_device_label(&device)],
+                )
+                .into(),
                 detail: None,
                 keys: None,
-                verb: "Play",
+                verb: tr("Play"),
                 action: Action::Capture(device),
             });
         }
         items.extend([
             command(
                 "folder-open",
-                "Open File…",
+                tr("Open File…"),
                 None,
                 Action::Control(Control::Open),
             ),
             command(
                 "plus",
-                "Add Videos to Library…",
+                tr("Add Videos to Library…"),
                 (self.view == View::Library).then(|| crate::shortcuts::command("o")),
                 Action::Control(Control::AddVideos),
             ),
             command(
                 "folder-plus",
-                "Add Folder to Library…",
+                tr("Add Folder to Library…"),
                 None,
                 Action::Control(Control::AddFolder),
             ),
             command(
                 "magnet",
-                "Paste Link to Download",
+                tr("Paste Link to Download"),
                 None,
                 Action::Control(Control::PasteMagnet),
             ),
             command(
                 "share-2",
-                "Share a File or Folder…",
+                tr("Share a File or Folder…"),
                 None,
                 Action::Control(Control::Share),
             ),
@@ -641,52 +651,62 @@ impl Flick {
                 .filter(|d| d.selectable(Sheet::Torrent) || d.selectable(Sheet::Link))
                 .filter_map(|destination| {
                     Some(Item {
-                        section: "Commands",
+                        section: tr("Commands"),
                         icon: "download",
-                        title: format!("Download to {}…", destination.name).into(),
-                        detail: Some("Paste a magnet or video link".into()),
+                        title: trf(tr("Download to {0}…"), &[&destination.name]).into(),
+                        detail: Some(tr("Paste a magnet or video link").into()),
                         keys: None,
-                        verb: "Run",
+                        verb: tr("Run"),
                         action: Action::DownloadTo(destination.id?),
                     })
                 }),
         );
         items.extend([
-            command("house", "Go to Home", None, Action::Page(Page::Home)),
-            command("film", "Go to All Videos", None, Action::Page(Page::Videos)),
-            command("library", "Go to Shows", None, Action::Page(Page::Shows)),
+            command("house", tr("Go to Home"), None, Action::Page(Page::Home)),
+            command(
+                "film",
+                tr("Go to All Videos"),
+                None,
+                Action::Page(Page::Videos),
+            ),
+            command(
+                "library",
+                tr("Go to Shows"),
+                None,
+                Action::Page(Page::Shows),
+            ),
             command(
                 "audio-lines",
-                "Go to Music",
+                tr("Go to Music"),
                 None,
                 Action::Page(Page::Music),
             ),
             command(
                 "history",
-                "Go to History",
+                tr("Go to History"),
                 None,
                 Action::Page(Page::History),
             ),
             command(
                 "download",
-                "Go to Downloads",
+                tr("Go to Downloads"),
                 None,
                 Action::Page(Page::Downloads),
             ),
             command(
                 "palette",
-                "Open Settings",
+                tr("Open Settings"),
                 key(","),
                 Action::Page(Page::Settings),
             ),
             command(
                 "keyboard",
-                "Keyboard Shortcuts",
+                tr("Keyboard Shortcuts"),
                 shortcut(Shortcut::ShowShortcuts),
                 Action::Page(Page::Shortcuts),
             ),
-            command("list", "Messages", None, Action::Page(Page::Messages)),
-            command("x", "Quit Flick", key("q"), Action::Quit),
+            command("list", tr("Messages"), None, Action::Page(Page::Messages)),
+            command("x", tr("Quit Flick"), key("q"), Action::Quit),
         ]);
         items
     }
@@ -869,11 +889,9 @@ impl Flick {
         };
         let online_note = match online {
             Some(Online::Searching(_)) => {
-                Some(h_flex().gap_2().child(slot()).child("Searching online…"))
+                Some(h_flex().gap_2().child(slot()).child(tr("Searching online…")))
             }
-            Some(Online::NoResults) => Some(h_flex().gap_2().child(slot()).child(format!(
-                "Nothing found online for “{query}”. Try another title, or paste a YouTube, X, or magnet link."
-            ))),
+            Some(Online::NoResults) => Some(h_flex().gap_2().child(slot()).child(trf("Nothing found online for “{0}”. Try another title, or paste a YouTube, X, or magnet link.", &[&query]))),
             // The search ended just after the spinner appeared: the results
             // show, and the spinner stays beside them, alone in its room,
             // for the rest of its minimum.
@@ -890,7 +908,7 @@ impl Flick {
         let mut online_note = online_note;
         let commands_at = items
             .iter()
-            .position(|item| item.section == "Commands")
+            .position(|item| item.section == tr("Commands"))
             .unwrap_or(items.len());
         let mut child = 0;
         let mut section = None;
@@ -900,9 +918,9 @@ impl Flick {
                     return list;
                 };
                 let mut list = list;
-                if *section != Some("Online") {
-                    *section = Some("Online");
-                    list = list.child(heading("Online"));
+                if *section != Some(tr("Online")) {
+                    *section = Some(tr("Online"));
+                    list = list.child(heading(tr("Online")));
                     *child += 1;
                 }
                 *child += 1;
@@ -982,13 +1000,9 @@ impl Flick {
         // One message when nothing at all matches; a running or empty
         // online search already says so itself.
         if items.is_empty() && !showing_note {
-            list = list.child(
-                div()
-                    .px_2()
-                    .py_4()
-                    .text_color(t.muted)
-                    .child("No matches. Paste a YouTube, X, or magnet link to download it."),
-            );
+            list = list.child(div().px_2().py_4().text_color(t.muted).child(tr(
+                "No matches. Paste a YouTube, X, or magnet link to download it.",
+            )));
         }
 
         let field = h_flex()
@@ -1015,7 +1029,7 @@ impl Flick {
             .text_size(t.font(12.))
             .text_color(t.muted)
             .child(div().flex_1().child("Flick"))
-            .child("↑↓ Choose")
+            .child(tr("↑↓ Choose"))
             .when(!verb.is_empty(), |d| {
                 d.child(h_flex().gap_1().child(verb).child(keycap("↵".into())))
             });

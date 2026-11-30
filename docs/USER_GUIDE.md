@@ -15,6 +15,10 @@ To run it again, open **Settings**, find **Setup**, and choose **Set Up Again…
 
 A Flick that already had a library or a paired server before setup existed opens to its library as before.
 
+## Languages
+
+Flick follows your system's preferred language and uses English when no translation is available. To choose a language yourself, go to **Settings → Appearance → Language** and restart Flick. Flick supports English, Spanish, French, German, Brazilian Portuguese, Italian, Japanese, Simplified Chinese, Korean, Russian, and Dutch.
+
 ## The library
 
 Flick opens to your library, with Continue Watching, All Videos, Shows, Music, History, and Downloads. An empty library shows a welcome page with **Open File…**, **Add Folder…**, and **Paste Link**. Afterward, Flick opens to **Home**, with Continue Watching and Recently Added.

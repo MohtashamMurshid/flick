@@ -125,7 +125,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | Metadata editor | Have | Tags of songs and videos (MP4, MOV, M4A, MP3, FLAC, and others). |
 | Skins | Better | Built-in styles (macOS, Windows 11, GNOME) and themes. VLC's skins are Windows and Linux only; its macOS bundle has no skins module. Neither loads skin files on a Mac. |
 | Media library | Better | Continue Watching, Shows with next-episode play, Music by album and artist, History. |
-| Translations | Missing | English only; every string is in code. VLC has about 100 languages. |
+| Translations | Partial | Eleven languages: English, Spanish, French, German, Brazilian Portuguese, Italian, Japanese, Simplified Chinese, Korean, Russian, and Dutch, from the system's language or Settings › Appearance. VLC has about 100. |
 | Screen readers | Partial | VoiceOver speaks the title, pausing, the volume, status messages, and errors, and reads the menu bar, which has every player command. It can't move through the library or the player's buttons: GPUI 0.2.2 exposes no accessibility tree. VLC's Cocoa controls are readable. |
 
 ## Streaming, sharing, and control
@@ -151,10 +151,10 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 ## What is left
 
-Of 79 rows, Flick has or betters VLC in 69, has a smaller version of 7, and lacks 3. What would take it past VLC everywhere, by what each needs:
+Of 79 rows, Flick has or betters VLC in 69, has a smaller version of 8, and lacks 2. What would take it past VLC everywhere, by what each needs:
 
 1. **CPU for files only libmpv plays** (MKV, subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation.
 2. **A libmpv built with more of FFmpeg:** libdvdnav for DVD menus and libzvbi for teletext. The bundled libmpv is Homebrew's.
-3. **Translations** (a string catalog for every screen) and a full accessibility tree for screen readers (AccessKit in GPUI).
+3. **More languages** (eleven now, VLC about 100), and a full accessibility tree for screen readers (AccessKit in GPUI).
 4. **Packaged releases for Intel Macs, Windows, and Linux,** and GPU presentation on Windows and Linux. The release workflow, install script, and download links name one Apple-silicon DMG today.
 5. The puzzle and video-wall filters, and mobile apps.

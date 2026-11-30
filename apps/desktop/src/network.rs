@@ -1,3 +1,4 @@
+use crate::i18n::trf;
 use std::{collections::HashSet, future::Future, sync::Arc, thread, time::Duration};
 
 use anyhow::{Context, Result, ensure};
@@ -278,7 +279,7 @@ pub(crate) async fn connect_share(share: Share) -> Result<()> {
     // Explorer can return 1 after handing the request to the existing shell.
     ensure!(
         status.success() || (cfg!(windows) && status.code() == Some(1)),
-        "system opener exited with {status}"
+        trf("system opener exited with {0}", &[&status])
     );
     Ok(())
 }

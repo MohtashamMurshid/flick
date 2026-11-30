@@ -6,6 +6,7 @@ use super::{
     library_ui::{RING_INSET, Wait, checkbox, redraw_when_due},
     *,
 };
+use crate::i18n::{tr, trf};
 use flick_core::library::format_bytes;
 use flick_fetch::{
     FetchProgress, FetchSource, FetchStage, FetchUpdate, WebLink, archive::ArchiveItem,
@@ -130,7 +131,7 @@ impl Flick {
             Some(Ok(link)) => self.download_link(link, cx),
             Some(Err(error)) => self.error = Some(format!("{error:#}")),
             None => self.error = Some(
-                "Copy a magnet link or a video page address first, then choose Paste Link again."
+                tr("Copy a magnet link or a video page address first, then choose Paste Link again.")
                     .into(),
             ),
         }
@@ -289,7 +290,7 @@ impl Flick {
                     self.store.data.restore_video(&path);
                     self.library_changed(cx);
                     if let Err(error) = self.store.queue_save() {
-                        self.error = Some(format!("Could not save downloaded video: {error}"));
+                        self.error = Some(trf("Could not save downloaded video: {0}", &[&error]));
                     }
                 }
             }
@@ -344,7 +345,8 @@ impl Flick {
         let t = cx.theme().clone();
         let mut section = v_flex().w_full();
         if self.fetches.listing.is_some() {
-            section = section.child(notice(&t, false, "Reading the Internet Archive item…").mb_4());
+            section =
+                section.child(notice(&t, false, tr("Reading the Internet Archive item…")).mb_4());
         }
         if let Some(item) = &self.fetches.item {
             section = section
@@ -359,7 +361,7 @@ impl Flick {
                 .map(|job| self.fetch_row(job, cx))
                 .collect();
             section = section
-                .child(section_title(&t, "Link Downloads"))
+                .child(section_title(&t, tr("Link Downloads")))
                 .child(group(&t, rows))
                 .child(div().h(px(28.)));
         }
@@ -374,9 +376,9 @@ impl Flick {
         let (color, bar, detail) = match &job.state {
             JobState::Running | JobState::Cancelling => {
                 let detail = if job.state == JobState::Cancelling {
-                    "Cancelling…".to_owned()
+                    tr("Cancelling…").to_owned()
                 } else if job.retrying && p.stage == FetchStage::Starting {
-                    "Retrying…".to_owned()
+                    tr("Retrying…").to_owned()
                 } else {
                     progress_detail(&p, matches!(job.source, FetchSource::Page(_)))
                 };
@@ -387,19 +389,25 @@ impl Flick {
                 rgb(0x30b158),
                 Bar::Fraction(1.),
                 match job.saved.as_slice() {
-                    [path] => format!("Saved to {}", path.display()),
-                    saved => format!(
-                        "Saved {} files to {}",
-                        saved.len(),
-                        saved
-                            .first()
-                            .and_then(|path| path.parent())
-                            .unwrap_or(&job.folder)
-                            .display()
+                    [path] => trf("Saved to {0}", &[&path.display()]),
+                    saved => trf(
+                        "Saved {0} files to {1}",
+                        &[
+                            &saved.len(),
+                            &saved
+                                .first()
+                                .and_then(|path| path.parent())
+                                .unwrap_or(&job.folder)
+                                .display(),
+                        ],
                     ),
                 },
             ),
-            JobState::Failed(_) => (t.danger, Bar::Fraction(0.), "Download failed".to_owned()),
+            JobState::Failed(_) => (
+                t.danger,
+                Bar::Fraction(0.),
+                tr("Download failed").to_owned(),
+            ),
         };
         let playable = job
             .saved
@@ -454,7 +462,7 @@ impl Flick {
                 d.child(self.button(
                     ("fetch-play", row_key),
                     Some("play"),
-                    "Play",
+                    tr("Play"),
                     false,
                     cx,
                     move |this, w, cx| this.open(path.clone(), this.chosen_by, w, cx),
@@ -464,7 +472,7 @@ impl Flick {
                 d.child(self.button(
                     ("fetch-retry", row_key),
                     None,
-                    "Try Again",
+                    tr("Try Again"),
                     false,
                     cx,
                     move |this, _, cx| this.retry_fetch(key, cx),
@@ -474,9 +482,9 @@ impl Flick {
                 ("fetch-remove", row_key),
                 "x",
                 if running {
-                    "Cancel download"
+                    tr("Cancel download")
                 } else {
-                    "Remove from list · keep files"
+                    tr("Remove from list · keep files")
                 },
                 cx,
                 move |this, _, cx| {
@@ -577,7 +585,7 @@ impl Flick {
                 d.child(self.button(
                     ElementId::NamedChild(Box::new(key.clone()), "play".into()),
                     Some("play"),
-                    "Play",
+                    tr("Play"),
                     false,
                     cx,
                     move |this, w, cx| {
@@ -590,7 +598,7 @@ impl Flick {
                 d.child(self.icon_button(
                     ElementId::NamedChild(Box::new(key.clone()), "cancel".into()),
                     "x",
-                    "Cancel download",
+                    tr("Cancel download"),
                     cx,
                     move |this, _, cx| {
                         this.remote.fetch_cancel(&this.store.data, &server, id);
@@ -616,10 +624,9 @@ impl Flick {
                 Some("download"),
                 item.title.clone(),
                 Some(
-                    format!(
-                        "{} videos · {} selected · downloads over HTTPS from archive.org",
-                        item.files.len(),
-                        format_bytes(chosen_size)
+                    trf(
+                        "{0} videos · {1} selected · downloads over HTTPS from archive.org",
+                        &[&(item.files.len()), &(format_bytes(chosen_size))],
                     )
                     .into(),
                 ),
@@ -657,9 +664,9 @@ impl Flick {
                                 .child(format!(
                                     "{} · {}",
                                     if file.original {
-                                        "Original"
+                                        tr("Original")
                                     } else {
-                                        "Converted by archive.org"
+                                        tr("Converted by archive.org")
                                     },
                                     file.format
                                 )),
@@ -696,12 +703,12 @@ impl Flick {
                 .child(row(
                     &t,
                     Some("folder-open"),
-                    "Save to",
+                    tr("Save to"),
                     None,
                     self.button(
                         "archive-destination",
                         None,
-                        "Choose…",
+                        tr("Choose…"),
                         false,
                         cx,
                         |this, w, cx| this.choose_download_folder(w, cx),
@@ -711,7 +718,7 @@ impl Flick {
                 .into_any_element(),
         );
         v_flex()
-            .child(section_title(&t, "New Download"))
+            .child(section_title(&t, tr("New Download")))
             .child(group(&t, rows))
             .child(
                 h_flex()
@@ -721,7 +728,7 @@ impl Flick {
                     .child(self.button(
                         "archive-cancel",
                         None,
-                        "Cancel",
+                        tr("Cancel"),
                         false,
                         cx,
                         |this, _, cx| {
@@ -732,7 +739,7 @@ impl Flick {
                     .child(self.button(
                         "archive-confirm",
                         Some("download"),
-                        "Download Selected",
+                        tr("Download Selected"),
                         true,
                         cx,
                         |this, _, cx| this.download_archive(cx),
@@ -855,13 +862,13 @@ const DASH_GAP: f32 = 4.;
 fn progress_detail(p: &FetchProgress, page: bool) -> String {
     let mut parts = Vec::new();
     if p.file_count > 1 {
-        parts.push(format!("File {} of {}", p.file_index, p.file_count));
+        parts.push(trf("File {0} of {1}", &[&p.file_index, &p.file_count]));
     }
     match p.stage {
-        FetchStage::Starting if page => parts.push("Starting yt-dlp…".into()),
-        FetchStage::Starting => parts.push("Connecting…".into()),
-        FetchStage::Processing => parts.push("Processing…".into()),
-        FetchStage::Verifying => parts.push("Verifying…".into()),
+        FetchStage::Starting if page => parts.push(tr("Starting yt-dlp…").into()),
+        FetchStage::Starting => parts.push(tr("Connecting…").into()),
+        FetchStage::Processing => parts.push(tr("Processing…").into()),
+        FetchStage::Verifying => parts.push(tr("Verifying…").into()),
         FetchStage::Downloading => {
             parts.push(match p.total_bytes {
                 Some(total) => format!(
@@ -875,7 +882,7 @@ fn progress_detail(p: &FetchProgress, page: bool) -> String {
                 parts.push(format!("{}/s", format_bytes(speed)));
             }
             if let Some(eta) = p.eta_seconds {
-                parts.push(format!("{} left", format_time(eta as f64)));
+                parts.push(trf("{0} left", &[&format_time(eta as f64)]));
             }
         }
     }
@@ -895,8 +902,8 @@ enum FetchTone {
 /// no percentage), and detail line.
 fn remote_fetch_detail(fetch: &FetchRow, machine: &str) -> (FetchTone, Option<f32>, String) {
     match fetch.phase {
-        FetchPhase::Resolving => (FetchTone::Active, None, "Starting…".into()),
-        FetchPhase::Merging => (FetchTone::Active, None, "Processing…".into()),
+        FetchPhase::Resolving => (FetchTone::Active, None, tr("Starting…").into()),
+        FetchPhase::Merging => (FetchTone::Active, None, tr("Processing…").into()),
         FetchPhase::Downloading => {
             let fraction = fetch
                 .total_bytes
@@ -919,12 +926,12 @@ fn remote_fetch_detail(fetch: &FetchRow, machine: &str) -> (FetchTone, Option<f3
             FetchTone::Done,
             Some(1.),
             match fetch.saved.len() {
-                0 | 1 => format!("Saved on {machine}"),
-                count => format!("Saved {count} files on {machine}"),
+                0 | 1 => trf("Saved on {0}", &[&machine]),
+                count => trf("Saved {0} files on {1}", &[&count, &machine]),
             },
         ),
-        FetchPhase::Failed => (FetchTone::Failed, Some(0.), "Download failed".into()),
-        FetchPhase::Cancelled => (FetchTone::Quiet, Some(0.), "Cancelled".into()),
+        FetchPhase::Failed => (FetchTone::Failed, Some(0.), tr("Download failed").into()),
+        FetchPhase::Cancelled => (FetchTone::Quiet, Some(0.), tr("Cancelled").into()),
     }
 }
 

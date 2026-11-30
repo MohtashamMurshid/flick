@@ -6,6 +6,7 @@
 //! peers, `GET /v1/hello` to recognise a Flick, `POST /v1/pair` to turn a
 //! code into a pairing string, and a UDP magic packet to wake a machine.
 
+use crate::i18n::{tr, trf};
 use anyhow::{Context, Result, bail};
 use flick_remote::protocol::{self, ErrorBody, Hello, PairReply, PairRequest, Pairing};
 use serde::Deserialize;
@@ -110,7 +111,7 @@ fn run_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Result<V
         if started.elapsed() > timeout {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("timed out");
+            bail!(tr("Timed out"));
         }
         thread::sleep(Duration::from_millis(20));
     };
@@ -155,7 +156,7 @@ struct Node {
 /// owner's, so discovery does not knock on it.
 fn parse_status(json: &[u8]) -> Result<Vec<Peer>> {
     let status: Status =
-        serde_json::from_slice(json).context("Tailscale's status is not the expected JSON")?;
+        serde_json::from_slice(json).context(tr("Tailscale's status is not the expected JSON"))?;
     let own: Vec<IpAddr> = status.this.as_ref().map(node_ips).unwrap_or_default();
     let mut peers: Vec<Peer> = status
         .peers
@@ -337,24 +338,29 @@ pub async fn pair_with_code(host: &str, port: u16, code: &str) -> Result<Pairing
         .json(&PairRequest { code })
         .send()
         .await
-        .map_err(|_| anyhow::anyhow!("No Flick answered at that address"))?;
+        .map_err(|_| anyhow::anyhow!(tr("No Flick answered at that address")))?;
     let status = response.status().as_u16();
     let body = read_bounded(response).await.map_err(|error| match error {
-        BodyError::TooLarge => anyhow::anyhow!("The server's answer is not a Flick pairing"),
-        BodyError::Closed => anyhow::anyhow!("The connection closed before the server answered"),
+        BodyError::TooLarge => anyhow::anyhow!(tr("The server's answer is not a Flick pairing")),
+        BodyError::Closed => {
+            anyhow::anyhow!(tr("The connection closed before the server answered"))
+        }
     })?;
     if !(200..300).contains(&status) {
         bail!("{}", pair_error(status, &body));
     }
     let reply: PairReply = serde_json::from_slice(&body)
-        .map_err(|_| anyhow::anyhow!("The server's answer is not a Flick pairing"))?;
-    let pairing = Pairing::parse(&reply.pairing)
-        .map_err(|_| anyhow::anyhow!("The server sent a pairing string this Flick cannot read"))?;
+        .map_err(|_| anyhow::anyhow!(tr("The server's answer is not a Flick pairing")))?;
+    let pairing = Pairing::parse(&reply.pairing).map_err(|_| {
+        anyhow::anyhow!(tr(
+            "The server sent a pairing string this Flick cannot read"
+        ))
+    })?;
     if !names_the_same_machine(host, port, &pairing).await {
-        bail!(
-            "The Flick at {} answered with a pairing for another address. Paste its pairing string instead",
-            crate::remote_client::address(host, port)
-        );
+        bail!(trf(
+            "The Flick at {0} answered with a pairing for another address. Paste its pairing string instead",
+            &[&crate::remote_client::address(host, port)],
+        ));
     }
     Ok(pairing)
 }
@@ -404,7 +410,7 @@ fn normalize_code(code: &str) -> Result<String> {
         .filter(|c| !c.is_whitespace() && *c != '-')
         .collect();
     if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        bail!("A pairing code is six digits");
+        bail!(tr("A pairing code is six digits"));
     }
     Ok(digits)
 }
@@ -416,11 +422,11 @@ fn pair_error(status: u16, body: &[u8]) -> String {
         .map(|body| body.message.trim().chars().take(160).collect::<String>())
         .filter(|message| !message.is_empty());
     message.unwrap_or_else(|| match status {
-        400 | 401 | 403 => "That code was not accepted. Check it on the other Flick".into(),
-        404 => "No pairing code is open on that Flick.".into(),
-        429 => "Too many attempts. Wait a minute, then try again".into(),
-        500..=599 => format!("Server error ({status})"),
-        _ => format!("Unexpected reply ({status})"),
+        400 | 401 | 403 => tr("That code was not accepted. Check it on the other Flick").into(),
+        404 => tr("No pairing code is open on that Flick.").into(),
+        429 => tr("Too many attempts. Wait a minute, then try again").into(),
+        500..=599 => trf("Server error ({0})", &[&status]),
+        _ => trf("Unexpected reply ({0})", &[&status]),
     })
 }
 
@@ -443,14 +449,19 @@ pub fn wake(mac: &[String], lan_ips: &[String]) -> Result<()> {
 /// when none is left.
 fn parse_macs(macs: &[String]) -> Result<Vec<[u8; 6]>> {
     if macs.is_empty() {
-        bail!("This machine has not shared a hardware address to wake it with");
+        bail!(tr(
+            "This machine has not shared a hardware address to wake it with"
+        ));
     }
     let parsed: Vec<[u8; 6]> = wake_macs(macs)
         .iter()
         .filter_map(|mac| parse_mac(mac))
         .collect();
     if parsed.is_empty() {
-        bail!("{:?} is not a hardware address", macs[0]);
+        bail!(trf(
+            "{0} is not a hardware address",
+            &[&format_args!("{:?}", macs[0])]
+        ));
     }
     Ok(parsed)
 }
@@ -533,10 +544,11 @@ fn magic_packet(mac: [u8; 6]) -> [u8; 102] {
 
 /// Sends every packet to every target; succeeds when at least one send did.
 fn send_magic(macs: &[[u8; 6]], targets: &[SocketAddr]) -> Result<()> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).context("Could not open a socket")?;
+    let socket =
+        UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).context(tr("Could not open a socket"))?;
     socket
         .set_broadcast(true)
-        .context("Could not enable broadcast")?;
+        .context(tr("Could not enable broadcast"))?;
     let mut sent = 0;
     let mut problem = None;
     for mac in macs {
@@ -552,8 +564,8 @@ fn send_magic(macs: &[[u8; 6]], targets: &[SocketAddr]) -> Result<()> {
         }
     }
     match (sent, problem) {
-        (0, Some(error)) => Err(error).context("Could not send the wake packet"),
-        (0, None) => bail!("There was nowhere to send the wake packet"),
+        (0, Some(error)) => Err(error).context(tr("Could not send the wake packet")),
+        (0, None) => bail!(tr("There was nowhere to send the wake packet")),
         _ => Ok(()),
     }
 }

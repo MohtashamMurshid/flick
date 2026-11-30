@@ -2,6 +2,7 @@
 //! Vision framework reads a screenshot, and Flick copies the lines it
 //! recognizes. Other systems have no built-in text recognition.
 
+use crate::i18n::{tr, trf};
 use anyhow::Result;
 use std::path::Path;
 
@@ -18,9 +19,9 @@ pub fn recognize(path: &Path) -> Result<Vec<String>> {
     unsafe extern "C" {}
 
     fn class(name: &CStr) -> Result<&'static AnyClass> {
-        AnyClass::get(name).with_context(|| format!("{name:?} is missing"))
+        AnyClass::get(name).with_context(|| trf("{0} is missing", &[&format_args!("{:?}", name)]))
     }
-    let path = CString::new(path.to_str().context("The image path is not UTF-8")?)?;
+    let path = CString::new(path.to_str().context(tr("The image path is not UTF-8"))?)?;
     autoreleasepool(|_| {
         // SAFETY: documented Foundation and Vision API; every object is
         // retained by `Retained` or the autorelease pool around this call.
@@ -33,7 +34,7 @@ pub fn recognize(path: &Path) -> Result<Vec<String>> {
                 msg_send![class(c"VNImageRequestHandler")?, alloc];
             let handler: Option<Retained<AnyObject>> =
                 msg_send![allocated, initWithURL: &*url, options: &*options];
-            let handler = handler.context("Vision could not open the frame")?;
+            let handler = handler.context(tr("Vision could not open the frame"))?;
             let request: Retained<AnyObject> = msg_send![class(c"VNRecognizeTextRequest")?, new];
             // VNRequestTextRecognitionLevelAccurate.
             let _: () = msg_send![&*request, setRecognitionLevel: 0isize];
@@ -41,7 +42,7 @@ pub fn recognize(path: &Path) -> Result<Vec<String>> {
                 msg_send![class(c"NSArray")?, arrayWithObject: &*request];
             let mut error: *mut AnyObject = std::ptr::null_mut();
             let done: bool = msg_send![&*handler, performRequests: &*requests, error: &mut error];
-            ensure!(done, "Vision could not read the frame");
+            ensure!(done, tr("Vision could not read the frame"));
             let results: Option<Retained<AnyObject>> = msg_send![&*request, results];
             let mut lines = Vec::new();
             if let Some(results) = results {
@@ -70,5 +71,5 @@ pub fn recognize(path: &Path) -> Result<Vec<String>> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn recognize(_path: &Path) -> Result<Vec<String>> {
-    anyhow::bail!("Finding text in the frame needs macOS")
+    anyhow::bail!(tr("Finding text in the frame needs macOS"))
 }

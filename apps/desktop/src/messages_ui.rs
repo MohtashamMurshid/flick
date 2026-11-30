@@ -4,6 +4,7 @@
 //! a second while it is open.
 
 use super::*;
+use crate::i18n::tr;
 use std::io::{Read, Seek, SeekFrom};
 
 /// How much of each log's end is read.
@@ -24,10 +25,10 @@ impl Level {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Error => "Errors",
-            Self::Warning => "Warnings",
-            Self::Info => "Info",
-            Self::Debug => "Debug",
+            Self::Error => tr("Errors"),
+            Self::Warning => tr("Warnings"),
+            Self::Info => tr("Info"),
+            Self::Debug => tr("Debug"),
         }
     }
 }
@@ -184,7 +185,7 @@ impl Flick {
         }
         let mut origins = h_flex().gap_1();
         for (index, (label, origin)) in [
-            ("Both", None),
+            (tr("Both"), None),
             ("Flick", Some(Origin::Flick)),
             ("libmpv", Some(Origin::Mpv)),
         ]
@@ -214,7 +215,7 @@ impl Flick {
             .child(self.button(
                 "messages-copy",
                 Some("copy"),
-                "Copy",
+                tr("Copy"),
                 false,
                 cx,
                 move |_, _, cx| {
@@ -224,7 +225,7 @@ impl Flick {
             .child(self.button(
                 "messages-folder",
                 Some("folder-open"),
-                "Show in Folder",
+                tr("Show in Folder"),
                 false,
                 cx,
                 |this, _, cx| this.show_log(cx),
@@ -243,7 +244,7 @@ impl Flick {
             list = list.child(
                 div()
                     .text_color(t.muted)
-                    .child("No messages at this level yet."),
+                    .child(tr("No messages at this level yet.")),
             );
         }
         for (index, line) in shown.iter().enumerate() {

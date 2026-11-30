@@ -6,7 +6,16 @@
 //! tier when the player reports it playing, and goes back to the tier still
 //! playing when the reload was refused ([`AutoQuality::refused`]).
 
+use crate::i18n::{tr, trf};
 use flick_remote::protocol::Quality;
+
+pub(super) fn quality_label(quality: Quality) -> &'static str {
+    match quality {
+        Quality::Original => tr("Original"),
+        Quality::High1080 => tr("1080p High"),
+        _ => quality.label(),
+    }
+}
 use std::time::{Duration, Instant};
 
 /// Watches one remote playback session.
@@ -127,14 +136,14 @@ impl AutoQuality {
             if early && !after_seek {
                 self.early_stalls += 1;
                 if self.early_stalls >= 2 {
-                    return self.drop_tier(now, "after buffering twice");
+                    return self.drop_tier(now, tr("after buffering twice"));
                 }
             }
         }
         if let Some(started) = self.stall_started
             && now.saturating_duration_since(started) > Self::LONG_STALL
         {
-            return self.drop_tier(now, "after a long pause to buffer");
+            return self.drop_tier(now, tr("after a long pause to buffer"));
         }
         Decision::Keep
     }
@@ -224,7 +233,7 @@ impl AutoQuality {
         self.restart(now);
         Decision::Drop {
             to,
-            reason: format!("Dropped to {} {why}.", to.label()),
+            reason: trf("Dropped to {0} {1}.", &[&quality_label(to), &why]),
         }
     }
 }

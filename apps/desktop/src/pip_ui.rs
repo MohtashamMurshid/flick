@@ -9,6 +9,7 @@
 //! its frames and asks it to render at this window's size.
 
 use super::*;
+use crate::i18n::{tr, trf};
 use crate::motion::{self, Fade};
 use gpui::{
     App, WeakEntity, WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
@@ -82,7 +83,10 @@ impl Flick {
                         }
                     }
                     Err(error) => {
-                        this.error = Some(format!("Picture in picture could not open. {error:#}"));
+                        this.error = Some(trf(
+                            "Picture in picture could not open. {0}",
+                            &[&format_args!("{:#}", error)],
+                        ));
                     }
                 }
                 cx.notify();
@@ -291,16 +295,14 @@ impl Render for PipView {
                                         .child(title),
                                 )
                                 .child(
-                                    control("pip-return", "maximize", "Back to Flick (Esc)").when(
-                                        live,
-                                        |d| {
+                                    control("pip-return", "maximize", tr("Back to Flick (Esc)"))
+                                        .when(live, |d| {
                                             d.on_click(cx.listener(|this, _, _, cx| {
                                                 this.flick(cx, |flick, cx| {
                                                     flick.close_pip(true, cx)
                                                 })
                                             }))
-                                        },
-                                    ),
+                                        }),
                                 ),
                         )
                         .child(
@@ -309,9 +311,9 @@ impl Render for PipView {
                                     "pip-play",
                                     if playing { "pause" } else { "play" },
                                     if playing {
-                                        "Pause (Space)"
+                                        tr("Pause (Space)")
                                     } else {
-                                        "Play (Space)"
+                                        tr("Play (Space)")
                                     },
                                 )
                                 .when(live, |d| {

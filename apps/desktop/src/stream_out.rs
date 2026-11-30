@@ -8,6 +8,7 @@
 //!   reads as it grows, for TVs and phones that can't play the original,
 //!   and for streams, which have no file to serve.
 
+use crate::i18n::{tr, trf};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::sync::Arc;
@@ -69,13 +70,13 @@ fn serve() -> Result<(
     let addresses = crate::web_remote::addresses();
     let first = *addresses
         .first()
-        .context("This computer has no network address to stream from")?;
+        .context(tr("This computer has no network address to stream from"))?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .thread_name("flick-stream-out")
         .enable_all()
         .build()
-        .context("Start the stream's runtime")?;
+        .context(tr("Start the stream's runtime"))?;
     let server = runtime.block_on(flick_cast::MediaServer::start(0))?;
     Ok((first, addresses, runtime, server))
 }
@@ -108,7 +109,7 @@ impl StreamOut {
         let folder = tempfile::Builder::new()
             .prefix("flick-stream-")
             .tempdir()
-            .context("Make a folder for the stream")?;
+            .context(tr("Make a folder for the stream"))?;
         let playlist = folder.path().join("stream.m3u8");
         let cancel = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(std::sync::Mutex::new(None::<String>));
@@ -134,7 +135,7 @@ impl StreamOut {
                             Some(format!("{error:#}"));
                     }
                 })
-                .context("Start the stream's encoder")?;
+                .context(tr("Start the stream's encoder"))?;
         }
         let ready = Instant::now() + Duration::from_secs(30);
         loop {
@@ -142,11 +143,14 @@ impl StreamOut {
                 break;
             }
             if let Some(error) = failed.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                bail!("Could not convert this video for streaming. {error}");
+                bail!(trf(
+                    "Could not convert this video for streaming. {0}",
+                    &[&error]
+                ));
             }
             if Instant::now() > ready {
                 cancel.store(true, Ordering::Relaxed);
-                bail!("The converted stream didn't start in 30 seconds");
+                bail!(tr("The converted stream didn't start in 30 seconds"));
             }
             std::thread::sleep(Duration::from_millis(100));
         }

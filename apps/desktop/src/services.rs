@@ -1,4 +1,5 @@
 //! Background search and one shared native transfer session for the desktop.
+use crate::i18n::{tr, trf};
 use flick_fetch as fetch;
 use flick_fetch::subtitles::SubtitleResult;
 use flick_fetch::{FetchSource, FetchUpdate, archive::ArchiveItem};
@@ -167,9 +168,10 @@ impl DeletionReply {
 impl Drop for DeletionReply {
     fn drop(&mut self) {
         if let Some(reply) = self.0.take() {
-            let _ = reply.send(Err(
-                "Downloads are unavailable or shutting down; the transfer was not released.".into(),
-            ));
+            let _ = reply.send(Err(tr(
+                "Downloads are unavailable or shutting down; the transfer was not released.",
+            )
+            .into()));
         }
     }
 }
@@ -250,21 +252,24 @@ impl StreamSource {
     /// the torrent initializes; call it from a player thread.
     pub fn open(&self, uri: &str) -> anyhow::Result<flick_torrent::BlockingStream> {
         use anyhow::Context as _;
-        let (infohash, index) = parse_stream_uri(uri).context("Not a Flick torrent stream")?;
-        let runtime = self.runtime.get().context("Downloads are not running")?;
+        let (infohash, index) = parse_stream_uri(uri).context(tr("Not a Flick torrent stream"))?;
+        let runtime = self
+            .runtime
+            .get()
+            .context(tr("Downloads are not running"))?;
         let session = self
             .session
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-            .context("Downloads are not running")?;
+            .context(tr("Downloads are not running"))?;
         let stream = runtime.block_on(async {
             tokio::time::timeout(
                 Duration::from_secs(60),
                 session.open_stream(&infohash, index),
             )
             .await
-            .context("The torrent did not start in time")?
+            .context(tr("The torrent did not start in time"))?
         })?;
         Ok(stream.into_blocking(runtime))
     }
@@ -397,7 +402,7 @@ impl Services {
                     Ok(runtime) => runtime,
                     Err(error) => {
                         let failure =
-                            StartupFailure::from(format!("Downloads could not start: {error}"));
+                            StartupFailure::from(trf("Downloads could not start: {0}", &[&error]));
                         let _ = events_tx.send(failure.event());
                         let _ = events_tx.send(Event::Error(failure.message));
                         return;
@@ -425,11 +430,11 @@ impl Services {
     }
     pub fn send(&self, command: Command) -> Result<(), String> {
         if self.shutdown.is_cancelled() {
-            return Err("Downloads are shutting down.".into());
+            return Err(tr("Downloads are shutting down.").into());
         }
         self.sender
             .send(command)
-            .map_err(|_| "Downloads are unavailable. Restart Flick to try again.".into())
+            .map_err(|_| tr("Downloads are unavailable. Restart Flick to try again.").into())
     }
     pub fn drain(&self) -> impl Iterator<Item = Event> + '_ {
         self.events.try_iter()
@@ -529,7 +534,7 @@ fn start_session(
             if roots_complete {
                 events
                     .send(Event::TransferRoots(roots.clone()))
-                    .map_err(|_| "The download interface closed.".to_string())?;
+                    .map_err(|_| tr("The download interface closed.").to_string())?;
             }
             if let Some(error) = &evidence.error {
                 return Err(format!(
@@ -651,7 +656,12 @@ async fn run_loop(
                     let result = session
                         .resolve(input, peers, Duration::from_secs(300))
                         .await
-                        .map_err(|e| format!("Could not read torrent files: {e:#}"));
+                        .map_err(|e| {
+                            trf(
+                                "Could not read torrent files: {0}",
+                                &[&format_args!("{:#}", e)],
+                            )
+                        });
                     let _ = events.send(Event::Resolved(result));
                 }));
             }
@@ -726,7 +736,10 @@ async fn run_loop(
                         continue;
                     }
                     Err(error) => {
-                        let message = format!("Could not update downloads: {error:#}");
+                        let message = trf(
+                            "Could not update downloads: {0}",
+                            &[&format_args!("{:#}", error)],
+                        );
                         if progress.error.as_ref() != Some(&message) {
                             let _ = events.send(Event::Error(message.clone()));
                             progress.error = Some(message);
@@ -747,11 +760,14 @@ async fn run_loop(
                     };
                     let state_dir = config.state_dir.clone();
                     transfer_job = Some(tokio::spawn(async move {
-                        reply.finish(
-                            confirm_saved_owner_absent(&state_dir, &id)
-                                .await
-                                .map_err(|e| format!("Could not confirm transfer release: {e:#}")),
-                        );
+                        reply.finish(confirm_saved_owner_absent(&state_dir, &id).await.map_err(
+                            |e| {
+                                trf(
+                                    "Could not confirm transfer release: {0}",
+                                    &[&format_args!("{:#}", e)],
+                                )
+                            },
+                        ));
                         None
                     }));
                 } else if !pending.is_empty() {
@@ -918,7 +934,7 @@ async fn run_loop(
                         pending.push_back(Command::Query(query));
                     }
                 } else if pending.len() - remote_pending(&pending) >= MAX_PENDING_TRANSFERS {
-                    reject_transfer(command, "Too many pending transfer commands. Try again when downloads are ready.", &events);
+                    reject_transfer(command, tr("Too many pending transfer commands. Try again when downloads are ready."), &events);
                 } else { pending.push_back(command); }
             }
             _ = tasks.join_next(), if !tasks.is_empty() => {}
@@ -934,7 +950,7 @@ async fn run_loop(
     while let Some(command) = pending.pop_front() {
         reject_transfer(
             command,
-            "Downloads shut down before the command completed.",
+            tr("Downloads shut down before the command completed."),
             &events,
         );
     }
@@ -1043,8 +1059,9 @@ async fn transfer_command(
                         accepted = Some(admission);
                     }
                     Err(error) => {
-                        let _ = events.send(Event::Error(format!(
-                            "Could not identify accepted download files: {error:#}"
+                        let _ = events.send(Event::Error(trf(
+                            "Could not identify accepted download files: {0}",
+                            &[&format_args!("{:#}", error)],
                         )));
                     }
                 }
@@ -1057,10 +1074,12 @@ async fn transfer_command(
         Command::Resume(id) => session.resume(&id, peers).await,
         Command::Remove { id, delete_files } => session.remove(&id, delete_files).await,
         Command::ReleaseForDeletion { id, reply } => {
-            let result = session
-                .release_for_deletion(&id)
-                .await
-                .map_err(|e| format!("Could not release the transfer: {e:#}"));
+            let result = session.release_for_deletion(&id).await.map_err(|e| {
+                trf(
+                    "Could not release the transfer: {0}",
+                    &[&format_args!("{:#}", e)],
+                )
+            });
             reply.finish(result);
             Ok(())
         }
@@ -1081,17 +1100,22 @@ async fn transfer_command(
         }
         Command::Share(path) => {
             let _ = events.send(Event::ShareChecking(path.clone()));
-            let result = session
-                .share(&path, vec![])
-                .await
-                .map_err(|e| format!("Could not share these files: {e:#}"));
+            let result = session.share(&path, vec![]).await.map_err(|e| {
+                trf(
+                    "Could not share these files: {0}",
+                    &[&format_args!("{:#}", e)],
+                )
+            });
             let _ = events.send(Event::Shared(result));
             Ok(())
         }
         _ => Ok(()),
     };
     if let Err(error) = result {
-        let _ = events.send(Event::Error(format!("Transfer failed: {error:#}")));
+        let _ = events.send(Event::Error(trf(
+            "Transfer failed: {0}",
+            &[&format_args!("{:#}", error)],
+        )));
     }
     accepted
 }
@@ -1189,7 +1213,7 @@ impl ProgressPublisher {
         if changed {
             events
                 .send(Event::Progress(snapshots.clone()))
-                .map_err(|_| anyhow::anyhow!("Download interface closed"))?;
+                .map_err(|_| anyhow::anyhow!(tr("Download interface closed")))?;
             self.last = Some(snapshots);
         }
         Ok((changed, active))
@@ -1262,7 +1286,12 @@ fn subtitles(command: Command, events: &mpsc::Sender<Event>) -> Option<Command> 
                     }
                 }
                 .await
-                .map_err(|e| format!("Could not download the subtitle: {e:#}"));
+                .map_err(|e| {
+                    trf(
+                        "Could not download the subtitle: {0}",
+                        &[&format_args!("{:#}", e)],
+                    )
+                });
                 let _ = events.send(Event::SubtitleSaved(saved));
             });
         }
@@ -1312,9 +1341,12 @@ impl Fetches {
             Command::ResolveArchive(identifier) => {
                 let events = events.clone();
                 tokio::spawn(async move {
-                    let result = fetch::archive::resolve(&identifier)
-                        .await
-                        .map_err(|e| format!("Could not list this Internet Archive item: {e:#}"));
+                    let result = fetch::archive::resolve(&identifier).await.map_err(|e| {
+                        trf(
+                            "Could not list this Internet Archive item: {0}",
+                            &[&format_args!("{:#}", e)],
+                        )
+                    });
                     let _ = events.send(Event::ArchiveResolved { identifier, result });
                 });
             }
@@ -1443,8 +1475,9 @@ impl Fetches {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         for (id, (_, mut job)) in self.jobs.drain() {
             if tokio::time::timeout_at(deadline, &mut job).await.is_err() {
-                let _ = events.send(Event::Error(format!(
-                    "Download {id} cleanup timed out; a partial file may remain."
+                let _ = events.send(Event::Error(trf(
+                    "Download {0} cleanup timed out; a partial file may remain.",
+                    &[&id],
                 )));
                 job.abort();
                 let _ = job.await;
@@ -1453,7 +1486,7 @@ impl Fetches {
         for mut job in self.retiring.drain(..) {
             if tokio::time::timeout_at(deadline, &mut job).await.is_err() {
                 let _ = events.send(Event::Error(
-                    "Replaced download cleanup timed out; a partial file may remain.".into(),
+                    tr("Replaced download cleanup timed out; a partial file may remain.").into(),
                 ));
                 job.abort();
                 let _ = job.await;

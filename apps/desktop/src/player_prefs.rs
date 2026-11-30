@@ -3,6 +3,7 @@
 //! extra mpv options and filters. Each becomes mpv properties; nothing here
 //! talks to libmpv directly.
 
+use crate::i18n::{tr, trf};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -89,12 +90,12 @@ impl StereoMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Stereo => "Stereo",
-            Self::Mono => "Mono",
-            Self::Left => "Left",
-            Self::Right => "Right",
-            Self::Reverse => "Reverse",
-            Self::Karaoke => "Karaoke",
+            Self::Stereo => tr("Stereo"),
+            Self::Mono => tr("Mono"),
+            Self::Left => tr("Left"),
+            Self::Right => tr("Right"),
+            Self::Reverse => tr("Reverse"),
+            Self::Karaoke => tr("Karaoke"),
         }
     }
 
@@ -136,11 +137,11 @@ impl Channels {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto",
-            Self::Stereo => "Stereo",
+            Self::Auto => tr("Auto"),
+            Self::Stereo => tr("Stereo"),
             Self::Surround51 => "5.1",
             Self::Surround71 => "7.1",
-            Self::Mono => "Mono",
+            Self::Mono => tr("Mono"),
         }
     }
 
@@ -190,15 +191,15 @@ impl Visualization {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::None => "Cover art",
-            Self::Spectrum => "Spectrum",
-            Self::Waveform => "Waveform",
-            Self::Frequencies => "Frequencies",
-            Self::Scope => "Vectorscope",
-            Self::Meter => "Meter",
-            Self::Trails => "Trails",
-            Self::Histogram => "Histogram",
-            Self::Field => "Stereo field",
+            Self::None => tr("Cover art"),
+            Self::Spectrum => tr("Spectrum"),
+            Self::Waveform => tr("Waveform"),
+            Self::Frequencies => tr("Frequencies"),
+            Self::Scope => tr("Vectorscope"),
+            Self::Meter => tr("Meter"),
+            Self::Trails => tr("Trails"),
+            Self::Histogram => tr("Histogram"),
+            Self::Field => tr("Stereo field"),
         }
     }
 
@@ -255,11 +256,11 @@ impl Corner {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::TopLeft => "Top left",
-            Self::TopRight => "Top right",
-            Self::BottomLeft => "Bottom left",
-            Self::BottomRight => "Bottom right",
-            Self::Center => "Center",
+            Self::TopLeft => tr("Top left"),
+            Self::TopRight => tr("Top right"),
+            Self::BottomLeft => tr("Bottom left"),
+            Self::BottomRight => tr("Bottom right"),
+            Self::Center => tr("Center"),
         }
     }
 }
@@ -280,6 +281,19 @@ pub const EQ_PRESETS: [(&str, [i32; 10]); 7] = [
     ("Rock", [4, 4, 2, 0, -2, -2, 0, 2, 4, 4]),
     ("Classical", [4, 2, 2, 0, 0, 0, -2, -2, -2, -4]),
 ];
+
+pub fn eq_preset_label(name: &str) -> &str {
+    match name {
+        "Flat" => tr("Flat"),
+        "Bass Boost" => tr("Bass Boost"),
+        "Treble Boost" => tr("Treble Boost"),
+        "Voice" => tr("Voice"),
+        "Loudness" => tr("Loudness"),
+        "Rock" => tr("Rock"),
+        "Classical" => tr("Classical"),
+        _ => name,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
@@ -469,13 +483,16 @@ impl PlayerPreferences {
     pub fn save_equalizer_preset(&mut self, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("Name the preset.".into());
+            return Err(tr("Name the preset.").into());
         }
         if EQ_PRESETS
             .iter()
             .any(|(builtin, _)| builtin.eq_ignore_ascii_case(name))
         {
-            return Err(format!("{name} is a built-in preset. Choose another name."));
+            return Err(trf(
+                "{0} is a built-in preset. Choose another name.",
+                &[&name],
+            ));
         }
         self.eq_presets.insert(name.to_owned(), self.equalizer);
         Ok(())

@@ -11,6 +11,7 @@
 //! the rename. On completion the integration agent adds the path to the
 //! library and records a `store::remote::KeptCopy`.
 
+use crate::i18n::{tr, trf};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
@@ -314,7 +315,7 @@ async fn run(
         _ = cancel.cancelled() => Err(Stop::Cancelled),
         permit = slots.acquire() => match permit {
             Ok(_permit) => copy(http, &request, &cancel, events).await,
-            Err(_) => Err(Stop::Failed("Keeping copies stopped".into())),
+            Err(_) => Err(Stop::Failed(tr("Keeping copies stopped").into())),
         },
     };
     match result {
@@ -569,12 +570,12 @@ async fn copy(
     let name = file_name(request);
     let server = request.server_name.trim();
     let server = if server.is_empty() {
-        "The server"
+        tr("The server")
     } else {
         server
     };
     let write_error = |error: std::io::Error| {
-        Stop::Failed(format!("Could not save {name}: {}", io_reason(&error)))
+        Stop::Failed(trf("Could not save {0}: {1}", &[&name, &io_reason(&error)]))
     };
     let paths = destination(request);
     tokio::fs::create_dir_all(&paths.folder)
@@ -605,7 +606,7 @@ async fn copy(
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(Stop::Cancelled),
             response = get.send() => response.map_err(|_| {
-                Stop::Failed(format!("{server} did not answer. Check that it is awake, then try again"))
+                Stop::Failed(trf("{0} did not answer. Check that it is awake, then try again", &[&server]))
             })?,
         };
         let status = response.status().as_u16();
@@ -618,8 +619,9 @@ async fn copy(
                 // server: start over rather than splice.
                 _ if !restarted => {}
                 _ => {
-                    return Err(Stop::Failed(format!(
-                        "{server} sent part of {name} this Flick did not ask for"
+                    return Err(Stop::Failed(trf(
+                        "{0} sent part of {1} this Flick did not ask for",
+                        &[&server, &name],
                     )));
                 }
             },
@@ -680,8 +682,9 @@ async fn copy(
             Ok(None) => break,
             Err(_) => {
                 let _ = file.flush().await;
-                return Err(Stop::Failed(format!(
-                    "The connection to {server} was lost while copying {name}. Try again to continue where it stopped"
+                return Err(Stop::Failed(trf(
+                    "The connection to {0} was lost while copying {1}. Try again to continue where it stopped",
+                    &[&server, &name],
                 )));
             }
         };
@@ -699,8 +702,9 @@ async fn copy(
     if let Some(total) = total
         && offset != total
     {
-        return Err(Stop::Failed(format!(
-            "{server} stopped sending {name} before the end. Try again to continue where it stopped"
+        return Err(Stop::Failed(trf(
+            "{0} stopped sending {1} before the end. Try again to continue where it stopped",
+            &[&server, &name],
         )));
     }
     // The final name is chosen only now, so a name taken while the copy ran
@@ -739,24 +743,31 @@ fn content_range(response: &reqwest::Response) -> Option<(u64, Option<u64>)> {
 /// A sentence for a status the copy cannot continue from.
 fn refusal(status: u16, server: &str, name: &str) -> String {
     match status {
-        401 => {
-            format!("{server} no longer accepts this Flick's pairing. Pair again, then keep {name}")
-        }
-        403 => format!("{server} does not allow copying {name}"),
-        404 => format!("{server} no longer has {name}"),
-        409 => format!("{name} is still downloading on {server}"),
-        503 => format!("{server} is busy. Try again in a minute"),
-        500..=599 => format!("{server} could not send {name} (error {status})"),
-        _ => format!("{server} gave an unexpected answer for {name} ({status})"),
+        401 => trf(
+            "{0} no longer accepts this Flick's pairing. Pair again, then keep {1}",
+            &[&server, &name],
+        ),
+        403 => trf("{0} does not allow copying {1}", &[&server, &name]),
+        404 => trf("{0} no longer has {1}", &[&server, &name]),
+        409 => trf("{0} is still downloading on {1}", &[&name, &server]),
+        503 => trf("{0} is busy. Try again in a minute", &[&server]),
+        500..=599 => trf(
+            "{0} could not send {1} (error {2})",
+            &[&server, &name, &status],
+        ),
+        _ => trf(
+            "{0} gave an unexpected answer for {1} ({2})",
+            &[&server, &name, &status],
+        ),
     }
 }
 
 /// An I/O error without the path it concerns.
 fn io_reason(error: &std::io::Error) -> String {
     match error.kind() {
-        std::io::ErrorKind::StorageFull => "the disk is full".into(),
-        std::io::ErrorKind::PermissionDenied => "the download folder is not writable".into(),
-        std::io::ErrorKind::ReadOnlyFilesystem => "the disk is read-only".into(),
+        std::io::ErrorKind::StorageFull => tr("the disk is full").into(),
+        std::io::ErrorKind::PermissionDenied => tr("the download folder is not writable").into(),
+        std::io::ErrorKind::ReadOnlyFilesystem => tr("the disk is read-only").into(),
         kind => kind.to_string(),
     }
 }

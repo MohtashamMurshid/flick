@@ -8,6 +8,7 @@ use super::{
     palette_ui::{Online, online_state},
     *,
 };
+use crate::i18n::{tr, trf};
 use crate::store::Sort;
 use flick_core::library::format_bytes;
 use gpui::{
@@ -467,7 +468,10 @@ fn validate_library_files(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
     for path in paths {
         match crate::music::canonical_media(&path) {
             Ok(path) => videos.push(path),
-            Err(error) => errors.push(format!("Could not add {}: {error:#}", path.display())),
+            Err(error) => errors.push(trf(
+                "Could not add {0}: {1}",
+                &[&path.display(), &format_args!("{:#}", error)],
+            )),
         }
     }
     (videos, errors)
@@ -629,9 +633,9 @@ impl ImportOutcome {
     /// The confirmation for the status line, if any.
     fn status(&self) -> Option<String> {
         match self {
-            ImportOutcome::Added(1) => Some("Added 1 file".into()),
-            ImportOutcome::Added(count) => Some(format!("Added {count} files")),
-            ImportOutcome::AlreadyAdded => Some("Already in your library".into()),
+            ImportOutcome::Added(1) => Some(tr("Added 1 file").into()),
+            ImportOutcome::Added(count) => Some(trf("Added {0} files", &[&count])),
+            ImportOutcome::AlreadyAdded => Some(tr("Already in your library").into()),
             ImportOutcome::NothingFound { folder } => Some(nothing_found(folder.as_deref())),
             ImportOutcome::Quiet => None,
         }
@@ -733,8 +737,8 @@ fn import_notice_frame(
 /// "No supported media in Holiday 2024".
 fn nothing_found(folder: Option<&str>) -> String {
     match folder {
-        Some(folder) => format!("No supported media in {folder}"),
-        None => "No supported media found".into(),
+        Some(folder) => trf("No supported media in {0}", &[&folder]),
+        None => tr("No supported media found").into(),
     }
 }
 
@@ -972,14 +976,18 @@ impl Flick {
                         } else if path.is_dir() {
                             match crate::music::scan_media(&path) {
                                 Ok(found) => videos.extend(found),
-                                Err(error) => errors
-                                    .push(format!("Could not add {}: {error:#}", path.display())),
+                                Err(error) => errors.push(trf(
+                                    "Could not add {0}: {1}",
+                                    &[&path.display(), &format_args!("{:#}", error)],
+                                )),
                             }
                         } else {
                             match crate::music::canonical_media(&path) {
                                 Ok(path) => videos.push(path),
-                                Err(error) => errors
-                                    .push(format!("Could not add {}: {error:#}", path.display())),
+                                Err(error) => errors.push(trf(
+                                    "Could not add {0}: {1}",
+                                    &[&path.display(), &format_args!("{:#}", error)],
+                                )),
                             }
                         }
                     }
@@ -1133,13 +1141,11 @@ impl Flick {
         }
         if not_started > 0 {
             let files = if not_started == 1 {
-                "file was"
+                tr("file was")
             } else {
-                "files were"
+                tr("files were")
             };
-            errors.push(format!(
-                "{not_started} torrent {files} not started. Open torrent files one at a time and retry when Flick is ready."
-            ));
+            errors.push(trf("{0} torrent {1} not started. Open torrent files one at a time and retry when Flick is ready.", &[&not_started, &files]));
         }
         if !errors.is_empty() {
             self.error = Some(errors.join("\n"));
@@ -1158,7 +1164,8 @@ impl Flick {
                 })
             {
                 self.error = Some(
-                    "Wait for downloads to finish checking before removing this transfer.".into(),
+                    tr("Wait for downloads to finish checking before removing this transfer.")
+                        .into(),
                 );
                 cx.notify();
                 return;
@@ -1170,7 +1177,7 @@ impl Flick {
                 })
             {
                 self.error = Some(
-                    "Resume this transfer in Downloads so its files can be verified, then retry Remove · Keep Files. Your files and their transfer were kept.".into(),
+                    tr("Resume this transfer in Downloads so its files can be verified, then retry Remove · Keep Files. Your files and their transfer were kept.").into(),
                 );
                 cx.notify();
                 return;
@@ -1198,8 +1205,9 @@ impl Flick {
                 }
             }
             if let Err(error) = self.store.queue_save() {
-                self.error = Some(format!(
-                    "Could not save verification state. The transfer was kept: {error}"
+                self.error = Some(trf(
+                    "Could not save verification state. The transfer was kept: {0}",
+                    &[&error],
                 ));
                 cx.notify();
                 return;
@@ -1219,8 +1227,9 @@ impl Flick {
                             }
                         }
                         Err(error) => {
-                            this.error = Some(format!(
-                                "Could not save verification state. The transfer was kept: {error}"
+                            this.error = Some(trf(
+                                "Could not save verification state. The transfer was kept: {0}",
+                                &[&error],
                             ))
                         }
                     }
@@ -1337,7 +1346,7 @@ impl Flick {
                                 self.command(&["sub-add", path, "select"], cx);
                             }
                             self.menu = None;
-                            self.show_status("Subtitle loaded");
+                            self.show_status(tr("Subtitle loaded"));
                         }
                         Err(error) => self.subtitle_search.results = Some(Err(error)),
                     }
@@ -1457,7 +1466,7 @@ impl Flick {
                     }
                     self.transfers_changed(cx);
                     if verified && let Err(error) = self.store.queue_save() {
-                        self.error = Some(format!("Could not save verification state: {error}"));
+                        self.error = Some(trf("Could not save verification state: {0}", &[&error]));
                     }
                 }
                 ServiceEvent::DownloadAccepted { infohash, selected } => {
@@ -1477,7 +1486,7 @@ impl Flick {
                     self.transfers_changed(cx);
                     self.library_changed(cx);
                     if let Err(error) = self.store.queue_save() {
-                        self.error = Some(format!("Could not save download state: {error}"));
+                        self.error = Some(trf("Could not save download state: {0}", &[&error]));
                     }
                 }
                 ServiceEvent::TorrentCompleted {
@@ -1496,7 +1505,7 @@ impl Flick {
                     self.transfers_changed(cx);
                     self.library_changed(cx);
                     if let Err(error) = self.store.queue_save() {
-                        self.error = Some(format!("Could not save the library: {error}"));
+                        self.error = Some(trf("Could not save the library: {0}", &[&error]));
                     }
                 }
                 ServiceEvent::Completed(path) => {
@@ -1505,7 +1514,7 @@ impl Flick {
                     self.store.data.add_video(&path);
                     self.library_changed(cx);
                     if let Err(error) = self.store.queue_save() {
-                        self.error = Some(format!("Could not save the library: {error}"));
+                        self.error = Some(trf("Could not save the library: {0}", &[&error]));
                     }
                 }
                 ServiceEvent::Error(_) => {
@@ -1534,11 +1543,11 @@ impl Flick {
             multiple: !folder && !share,
             prompt: Some(
                 if share {
-                    "Share files or a folder"
+                    tr("Share files or a folder")
                 } else if folder {
-                    "Add a media folder"
+                    tr("Add a media folder")
                 } else {
-                    "Add files to library"
+                    tr("Add files to library")
                 }
                 .into(),
             ),
@@ -1588,7 +1597,7 @@ impl Flick {
                             }
                         }
                         Ok(Ok(None)) => {}
-                        _ => { this.error = Some("The file picker could not open. You can also drop files into the library.".into()); cx.notify(); }
+                        _ => { this.error = Some(tr("The file picker could not open. You can also drop files into the library.").into()); cx.notify(); }
                     });
                 }
             }
@@ -1616,7 +1625,10 @@ impl Flick {
                         ImportOutcome::of(found, added, Some(folder), 0, 0)
                     }
                     Err(error) => {
-                        this.error = Some(format!("Could not add {folder}: {error:#}"));
+                        this.error = Some(trf(
+                            "Could not add {0}: {1}",
+                            &[&folder, &format_args!("{:#}", error)],
+                        ));
                         ImportOutcome::Quiet
                     }
                 };
@@ -1635,7 +1647,7 @@ impl Flick {
                 Ok(Ok(Some(path))) => this.send(ServiceCommand::Export { id, path }, cx),
                 Ok(Ok(None)) => {}
                 _ => {
-                    this.error = Some("The save picker could not open.".into());
+                    this.error = Some(tr("The save picker could not open.").into());
                     cx.notify();
                 }
             });
@@ -1651,7 +1663,7 @@ impl Flick {
             upload_bps: preferences.upload_bps,
         };
         if let Err(error) = self.store.queue_save() {
-            self.error = Some(format!("Could not save transfer preferences: {error}"));
+            self.error = Some(trf("Could not save transfer preferences: {0}", &[&error]));
         }
         self.send(command, cx);
     }
@@ -1662,14 +1674,14 @@ impl Flick {
             return div();
         }
         v_flex().gap_2().my_3()
-            .child(div().child("Keep sharing completed downloads?"))
+            .child(div().child(tr("Keep sharing completed downloads?")))
             .child(div().text_size(t.font(12.)).text_color(t.muted)
-                .child("Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing."))
+                .child(tr("Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.")))
             .child(h_flex().gap_2()
-                .child(self.button("seed-choice-on", None, "Keep Sharing", false, cx, |this, _, cx| {
+                .child(self.button("seed-choice-on", None, tr("Keep Sharing"), false, cx, |this, _, cx| {
                     this.store.data.transfers.seed_completed = Some(true); this.update_transfer_preferences(cx);
                 }))
-                .child(self.button("seed-choice-off", None, "Pause When Complete", false, cx, |this, _, cx| {
+                .child(self.button("seed-choice-off", None, tr("Pause When Complete"), false, cx, |this, _, cx| {
                     this.store.data.transfers.seed_completed = Some(false); this.update_transfer_preferences(cx);
                 })))
     }
@@ -1679,7 +1691,7 @@ impl Flick {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Download to folder".into()),
+            prompt: Some(tr("Download to folder").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
@@ -1697,18 +1709,18 @@ impl Flick {
         .detach();
     }
 
-    fn page_actions(&self) -> &'static [(&'static str, &'static str, Control)] {
+    fn page_actions(&self) -> Vec<(&'static str, &'static str, Control)> {
         match self.page {
-            Page::Home | Page::Videos | Page::Shows | Page::Music => &[
-                ("folder-plus", "Add Folder…", Control::AddFolder),
-                ("plus", "Add Files…", Control::AddVideos),
+            Page::Home | Page::Videos | Page::Shows | Page::Music => vec![
+                ("folder-plus", tr("Add Folder…"), Control::AddFolder),
+                ("plus", tr("Add Files…"), Control::AddVideos),
             ],
-            Page::Downloads => &[
-                ("magnet", "Paste Link", Control::PasteMagnet),
-                ("share-2", "Share Files…", Control::Share),
+            Page::Downloads => vec![
+                ("magnet", tr("Paste Link"), Control::PasteMagnet),
+                ("share-2", tr("Share Files…"), Control::Share),
             ],
             Page::History | Page::Network | Page::Settings | Page::Shortcuts | Page::Messages => {
-                &[]
+                Vec::new()
             }
         }
     }
@@ -1881,7 +1893,7 @@ impl Flick {
                         d.child(self.icon_toggle(
                             "toggle-search",
                             "search",
-                            "Search",
+                            tr("Search"),
                             search_visible,
                             cx,
                             |this, w, cx| {
@@ -2168,9 +2180,9 @@ impl Flick {
                     .pb(px(10.))
                     .bg(t.sidebar)
                     .child(self.titlebar_area(header, cx))
-                    .child(heading("Library"))
+                    .child(heading(tr("Library")))
                     .children(library)
-                    .child(heading("Transfers"))
+                    .child(heading(tr("Transfers")))
                     .child(transfers)
                     .child(div().flex_1())
                     .child(settings)
@@ -2264,9 +2276,9 @@ impl Flick {
                             .px_2()
                             .py_3()
                             .gap(px(1.))
-                            .child(label("Library", true))
+                            .child(label(tr("Library"), true))
                             .children(library)
-                            .child(label("Transfers", false))
+                            .child(label(tr("Transfers"), false))
                             .child(transfers),
                     )
                     .child(
@@ -2376,7 +2388,7 @@ impl Flick {
                             .mt_2()
                             .gap(px(1.))
                             .children(library)
-                            .child(heading("Transfers"))
+                            .child(heading(tr("Transfers")))
                             .child(transfers),
                     )
                     .child(settings)
@@ -2583,17 +2595,16 @@ impl Flick {
     /// that hides it until a later version.
     fn update_notice(&self, t: &Theme, cx: &Context<Self>) -> Option<Div> {
         let update = self.announced_update()?.clone();
-        let text = format!(
-            "Flick {} is available. You have {}.",
-            update.version,
-            env!("CARGO_PKG_VERSION")
+        let text = trf(
+            "Flick {0} is available. You have {1}.",
+            &[&update.version, &env!("CARGO_PKG_VERSION")],
         );
         let mut announcement = notice(t, false, text).mb_4();
         if let Some(file) = update.download {
             announcement = announcement.child(self.button(
                 "update-download",
                 Some("download"),
-                "Download",
+                tr("Download"),
                 true,
                 cx,
                 move |_, _, cx| cx.open_url(&file),
@@ -2605,7 +2616,7 @@ impl Flick {
                 .child(self.button(
                     "update-notes",
                     None,
-                    "What's New",
+                    tr("What's New"),
                     false,
                     cx,
                     move |_, _, cx| cx.open_url(&page),
@@ -2613,7 +2624,7 @@ impl Flick {
                 .child(self.icon_button(
                     "update-dismiss",
                     "x",
-                    "Hide until the next version",
+                    tr("Hide until the next version"),
                     cx,
                     |this, _, cx| this.dismiss_update(cx),
                 )),
@@ -2663,7 +2674,7 @@ impl Flick {
             .child(self.icon_button(
                 "dismiss-error",
                 "x",
-                "Dismiss",
+                tr("Dismiss"),
                 cx,
                 |this, w, cx| this.handle(Control::DismissError, w, cx),
             ))
@@ -2681,7 +2692,7 @@ impl Flick {
                         .opacity(transfers_opacity)
                         .child(self.retry_transfers_button(
                             "retry-downloads",
-                            "Retry downloads",
+                            tr("Retry downloads"),
                             retrying,
                             cx,
                         )),
@@ -2748,7 +2759,7 @@ impl Flick {
                 d.child(self.button(
                     "notice-choose-folder",
                     Some("folder-open"),
-                    "Choose Another Folder…",
+                    tr("Choose Another Folder…"),
                     false,
                     cx,
                     |this, w, cx| this.handle(Control::AddFolder, w, cx),
@@ -2757,7 +2768,7 @@ impl Flick {
                 .child(self.icon_button(
                     "dismiss-nothing-found",
                     "x",
-                    "Dismiss",
+                    tr("Dismiss"),
                     cx,
                     |this, _, cx| {
                         this.import.left_page();
@@ -2792,18 +2803,16 @@ impl Flick {
             || downloads_notice.is_some();
         let mut notices = v_flex().w_full().children(import_notice);
         if self.resolving {
-            notices = notices.child(
-                notice(&t, false, "Finding peers…")
-                    .mb_4()
-                    .child(self.button(
-                        "cancel-resolve",
-                        None,
-                        "Cancel",
-                        false,
-                        cx,
-                        |this, _, cx| this.send(ServiceCommand::CancelResolve, cx),
-                    )),
-            );
+            notices = notices.child(notice(&t, false, tr("Finding peers…")).mb_4().child(
+                self.button(
+                    "cancel-resolve",
+                    None,
+                    tr("Cancel"),
+                    false,
+                    cx,
+                    |this, _, cx| this.send(ServiceCommand::CancelResolve, cx),
+                ),
+            ));
             if let Some(picker) = self.torrent_save_to(cx) {
                 notices = notices.child(group(&t, vec![picker]).mb_4());
             }
@@ -2818,16 +2827,16 @@ impl Flick {
                         self.transfer_availability,
                         crate::services::TransferAvailability::Unavailable { .. }
                     ) {
-                        "This video opens once downloads are available again."
+                        tr("This video opens once downloads are available again.")
                     } else {
-                        "Checking saved downloads before opening this video…"
+                        tr("Checking saved downloads before opening this video…")
                     },
                 )
                 .mb_4()
                 .child(self.button(
                     "cancel-pending-open",
                     None,
-                    "Cancel",
+                    tr("Cancel"),
                     false,
                     cx,
                     |this, _, cx| {
@@ -3031,14 +3040,14 @@ impl Flick {
                 .child(round(self.button(
                     "welcome-choose-folder",
                     Some("folder-open"),
-                    "Choose Another Folder…",
+                    tr("Choose Another Folder…"),
                     false,
                     cx,
                     |this, w, cx| this.handle(Control::AddFolder, w, cx),
                 ))),
             ImportShown::Idle => drop_area
                 .child(icon("upload", 24., t.muted))
-                .child("Drop media, folders, playlists, or .torrent files here"),
+                .child(tr("Drop media, folders, playlists, or .torrent files here")),
         };
         v_flex()
             .items_center()
@@ -3051,12 +3060,12 @@ impl Flick {
                     .mt_2()
                     .text_size(t.font(26.))
                     .font_weight(FontWeight::BOLD)
-                    .child("Welcome to Flick"),
+                    .child(tr("Welcome to Flick")),
             )
             .child(
                 div()
                     .text_color(t.muted)
-                    .child("Play your videos, pick up where you left off, and download or share over BitTorrent."),
+                    .child(tr("Play your videos, pick up where you left off, and download or share over BitTorrent.")),
             )
             .child(drop_area)
             .child(
@@ -3065,7 +3074,7 @@ impl Flick {
                     .child(round(self.button(
                         "welcome-open",
                         Some("play"),
-                        "Open File…",
+                        tr("Open File…"),
                         true,
                         cx,
                         |this, w, cx| this.handle(Control::Open, w, cx),
@@ -3073,7 +3082,7 @@ impl Flick {
                     .child(round(self.button(
                         "welcome-folder",
                         Some("folder-plus"),
-                        "Add Folder…",
+                        tr("Add Folder…"),
                         false,
                         cx,
                         |this, w, cx| this.handle(Control::AddFolder, w, cx),
@@ -3081,7 +3090,7 @@ impl Flick {
                     .child(round(self.button(
                         "welcome-magnet",
                         Some("magnet"),
-                        "Paste Link",
+                        tr("Paste Link"),
                         false,
                         cx,
                         |this, w, cx| this.handle(Control::PasteMagnet, w, cx),
@@ -3093,7 +3102,7 @@ impl Flick {
                     .mt_2()
                     .text_size(t.font(12.))
                     .text_color(t.muted)
-                    .child(format!("{command}K to search or paste a link  ·  {command}, for Settings")),
+                    .child(trf("{0}K to search or paste a link  ·  {0}, for Settings", &[&command])),
             )
     }
 
@@ -3118,17 +3127,17 @@ impl Flick {
     fn link_offer(&self, query: &str) -> Option<Result<(String, String), String>> {
         if is_torrent_link(query) {
             return Some(Ok((
-                "Download this torrent".into(),
-                "Magnet link · See its files before downloading".into(),
+                tr("Download this torrent").into(),
+                tr("Magnet link · See its files before downloading").into(),
             )));
         }
         Some(match flick_fetch::web_link(query)? {
             Ok(link @ flick_fetch::WebLink::Archive(_)) => Ok((
-                format!("Download from {}", link.site()),
-                "Choose files first".into(),
+                trf("Download from {0}", &[&link.site()]),
+                tr("Choose files first").into(),
             )),
             Ok(link @ flick_fetch::WebLink::Page(_)) => Ok((
-                format!("Download video from {}", link.site()),
+                trf("Download video from {0}", &[&link.site()]),
                 query.to_owned(),
             )),
             Err(error) => Err(format!("{error:#}")),
@@ -3222,13 +3231,13 @@ impl Flick {
         };
         match self.link_offer(query) {
             Some(Ok((title, detail))) => {
-                entries.push(heading("Download"));
+                entries.push(heading(tr("Download")));
                 item(
                     &mut entries,
                     tile("download"),
                     title.into(),
                     Some(detail.into()),
-                    "Download",
+                    tr("Download"),
                     Rc::new(|this, _, cx| {
                         this.search_menu = false;
                         this.search(cx);
@@ -3247,7 +3256,7 @@ impl Flick {
                 let local = self.search_matches(SEARCH_MENU_MATCHES, &shown);
                 let remote = self.remote_search_matches(SEARCH_MENU_MATCHES);
                 if !local.is_empty() || !remote.is_empty() {
-                    entries.push(heading("In Your Library"));
+                    entries.push(heading(tr("In Your Library")));
                 }
                 for (path, title) in local {
                     let (_, detail) = self.video_detail(&path);
@@ -3257,7 +3266,7 @@ impl Flick {
                         leading,
                         title.into(),
                         Some(detail.into()),
-                        "Play",
+                        tr("Play"),
                         Rc::new(move |this, window, cx| {
                             this.search_menu = false;
                             this.open(path.clone(), this.chosen_by, window, cx);
@@ -3270,8 +3279,8 @@ impl Flick {
                         &mut entries,
                         tile("monitor"),
                         found.title.into(),
-                        Some(format!("On {}", found.server_name).into()),
-                        "Play",
+                        Some(trf("On {0}", &[&found.server_name]).into()),
+                        tr("Play"),
                         Rc::new(move |this, window, cx| {
                             this.search_menu = false;
                             this.open_remote_video(&server, &video, this.chosen_by, window, cx);
@@ -3283,7 +3292,7 @@ impl Flick {
                         }),
                     );
                 }
-                entries.push(heading("Online"));
+                entries.push(heading(tr("Online")));
                 // One state at a time, as in the command center.
                 let online = search_menu_online(
                     query,
@@ -3293,15 +3302,15 @@ impl Flick {
                 );
                 match online {
                     None => entries.push(note(
-                        "Type at least 3 characters to search online.".into(),
+                        tr("Type at least 3 characters to search online.").into(),
                         t.muted,
                     )),
                     Some(Online::Offer) => item(
                         &mut entries,
                         tile("search"),
-                        format!("Search online for “{query}”").into(),
+                        trf("Search online for “{0}”", &[&query]).into(),
                         None,
-                        "Search",
+                        tr("Search"),
                         Rc::new(|this, _, cx| this.search(cx)),
                     ),
                     Some(Online::Failed(reason)) => {
@@ -3309,15 +3318,16 @@ impl Flick {
                         item(
                             &mut entries,
                             tile("search"),
-                            "Try again".into(),
+                            tr("Try again").into(),
                             None,
-                            "Search",
+                            tr("Search"),
                             Rc::new(|this, _, cx| this.search(cx)),
                         );
                     }
-                    Some(Online::NoResults) => {
-                        entries.push(note("No videos found. Try another title.".into(), t.muted))
-                    }
+                    Some(Online::NoResults) => entries.push(note(
+                        tr("No videos found. Try another title.").into(),
+                        t.muted,
+                    )),
                     Some(Online::Searching(results) | Online::Found(results)) => {
                         let searching = matches!(online, Some(Online::Searching(_)));
                         // Found with some sources down: say which, beside
@@ -3329,9 +3339,9 @@ impl Flick {
                             .unwrap_or_default();
                         if !searching && !unavailable.is_empty() {
                             entries.push(note(
-                                format!(
-                                    "Unavailable sources: {}. Try again or paste a magnet link.",
-                                    unavailable.join(", ")
+                                trf(
+                                    "Unavailable sources: {0}. Try again or paste a magnet link.",
+                                    &[&unavailable.join(", ")],
                                 )
                                 .into(),
                                 t.muted,
@@ -3344,7 +3354,7 @@ impl Flick {
                                 tile("download"),
                                 result.name.clone().into(),
                                 Some(result_detail(result).into()),
-                                "Download",
+                                tr("Download"),
                                 Rc::new(move |this, _, cx| {
                                     this.search_menu = false;
                                     this.download_result(&source, cx);
@@ -3354,9 +3364,9 @@ impl Flick {
                         if searching {
                             entries.push(note(
                                 if results.is_empty() {
-                                    "Searching for videos online…".into()
+                                    tr("Searching for videos online…").into()
                                 } else {
-                                    "Still searching…".into()
+                                    tr("Still searching…").into()
                                 },
                                 t.muted,
                             ));
@@ -3542,17 +3552,17 @@ impl Flick {
         if !unavailable && !unverified && resume > 0. && duration > 0. {
             return (
                 Some((resume / duration).clamp(0., 1.) as f32),
-                format!("{} left", format_time(duration - resume)),
+                trf("{0} left", &[&format_time(duration - resume)]),
             );
         }
         let state = if unavailable {
-            "Unavailable"
+            tr("Unavailable")
         } else if unverified {
-            "Needs verification"
+            tr("Needs verification")
         } else if data.watched(path) {
-            "Watched"
+            tr("Watched")
         } else {
-            "Not started"
+            tr("Not started")
         };
         if duration > 0. {
             (None, format!("{state} · {}", format_time(duration)))
@@ -3649,7 +3659,7 @@ impl Flick {
         let p = path.clone();
         items.push((
             "play",
-            "Play",
+            tr("Play"),
             Rc::new(move |this, w, cx| {
                 if music {
                     this.play_song(&p, this.chosen_by, w, cx);
@@ -3662,7 +3672,7 @@ impl Flick {
         let restore_focus = menu.restore_focus.clone();
         items.push((
             "info",
-            "Edit Tags…",
+            tr("Edit Tags…"),
             Rc::new(move |this, w, cx| this.edit_tags(p.clone(), restore_focus.clone(), w, cx)),
         ));
         // While a local video plays, this one can follow it.
@@ -3670,20 +3680,20 @@ impl Flick {
             let p = path.clone();
             items.push((
                 "list",
-                "Play Next",
+                tr("Play Next"),
                 Rc::new(move |this, _, cx| {
                     this.queue.play_next(&p);
-                    this.show_status("Plays next");
+                    this.show_status(tr("Plays next"));
                     cx.notify();
                 }),
             ));
             let p = path.clone();
             items.push((
                 "list",
-                "Add to Queue",
+                tr("Add to Queue"),
                 Rc::new(move |this, _, cx| {
                     this.queue.add(&p);
-                    this.show_status("Added to the queue");
+                    this.show_status(tr("Added to the queue"));
                     cx.notify();
                 }),
             ));
@@ -3691,13 +3701,13 @@ impl Flick {
         let p = path.clone();
         items.push((
             "folder-open",
-            "Show in Folder",
+            tr("Show in Folder"),
             Rc::new(move |_, _, cx| cx.reveal_path(&p)),
         ));
         if music {
             items.push((
                 "x",
-                "Remove from Library",
+                tr("Remove from Library"),
                 Rc::new(move |this, _, cx| {
                     this.store.data.music.retain(|song| song.path != path);
                     this.rebuild_music();
@@ -3710,13 +3720,13 @@ impl Flick {
             items.push(if watched {
                 (
                     "eye-off",
-                    "Mark as Unwatched",
+                    tr("Mark as Unwatched"),
                     Rc::new(move |this, _, _| this.store.data.mark_unwatched(&p)),
                 )
             } else {
                 (
                     "check",
-                    "Mark as Watched",
+                    tr("Mark as Watched"),
                     Rc::new(move |this, _, _| this.store.data.mark_watched(&p)),
                 )
             });
@@ -3724,19 +3734,19 @@ impl Flick {
                 let p = path.clone();
                 items.push((
                     "x",
-                    "Remove from Continue Watching",
+                    tr("Remove from Continue Watching"),
                     Rc::new(move |this, _, _| this.store.data.dismiss_from_continue(&p)),
                 ));
             }
             let p = path.clone();
             items.push((
                 "x",
-                "Remove from Library",
+                tr("Remove from Library"),
                 Rc::new(move |this, w, cx| this.remove_library_video(p.clone(), w, cx)),
             ));
             items.push((
                 "x",
-                "Delete File…",
+                tr("Delete File…"),
                 Rc::new(move |this, w, cx| this.request_delete_video(path.clone(), w, cx)),
             ));
         }
@@ -3859,7 +3869,7 @@ impl Flick {
                 self.tinted_icon_button(
                     action_id(section, &path, FocusSlot::Remove),
                     "more-horizontal",
-                    "More Actions",
+                    tr("More Actions"),
                     size,
                     t.muted,
                     t.control_hover,
@@ -3893,7 +3903,7 @@ impl Flick {
             .child(compact(self.button(
                 action_id(section, path, FocusSlot::Remove),
                 None,
-                "Remove",
+                tr("Remove"),
                 false,
                 cx,
                 {
@@ -3904,7 +3914,7 @@ impl Flick {
             .child(compact(self.button(
                 action_id(section, path, FocusSlot::Delete),
                 None,
-                "Delete…",
+                tr("Delete…"),
                 false,
                 cx,
                 {
@@ -4410,7 +4420,7 @@ impl Flick {
                 })
                 .collect();
             page = page
-                .child(section_title(&t, "Continue Watching"))
+                .child(section_title(&t, tr("Continue Watching")))
                 .child(card_grid(cards, cols, gap))
                 .when(!remote_continuing.is_empty(), |d| {
                     d.child(div().h(px(if shown > 0 { 22. } else { 0. })))
@@ -4443,7 +4453,7 @@ impl Flick {
                     .text_size(t.font(12.))
                     .text_color(t.accent_text)
                     .cursor_pointer()
-                    .child(t.case("See All"))
+                    .child(t.case(tr("See All")))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.show_page(Page::Videos, window, cx)),
                     ),
@@ -4457,7 +4467,7 @@ impl Flick {
         page = page.child(
             h_flex()
                 .justify_between()
-                .child(section_title(&t, "Recently Added"))
+                .child(section_title(&t, tr("Recently Added")))
                 .children(see_all),
         );
         if added.is_empty() {
@@ -4489,9 +4499,9 @@ impl Flick {
         let filter = self.segmented(
             "video-filter",
             &[
-                (VideoFilter::All, "All"),
-                (VideoFilter::Unwatched, "Unwatched"),
-                (VideoFilter::InProgress, "In Progress"),
+                (VideoFilter::All, tr("All")),
+                (VideoFilter::Unwatched, tr("Unwatched")),
+                (VideoFilter::InProgress, tr("In Progress")),
             ],
             self.video_filter,
             cx,
@@ -4504,9 +4514,9 @@ impl Flick {
         let sort = self.segmented(
             "video-sort",
             &[
-                (Sort::Added, "Date Added"),
-                (Sort::Title, "Title"),
-                (Sort::Watched, "Last Watched"),
+                (Sort::Added, tr("Date Added")),
+                (Sort::Title, tr("Title")),
+                (Sort::Watched, tr("Last Watched")),
             ],
             view.sort,
             cx,
@@ -4518,7 +4528,7 @@ impl Flick {
         );
         let layout = self.segmented(
             "video-layout",
-            &[(false, "Grid"), (true, "List")],
+            &[(false, tr("Grid")), (true, tr("List"))],
             view.list,
             cx,
             |this, list, _, cx| {
@@ -4590,7 +4600,7 @@ impl Flick {
                     .child(self.button(
                         "all-shows",
                         Some("arrow-left"),
-                        "All Shows",
+                        tr("All Shows"),
                         false,
                         cx,
                         |this, _, cx| {
@@ -4608,7 +4618,7 @@ impl Flick {
                         div()
                             .text_size(t.font(12.))
                             .text_color(t.muted)
-                            .child(format!("{count} episodes · {watched} watched")),
+                            .child(trf("{0} episodes · {1} watched", &[&count, &watched])),
                     ),
             );
             let key = self.selected_show.as_deref().unwrap_or_default();
@@ -4643,11 +4653,13 @@ impl Flick {
                         range
                             .map(|index| {
                                 let (episode, path) = &episodes[index];
-                                let title = format!(
-                                    "Season {} · {} · {}",
-                                    episode.season,
-                                    episode.label(),
-                                    crate::model::file_title(path)
+                                let title = trf(
+                                    "Season {0} · {1} · {2}",
+                                    &[
+                                        &episode.season,
+                                        &episode.label(),
+                                        &crate::model::file_title(path),
+                                    ],
                                 );
                                 div()
                                     .h(cx.theme().font(88.))
@@ -4735,8 +4747,8 @@ impl Flick {
             .unwrap_or_default();
         let unwatched = self.library_ui_state.show_unwatched(&self.store.data, show);
         let detail = match unwatched {
-            0 => format!("{} episodes · all watched", show.episodes.len()),
-            n => format!("{} episodes · {n} unwatched", show.episodes.len()),
+            0 => trf("{0} episodes · all watched", &[&show.episodes.len()]),
+            n => trf("{0} episodes · {1} unwatched", &[&show.episodes.len(), &n]),
         };
         let id = show_id(show);
         let el = v_flex()
@@ -4814,7 +4826,7 @@ impl Flick {
                 self.button(
                     "empty-history-open",
                     Some("play"),
-                    "Open File…",
+                    tr("Open File…"),
                     true,
                     cx,
                     |this, w, cx| this.handle(Control::Open, w, cx),
@@ -4823,7 +4835,7 @@ impl Flick {
                 self.button(
                     "empty-history-browse",
                     Some("library"),
-                    "Browse All Videos",
+                    tr("Browse All Videos"),
                     true,
                     cx,
                     |this, w, cx| this.show_page(Page::Videos, w, cx),
@@ -4833,8 +4845,8 @@ impl Flick {
                 empty_state(
                     &t,
                     "history",
-                    "Nothing watched yet",
-                    "Videos you play appear here so you can pick up where you left off.",
+                    tr("Nothing watched yet"),
+                    tr("Videos you play appear here so you can pick up where you left off."),
                 )
                 .child(empty_actions([browse])),
             );
@@ -4905,11 +4917,11 @@ impl Flick {
         empty_state(
             t,
             "library",
-            "No videos in your library yet",
-            "Add videos or a folder, or drop them here.",
+            tr("No videos in your library yet"),
+            tr("Add videos or a folder, or drop them here."),
         )
         .child(empty_actions([
-            self.add_folder_button("empty-add-folder", "Add Folder…", true, cx),
+            self.add_folder_button("empty-add-folder", tr("Add Folder…"), true, cx),
             self.add_videos_button(cx),
         ]))
     }
@@ -4931,7 +4943,7 @@ impl Flick {
                     t,
                     glyph,
                     label,
-                    "Large folders can take a moment.",
+                    tr("Large folders can take a moment."),
                 ))
             }
             ImportShown::NothingFound(folder) => Some(
@@ -4939,12 +4951,12 @@ impl Flick {
                     t,
                     "circle-alert",
                     nothing_found(folder.as_deref()),
-                    SUPPORTED_MEDIA,
+                    tr("Flick looks for video and audio files, including in subfolders."),
                 )
                 .child(empty_actions([
                     self.add_folder_button(
                         "empty-choose-folder",
-                        "Choose Another Folder…",
+                        tr("Choose Another Folder…"),
                         true,
                         cx,
                     ),
@@ -4976,7 +4988,7 @@ impl Flick {
         self.button(
             "empty-add-videos",
             Some("plus"),
-            "Add Files…",
+            tr("Add Files…"),
             false,
             cx,
             |this, w, cx| this.handle(Control::AddVideos, w, cx),
@@ -4990,22 +5002,22 @@ impl Flick {
         let (title, detail) = match (query.is_empty(), self.video_filter) {
             (false, _) => (
                 format!("No videos match \u{201c}{query}\u{201d}"),
-                "Check the spelling, or find it online from the search field.",
+                tr("Check the spelling, or find it online from the search field."),
             ),
             (true, VideoFilter::Unwatched) => (
-                "Everything here has been watched".into(),
-                "Videos you haven't played to the end show under Unwatched.",
+                tr("Everything here has been watched").into(),
+                tr("Videos you haven't played to the end show under Unwatched."),
             ),
             (true, VideoFilter::InProgress) => (
-                "Nothing in progress".into(),
-                "Videos you've started and not finished show under In Progress.",
+                tr("Nothing in progress").into(),
+                tr("Videos you've started and not finished show under In Progress."),
             ),
-            (true, VideoFilter::All) => ("No matching videos".into(), ""),
+            (true, VideoFilter::All) => (tr("No matching videos").into(), ""),
         };
         empty_state(t, "library", title, detail).child(empty_actions([self.button(
             "empty-show-all",
             None,
-            "Show All Videos",
+            tr("Show All Videos"),
             false,
             cx,
             |this, _, cx| {
@@ -5027,12 +5039,12 @@ impl Flick {
                 t,
                 "library",
                 format!("No shows match \u{201c}{query}\u{201d}"),
-                "Check the spelling, or clear the search to see every show.",
+                tr("Check the spelling, or clear the search to see every show."),
             )
             .child(empty_actions([self.button(
                 "empty-clear-search",
                 None,
-                "Clear Search",
+                tr("Clear Search"),
                 false,
                 cx,
                 |this, _, cx| {
@@ -5050,12 +5062,12 @@ impl Flick {
         empty_state(
             t,
             "library",
-            "No shows yet",
-            "Episodes named like Show S01E02, Show 1x02, or Show/Season 1/02 appear here.",
+            tr("No shows yet"),
+            tr("Episodes named like Show S01E02, Show 1x02, or Show/Season 1/02 appear here."),
         )
         .child(empty_actions([self.add_folder_button(
             "empty-shows-folder",
-            "Add Folder…",
+            tr("Add Folder…"),
             false,
             cx,
         )]))
@@ -5069,8 +5081,8 @@ impl Flick {
             empty_state_with(
                 t,
                 glyph,
-                "Checking saved downloads…",
-                "Transfers from last time appear here once their files are checked.",
+                tr("Checking saved downloads…"),
+                tr("Transfers from last time appear here once their files are checked."),
             )
         };
         match view {
@@ -5090,26 +5102,26 @@ impl Flick {
                 } else {
                     icon("circle-alert", 40., t.muted).into_any_element()
                 },
-                "Downloads are unavailable",
+                tr("Downloads are unavailable"),
                 unavailable_text(message),
             )
             .child(empty_actions([self.retry_transfers_button(
                 "retry-transfers",
-                "Retry",
+                tr("Retry"),
                 *retrying,
                 cx,
             )])),
             DownloadsView::Empty => empty_state(
                 t,
                 "download",
-                "No transfers yet",
-                "Search for a video, paste a link, or share your own files.",
+                tr("No transfers yet"),
+                tr("Search for a video, paste a link, or share your own files."),
             )
             .child(empty_actions([
                 self.button(
                     "empty-paste-link",
                     Some("magnet"),
-                    "Paste Link",
+                    tr("Paste Link"),
                     true,
                     cx,
                     |this, w, cx| this.handle(Control::PasteMagnet, w, cx),
@@ -5117,7 +5129,7 @@ impl Flick {
                 self.button(
                     "empty-share",
                     Some("share-2"),
-                    "Share Files…",
+                    tr("Share Files…"),
                     false,
                     cx,
                     |this, w, cx| this.handle(Control::Share, w, cx),
@@ -5134,10 +5146,10 @@ impl Flick {
         let line =
             |text: &'static str| div().text_size(t.font(12.)).text_color(t.muted).child(text);
         match view {
-            DownloadsView::Reserved => Some(line("Checking saved downloads…").invisible()),
-            DownloadsView::Restoring => Some(line("Checking saved downloads…")),
+            DownloadsView::Reserved => Some(line(tr("Checking saved downloads…")).invisible()),
+            DownloadsView::Restoring => Some(line(tr("Checking saved downloads…"))),
             DownloadsView::Unavailable { .. } => None,
-            DownloadsView::Empty => Some(line("No transfers on this computer.")),
+            DownloadsView::Empty => Some(line(tr("No transfers on this computer."))),
         }
     }
 
@@ -5172,14 +5184,15 @@ impl Flick {
                     this.retry_transfers(cx);
                 }))
         };
-        let shown = if retrying { RETRYING } else { label };
+        let retry_label = tr("Retrying…");
+        let shown = if retrying { retry_label } else { label };
         // Both labels laid out with no height reserve the wider one's width.
         let room = |text: &'static str| div().h_0().invisible().child(t.case(text));
         let label = v_flex()
             .items_center()
             .child(t.case(shown))
             .child(room(label))
-            .child(room(RETRYING));
+            .child(room(retry_label));
         self.focusable(el.child(label), &id, None, t.radius, (0., 0.), cx)
     }
 
@@ -5246,7 +5259,10 @@ impl Flick {
                 notice(
                     &t,
                     false,
-                    format!("Checking files… {} · creating piece hashes", path.display()),
+                    trf(
+                        "Checking files… {0} · creating piece hashes",
+                        &[&path.display()],
+                    ),
                 )
                 .mb_3(),
             );
@@ -5266,8 +5282,11 @@ impl Flick {
         if let Some(magnet) = &self.shared_magnet {
             let magnet = magnet.clone();
             let ready = match &self.remote_ui.save_to.shared_on {
-                Some(name) => format!("Share link ready. {name} keeps sharing while it is on."),
-                None => "Share link ready. Keep Flick open while others download.".to_owned(),
+                Some(name) => trf(
+                    "Share link ready. {0} keeps sharing while it is on.",
+                    &[&name],
+                ),
+                None => tr("Share link ready. Keep Flick open while others download.").to_owned(),
             };
             page = page.child(
                 v_flex()
@@ -5276,12 +5295,12 @@ impl Flick {
                     .child(notice(&t, false, ready).child(self.button(
                         "copy-magnet",
                         Some("copy"),
-                        "Copy Magnet Link",
+                        tr("Copy Magnet Link"),
                         false,
                         cx,
                         move |this, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(magnet.clone()));
-                            this.show_status("Copied magnet link");
+                            this.show_status(tr("Copied magnet link"));
                             cx.notify();
                         },
                     )))
@@ -5315,10 +5334,9 @@ impl Flick {
                 message, retrying, ..
             } = &local
             {
-                page =
-                    page.child(notice(&t, true, unavailable_notice(message)).mb_4().child(
-                        self.retry_transfers_button("retry-transfers", "Retry", *retrying, cx),
-                    ));
+                page = page.child(notice(&t, true, unavailable_notice(message)).mb_4().child(
+                    self.retry_transfers_button("retry-transfers", tr("Retry"), *retrying, cx),
+                ));
             }
             if !self.downloads.is_empty() || remote_transfers {
                 // Pause All and Resume All cover every machine.
@@ -5335,14 +5353,14 @@ impl Flick {
                     h_flex()
                         .justify_between()
                         .mb_2()
-                        .child(section_title(&t, "Transfers"))
+                        .child(section_title(&t, tr("Transfers")))
                         .child(self.button(
                             "pause-all-transfers",
                             None,
                             if all_paused {
-                                "Resume All"
+                                tr("Resume All")
                             } else {
-                                "Pause All"
+                                tr("Pause All")
                             },
                             false,
                             cx,
@@ -5396,7 +5414,7 @@ impl Flick {
                 .text_size(t.font(12.))
                 .text_color(t.muted)
                 .child(icon("info", 14., t.muted))
-                .child("Transfers and sharing run only while Flick is open."),
+                .child(tr("Transfers and sharing run only while Flick is open.")),
         )
     }
 
@@ -5425,7 +5443,7 @@ impl Flick {
             actions = actions.child(self.button(
                 SharedString::from(format!("play-{id}")),
                 Some("play"),
-                "Play",
+                tr("Play"),
                 false,
                 cx,
                 move |this, w, cx| {
@@ -5452,7 +5470,7 @@ impl Flick {
             actions = actions.child(self.button(
                 SharedString::from(format!("watch-{id}")),
                 Some("play"),
-                "Watch Now",
+                tr("Watch Now"),
                 false,
                 cx,
                 move |this, w, cx| {
@@ -5468,7 +5486,7 @@ impl Flick {
             .child(self.button(
                 SharedString::from(format!("pause-{id}")),
                 Some(if paused { "play" } else { "pause" }),
-                if paused { "Resume" } else { "Pause" },
+                if paused { tr("Resume") } else { tr("Pause") },
                 false,
                 cx,
                 move |this, _, cx| {
@@ -5499,7 +5517,7 @@ impl Flick {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         // The menu opens where the button was clicked, so it needs the event.
-        self.icon_button(id, "more-horizontal", "More Actions", cx, |_, _, _| {})
+        self.icon_button(id, "more-horizontal", tr("More Actions"), cx, |_, _, _| {})
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.close_menus();
                 this.transfer_menu = Some(TransferMenu {
@@ -5529,12 +5547,12 @@ impl Flick {
         vec![
             (
                 "upload",
-                "Export .torrent…".into(),
+                tr("Export .torrent…").into(),
                 Rc::new(move |this, w, cx| this.export_torrent(export.clone(), w, cx)),
             ),
             (
                 "x",
-                "Remove · Keep Files".into(),
+                tr("Remove · Keep Files").into(),
                 Rc::new(move |this, _, cx| {
                     this.send(
                         ServiceCommand::Remove {
@@ -5547,7 +5565,7 @@ impl Flick {
             ),
             (
                 "x",
-                "Remove and Delete Files…".into(),
+                tr("Remove and Delete Files…").into(),
                 Rc::new(move |this, w, cx| {
                     this.remote_ui.save_to.delete = None;
                     this.delete_transfer = Some(delete.clone());
@@ -5568,12 +5586,12 @@ impl Flick {
         let t = cx.theme().clone();
         let complete = figures.verified == figures.total && figures.total > 0;
         let (state, color) = match figures.state {
-            RowState::Checking => ("Checking files…", t.accent),
-            RowState::Downloading => ("Downloading", t.accent),
-            RowState::Paused if complete => ("Complete · sharing paused", t.muted),
-            RowState::Paused => ("Paused", t.muted),
-            RowState::Seeding => ("Sharing", rgb(0x30b158)),
-            RowState::Error => ("Transfer failed", t.danger),
+            RowState::Checking => (tr("Checking files…"), t.accent),
+            RowState::Downloading => (tr("Downloading"), t.accent),
+            RowState::Paused if complete => (tr("Complete · sharing paused"), t.muted),
+            RowState::Paused => (tr("Paused"), t.muted),
+            RowState::Seeding => (tr("Sharing"), rgb(0x30b158)),
+            RowState::Error => (tr("Transfer failed"), t.danger),
         };
         let (done, total) = if figures.state == RowState::Checking {
             (figures.checked, figures.checking_total)
@@ -5637,18 +5655,15 @@ impl Flick {
                         progress * 100.
                     )),
             )
-            .child(
-                div()
-                    .text_size(t.font(12.))
-                    .text_color(t.muted)
-                    .child(format!(
-                        "Download {}/s · Upload {}/s · {} uploaded · {} peers",
-                        format_bytes(figures.download_bps),
-                        format_bytes(figures.upload_bps),
-                        format_bytes(figures.uploaded),
-                        figures.peers
-                    )),
-            )
+            .child(div().text_size(t.font(12.)).text_color(t.muted).child(trf(
+                "Download {0}/s · Upload {1}/s · {2} uploaded · {3} peers",
+                &[
+                    &format_bytes(figures.download_bps),
+                    &format_bytes(figures.upload_bps),
+                    &format_bytes(figures.uploaded),
+                    &figures.peers,
+                ],
+            )))
             .when_some(figures.error.clone(), |d, error| {
                 d.child(
                     div()
@@ -5688,7 +5703,7 @@ impl Flick {
             .filter(|machine| machine.server_id == delete.server_id)
             .flat_map(|machine| machine.transfers)
             .find(|row| row.id == delete.id)
-            .map_or_else(|| "This transfer".to_owned(), |row| row.name);
+            .map_or_else(|| tr("This transfer").to_owned(), |row| row.name);
         Some(PendingDelete {
             name,
             files: delete.confirm.clone(),
@@ -5849,13 +5864,13 @@ impl Flick {
         if let Some(message) = pending.changed.clone() {
             body.push(
                 div()
-                    .child(format!("{message} The list below is the current one."))
+                    .child(trf("{0} The list below is the current one.", &[&message]))
                     .into_any_element(),
             );
         }
         body.push(
             div()
-                .child("The transfer stops and these files are permanently deleted. This cannot be undone.")
+                .child(tr("The transfer stops and these files are permanently deleted. This cannot be undone."))
                 .into_any_element(),
         );
         body.push(files.into_any_element());
@@ -5863,7 +5878,7 @@ impl Flick {
             div()
                 .text_size(t.font(12.))
                 .text_color(t.muted)
-                .child("Other files and folders are kept.")
+                .child(tr("Other files and folders are kept."))
                 .into_any_element(),
         );
         let actions = h_flex()
@@ -5871,7 +5886,11 @@ impl Flick {
             .justify_end()
             .child(self.dialog_button(
                 TRANSFER_DELETE_CANCEL,
-                if pending.sending { "Close" } else { "Cancel" },
+                if pending.sending {
+                    tr("Close")
+                } else {
+                    tr("Cancel")
+                },
                 false,
                 motion,
                 cx,
@@ -5882,9 +5901,9 @@ impl Flick {
                 self.dialog_button(
                     TRANSFER_DELETE_CONFIRM,
                     if pending.sending {
-                        "Deleting…"
+                        tr("Deleting…")
                     } else {
-                        "Delete Files"
+                        tr("Delete Files")
                     },
                     false,
                     motion,
@@ -5896,7 +5915,7 @@ impl Flick {
         dialog(
             &t,
             "transfer-delete-overlay",
-            "Delete Files?",
+            tr("Delete Files?"),
             body,
             actions,
             motion,
@@ -5912,10 +5931,9 @@ impl Flick {
             Some("magnet"),
             torrent.name.clone(),
             Some(
-                format!(
-                    "{} files · {} · choose what to download",
-                    torrent.files.len(),
-                    format_bytes(total)
+                trf(
+                    "{0} files · {1} · choose what to download",
+                    &[&torrent.files.len(), &format_bytes(total)],
                 )
                 .into(),
             ),
@@ -5961,15 +5979,15 @@ impl Flick {
                     &t,
                     Some("folder-open"),
                     if self.offers_save_to(crate::remote_client::Sheet::Torrent) {
-                        "Folder"
+                        tr("Folder")
                     } else {
-                        "Save to"
+                        tr("Save to")
                     },
                     None,
                     self.button(
                         "choose-destination",
                         None,
-                        "Choose…",
+                        tr("Choose…"),
                         false,
                         cx,
                         |this, w, cx| this.choose_download_folder(w, cx),
@@ -5979,7 +5997,7 @@ impl Flick {
                 .into_any_element(),
         );
         v_flex()
-            .child(section_title(&t, "New Download"))
+            .child(section_title(&t, tr("New Download")))
             .child(group(&t, rows))
             .child(
                 h_flex()
@@ -5989,7 +6007,7 @@ impl Flick {
                     .child(self.button(
                         "cancel-download",
                         None,
-                        "Cancel",
+                        tr("Cancel"),
                         false,
                         cx,
                         |this, _, cx| {
@@ -6000,12 +6018,13 @@ impl Flick {
                     .child(self.button(
                         "confirm-download",
                         Some("download"),
-                        "Download Selected",
+                        tr("Download Selected"),
                         true,
                         cx,
                         |this, _, cx| {
                             if this.selected_files.is_empty() {
-                                this.error = Some("Select at least one file to download.".into());
+                                this.error =
+                                    Some(tr("Select at least one file to download.").into());
                                 cx.notify();
                                 return;
                             }
@@ -6233,21 +6252,23 @@ pub(super) fn card_grid(cards: Vec<AnyElement>, cols: usize, gap: f32) -> Div {
 /// Where an online result comes from and how it downloads.
 pub(super) fn result_detail(result: &flick_torrent::catalog::SearchResult) -> String {
     if result.archive_id.is_some() {
-        format!(
-            "{} · Downloads over HTTPS · choose files first",
-            result.source
+        trf(
+            "{0} · Downloads over HTTPS · choose files first",
+            &[&result.source],
         )
     } else if result.torrent_url.is_some() {
-        format!(
-            "{} · File sizes are shown before downloading",
-            result.source
+        trf(
+            "{0} · File sizes are shown before downloading",
+            &[&result.source],
         )
     } else {
-        format!(
-            "{} · {} · {} seeders",
-            result.source,
-            format_bytes(result.size_bytes),
-            result.seeders
+        trf(
+            "{0} · {1} · {2} seeders",
+            &[
+                &result.source,
+                &format_bytes(result.size_bytes),
+                &result.seeders,
+            ],
         )
     }
 }
@@ -6321,12 +6342,6 @@ fn empty_actions(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
         .children(buttons)
 }
 
-/// Where Flick looks for videos, for "nothing found" messages.
-/// Retry's label while a retry checks.
-const RETRYING: &str = "Retrying…";
-
-const SUPPORTED_MEDIA: &str = "Flick looks for video and audio files, including in subfolders.";
-
 /// Why this computer's downloads are unavailable, as a sentence, without
 /// the "Downloads are unavailable" the heading or notice already says.
 fn unavailable_reason(message: &str) -> String {
@@ -6340,12 +6355,15 @@ fn unavailable_reason(message: &str) -> String {
     .find_map(|prefix| message.strip_prefix(prefix))
     .unwrap_or(message)
     .trim();
+    if message == "startup timed out." {
+        return tr("Startup timed out.").to_owned();
+    }
     let mut chars = message.chars();
     let sentence = match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
-        None => "The transfer service didn't start".to_owned(),
+        None => tr("The transfer service didn't start").to_owned(),
     };
-    if sentence.ends_with(['.', '!', '?']) {
+    if sentence.ends_with(['.', '!', '?', '。', '！', '？']) {
         sentence
     } else {
         format!("{sentence}.")
@@ -6367,7 +6385,9 @@ fn unavailable_hint(message: &str) -> Option<&'static str> {
     ACCESS
         .iter()
         .any(|word| message.contains(word))
-        .then_some("Check that Flick can read and write its download and data folders, then retry.")
+        .then_some(tr(
+            "Check that Flick can read and write its download and data folders, then retry.",
+        ))
 }
 
 /// The banner a service event's error raises, if any. A failed startup
@@ -6414,14 +6434,17 @@ fn unavailable_text(message: &str) -> String {
 
 /// A notice's whole line: what's wrong, why, and any folder advice.
 fn unavailable_notice(message: &str) -> String {
-    format!("Downloads are unavailable. {}", unavailable_text(message))
+    trf(
+        "Downloads are unavailable. {0}",
+        &[&unavailable_text(message)],
+    )
 }
 
 /// "Adding files from Holiday 2024…".
 fn adding_label(folder: Option<&str>) -> String {
     match folder {
-        Some(folder) => format!("Adding files from {folder}…"),
-        None => "Adding files…".into(),
+        Some(folder) => trf("Adding files from {0}…", &[&folder]),
+        None => tr("Adding files…").into(),
     }
 }
 
