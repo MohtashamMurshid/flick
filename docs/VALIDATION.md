@@ -6,6 +6,17 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Drawing under Xvfb, and the Linux AT-SPI check passing, on 2026-12-01
+
+From CI on `82d22a3` (packaging workflow run 46471368228), whose artifacts were downloaded and looked at.
+
+- **Linux AT-SPI check: passed.** It opened Settings through AT-SPI's click action without the pointer moving: the step's artifact has the before-click and end captures, and no after-click capture, which the script takes only when Settings doesn't appear. Before GPUI's fix (FLICK_PATCH.md item 8), Flick drew one frame and then nothing until input. A MapNotify that x11rb read while GPUI waited for a reply sat in x11rb's queue, the socket's read source never fired for it, and the window's refresh loop never started.
+- **X11 shared textures.** The first capture, 1.27 s into playback and before any input, shows the test pattern playing, upright, in its colors, with the player's controls over it. On `e01d01f`, before the fix, the same capture was entirely black.
+- **Linux CPU comparison.** It played on Wayland, then on X11 under Xvfb, but stopped while placing VLC's X11 window: `xdotool search` exits 1 until the window exists, and under `pipefail` that ended the script before it wrote the tables. Fixed; the next run reports both.
+- **Windows.** Two failures:
+  - The BD-J jar build found the runner's `ant` as a Chocolatey shim, with no `lib/ant-launcher.jar` beside it. The script now uses `ANT_HOME`, an `ant` whose home has the launcher, or its pinned download. Under PowerShell 7.4.6 on macOS, with a fake shim on `PATH`, it fell back to the download and built both jars.
+  - The recovery test counted every result ahead of recovery and found 9,663 on Windows. Once the offline folder exists, the other files become Missing, which is as urgent as recovery and shares its lane; on Windows, recovery comes from the reconcile scan among them. The test now counts only the Unavailable results it guards against.
+
 ### Orca and NVDA in CI, and announcements on Windows and Linux, on 2026-12-01
 
 On the Mac mini (Apple M6, macOS 27.2, screen locked), branch `t3/screen-readers-ci` from `82d22a3`, Rust 1.99.0. **Nothing ran on Linux or Windows, and no screen reader spoke**: the new CI steps run for the first time when the branch is pushed. Nothing was heard. The Mac's output stayed muted, Flick ran with `FLICK_AUDIO=null` and saved mute, and neither Orca nor NVDA was started here.

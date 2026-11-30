@@ -163,7 +163,9 @@ if command -v Xvfb > /dev/null && command -v xdotool > /dev/null; then
   place() {
     local window=''
     for _ in $(seq 40); do
-      window=$(DISPLAY=:98 xdotool search --onlyvisible --pid "$1" 2> /dev/null | head -n 1)
+      # xdotool exits 1 until the window exists, which pipefail would turn
+      # into the end of the script.
+      window=$({ DISPLAY=:98 xdotool search --onlyvisible --pid "$1" 2> /dev/null || true; } | head -n 1)
       [ -n "$window" ] && break
       sleep 0.25
     done
