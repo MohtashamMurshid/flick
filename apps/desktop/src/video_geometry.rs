@@ -244,6 +244,9 @@ pub mod mac {
         stage: *mut AnyObject,
         clip: *mut AnyObject,
         pub video: *mut AnyObject,
+        /// A layer inside the AVPlayerLayer that covers its picture, sized
+        /// with it: deinterlaced frames. Null when there is none.
+        overlay: Cell<*mut AnyObject>,
         shown: Cell<Option<(CGRect, f64, VideoSize, Geometry)>>,
     }
 
@@ -269,6 +272,7 @@ pub mod mac {
                         stage,
                         clip,
                         video,
+                        overlay: Cell::new(std::ptr::null_mut()),
                         shown: Cell::new(None),
                     }
                 }
@@ -277,6 +281,57 @@ pub mod mac {
 
         pub fn root(&self) -> *mut AnyObject {
             self.stage
+        }
+
+        /// Puts `overlay` over the picture, inside the AVPlayerLayer, so it
+        /// takes the same place, transform, and filters; null removes it.
+        /// The caller keeps `overlay` alive while it is set.
+        pub fn set_overlay(&self, overlay: *mut AnyObject) {
+            let old = self.overlay.replace(overlay);
+            autoreleasepool(|_| {
+                // SAFETY: main-thread Core Animation transaction and live
+                // layers.
+                unsafe {
+                    let transaction = class!(CATransaction);
+                    let _: () = msg_send![transaction, begin];
+                    let _: () = msg_send![transaction, setDisableActions: true];
+                    if !old.is_null() && old != overlay {
+                        let _: () = msg_send![old, removeFromSuperlayer];
+                    }
+                    if !overlay.is_null() {
+                        let _: () = msg_send![self.video, addSublayer: overlay];
+                        self.fit_overlay();
+                    }
+                    let _: () = msg_send![transaction, commit];
+                }
+            });
+        }
+
+        /// Sizes the overlay as the AVPlayerLayer shows its picture.
+        ///
+        /// # Safety
+        /// Called on the main thread inside a transaction.
+        unsafe fn fit_overlay(&self) {
+            let overlay = self.overlay.get();
+            if overlay.is_null() {
+                return;
+            }
+            // SAFETY: guaranteed by the caller; the layers are live.
+            unsafe {
+                let bounds: CGRect = msg_send![self.video, bounds];
+                let gravity: *mut AnyObject = msg_send![self.video, videoGravity];
+                let resize: bool = msg_send![
+                    gravity,
+                    isEqualToString: crate::av_engine::mac::ns_string("AVLayerVideoGravityResize")
+                ];
+                let contents = crate::av_engine::mac::ns_string(if resize {
+                    "resize"
+                } else {
+                    "resizeAspect"
+                });
+                let _: () = msg_send![overlay, setFrame: bounds];
+                let _: () = msg_send![overlay, setContentsGravity: contents];
+            }
         }
 
         /// Places the main stage in its current host and applies the layout.
@@ -402,6 +457,7 @@ pub mod mac {
                     let _: () = msg_send![self.video, setPosition: position];
                     let _: () = msg_send![self.video, setAffineTransform: transform];
                     let _: () = msg_send![self.video, setVideoGravity: gravity];
+                    self.fit_overlay();
                     let _: () = msg_send![transaction, commit];
                 }
             });

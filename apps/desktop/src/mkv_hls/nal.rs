@@ -233,6 +233,8 @@ pub struct Order {
     pub poc_type: u32,
     pub poc_lsb_bits: u32,
     pub frame_mbs_only: bool,
+    /// H.264: frames can code macroblock pairs as fields (MBAFF).
+    pub mbaff: bool,
 }
 
 pub fn h264_sps(nal: &[u8]) -> Result<Picture> {
@@ -300,9 +302,7 @@ pub fn h264_sps(nal: &[u8]) -> Result<Picture> {
     let width_mbs = b.ue()? + 1;
     let height_units = b.ue()? + 1;
     let frame_mbs_only = b.bit()?;
-    if !frame_mbs_only {
-        b.bit()?; // mb_adaptive_frame_field
-    }
+    let mbaff = !frame_mbs_only && b.bit()?;
     b.bit()?; // direct_8x8_inference
     let field_factor = if frame_mbs_only { 1 } else { 2 };
     let mut width = width_mbs * 16;
@@ -366,6 +366,7 @@ pub fn h264_sps(nal: &[u8]) -> Result<Picture> {
             poc_type,
             poc_lsb_bits,
             frame_mbs_only,
+            mbaff,
         },
     })
 }
@@ -597,6 +598,7 @@ pub fn hevc_sps(nal: &[u8]) -> Result<HevcSps> {
                 poc_type: 0,
                 poc_lsb_bits,
                 frame_mbs_only: true,
+                mbaff: false,
             },
         },
         profile_tier_level,
@@ -778,9 +780,16 @@ pub fn sample(codec: Codec, sets: &ParameterSets, data: &[u8], annexb: bool) -> 
 /// Whether an H.264 slice codes one field rather than a frame, under an
 /// SPS with these picture order fields. MP4 keeps a frame's two fields in
 /// one sample, where transport streams can carry each in its own packet.
+#[cfg(test)]
 pub fn h264_field(order: &Order, slice: &[u8]) -> Result<bool> {
+    Ok(h264_slice_field(order, slice)?.is_some())
+}
+
+/// For an H.264 slice that codes one field: whether it is the bottom field,
+/// and its `frame_num`, which both fields of a frame share.
+pub fn h264_slice_field(order: &Order, slice: &[u8]) -> Result<Option<(bool, u32)>> {
     if order.frame_mbs_only {
-        return Ok(false);
+        return Ok(None);
     }
     let rbsp = rbsp(&slice[..slice.len().min(32)]);
     let mut b = Bits::new(rbsp.get(1..).context("Empty slice")?);
@@ -790,8 +799,12 @@ pub fn h264_field(order: &Order, slice: &[u8]) -> Result<bool> {
     if order.separate_planes {
         b.skip(2)?;
     }
-    b.skip(order.frame_num_bits as usize)?;
-    b.bit()
+    let frame_num = b.u(order.frame_num_bits)?;
+    Ok(if b.bit()? {
+        Some((b.bit()?, frame_num))
+    } else {
+        None
+    })
 }
 
 /// Picture parameter set fields slice headers depend on.

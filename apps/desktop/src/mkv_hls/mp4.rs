@@ -12,6 +12,8 @@ pub struct Video {
     pub height: u16,
     pub pixel_aspect: Option<(u32, u32)>,
     pub frame_ns: Option<u64>,
+    /// Interlaced: whether the top field comes first.
+    pub fields: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -264,7 +266,26 @@ fn video_entry(b: &mut Boxes, video: &Video) {
             b"avc1" => b.atom(b"avcC", |b| b.bytes(&video.config)),
             b"av01" => b.atom(b"av1C", |b| b.bytes(&video.config)),
             b"vp09" => b.full(b"vpcC", 1, 0, |b| b.bytes(&video.config)),
+            // MPEG-2 video (Main profile, as FFmpeg tags any MPEG-2) with
+            // the sequence header and its extensions.
+            b"mp4v" => b.full(b"esds", 0, 0, |b| {
+                b.descriptor(3, |b| {
+                    b.u16(1);
+                    b.zero(1);
+                    b.descriptor(4, |b| {
+                        b.bytes(&[0x61, 0x11]);
+                        b.zero(11);
+                        b.descriptor(5, |b| b.bytes(&video.config));
+                    });
+                    b.descriptor(6, |b| b.bytes(&[2]));
+                });
+            }),
             _ => unreachable!(),
+        }
+        // Two fields, in time order: CoreMedia's TemporalTopFirst (1) or
+        // TemporalBottomFirst (6), as FFmpeg writes them.
+        if let Some(top_first) = video.fields {
+            b.atom(b"fiel", |b| b.bytes(&[2, if top_first { 1 } else { 6 }]));
         }
         if let Some((horizontal, vertical)) = video.pixel_aspect {
             b.atom(b"pasp", |b| {
@@ -614,6 +635,7 @@ mod tests {
             height: 180,
             pixel_aspect: None,
             frame_ns: None,
+            fields: None,
         };
         let audio = Audio {
             codec: *codec,

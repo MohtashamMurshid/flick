@@ -120,12 +120,14 @@ impl Zoom {
     }
 }
 
-/// Deinterlacing, as in VLC's Deinterlace menu.
+/// Deinterlacing, as in VLC's Deinterlace menu. Automatic, as VLC's is,
+/// unless the user turns it off or chooses a filter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Deinterlace {
-    #[default]
     Off,
-    /// Only frames flagged as interlaced, with libmpv's choice of filter.
+    /// Only video flagged as interlaced: libmpv's choice of filter, or on
+    /// AVFoundation, VLC's default method on the GPU (`av_deinterlace`).
+    #[default]
     Auto,
     /// The GPU's own deinterlacer, [`GPU_DEINTERLACER`]; only with GPU
     /// decoding.
@@ -652,9 +654,10 @@ impl VideoAdjust {
     }
 
     /// The colors and effects Core Image can apply alongside layer geometry.
-    /// Deinterlacing, 360°, the puzzle, and other effects use libmpv.
+    /// A chosen deinterlacing filter, 360°, the puzzle, and other effects
+    /// use libmpv; automatic deinterlacing works on AVFoundation too.
     pub fn layer_filters(&self) -> Option<Vec<LayerFilter>> {
-        if self.deinterlace != Deinterlace::Off || self.view360.is_some() || self.puzzle.is_some() {
+        if self.deinterlace.filter().is_some() || self.view360.is_some() || self.puzzle.is_some() {
             return None;
         }
         let filter = |name, inputs: &[(&'static str, f64)]| LayerFilter {
@@ -1121,8 +1124,10 @@ mod tests {
         assert_eq!(adjust.layer_filters(), None);
         adjust.toggle_effect(Effect::Wave);
 
-        adjust.deinterlace = Deinterlace::Auto;
+        adjust.deinterlace = Deinterlace::Yadif;
         assert_eq!(adjust.layer_filters(), None);
+        adjust.deinterlace = Deinterlace::Auto;
+        assert_eq!(adjust.layer_filters().unwrap().len(), 2);
         adjust.deinterlace = Deinterlace::Off;
         adjust.toggle_view360();
         assert_eq!(adjust.layer_filters(), None);
@@ -1206,7 +1211,8 @@ mod tests {
         let properties = adjust.properties(software());
         for (name, value) in [
             ("video-aspect-override", "no"),
-            ("deinterlace", "no"),
+            // Interlaced video is deinterlaced by default, as in VLC.
+            ("deinterlace", "auto"),
             ("video-unscaled", "no"),
             ("panscan", "0"),
             ("video-zoom", "0"),

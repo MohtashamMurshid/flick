@@ -19,8 +19,10 @@ mod flv;
 mod frames;
 mod matroska;
 mod mp4;
+mod mpeg2;
 mod nal;
 mod packets;
+mod ps;
 mod subtitles;
 mod ts;
 
@@ -884,7 +886,21 @@ pub fn remuxes(path: &std::path::Path) -> bool {
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "mkv" | "webm" | "ts" | "m2ts" | "mts" | "m2t" | "tp" | "trp" | "avi" | "flv"
+                "mkv"
+                    | "webm"
+                    | "ts"
+                    | "m2ts"
+                    | "mts"
+                    | "m2t"
+                    | "tp"
+                    | "trp"
+                    | "avi"
+                    | "flv"
+                    | "mpg"
+                    | "mpeg"
+                    | "m2p"
+                    | "vob"
+                    | "mod"
             )
         })
 }
@@ -917,6 +933,14 @@ impl Local {
             }
             "flv" => {
                 let (demux, description) = flv::Flv::open(path)?;
+                Self::Packets(Box::new(packets::Remux::new(
+                    description,
+                    Box::new(demux),
+                    size,
+                )?))
+            }
+            "mpg" | "mpeg" | "m2p" | "vob" | "mod" => {
+                let (demux, description) = ps::Ps::open(path)?;
                 Self::Packets(Box::new(packets::Remux::new(
                     description,
                     Box::new(demux),
@@ -974,6 +998,14 @@ impl Local {
         match self {
             Self::Mkv(mkv) => mkv.fps(),
             Self::Packets(remux) => remux.fps(),
+        }
+    }
+
+    /// Whether the video is interlaced and AVPlayer gets it as fields.
+    pub fn interlaced(&self) -> bool {
+        match self {
+            Self::Mkv(_) => false,
+            Self::Packets(remux) => remux.interlaced(),
         }
     }
 
@@ -1115,6 +1147,7 @@ fn video(track: &TrackEntry, first: &[u8]) -> Result<Video> {
         height,
         pixel_aspect: (horizontal != vertical).then_some((horizontal, vertical)),
         frame_ns: track.default_duration().map(std::num::NonZeroU64::get),
+        fields: None,
     })
 }
 

@@ -453,6 +453,8 @@ impl Avi {
                 sets: avi.sets.clone(),
                 annexb,
                 frame_ns: Some((frame * NS) as u64),
+                sequence: None,
+                fields: None,
             },
             audio,
             subtitle_tracks: Vec::<Track>::new(),

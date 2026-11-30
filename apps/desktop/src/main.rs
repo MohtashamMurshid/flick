@@ -11,6 +11,8 @@ mod audio_dsp;
 mod audio_tap;
 #[cfg(any(target_os = "macos", test))]
 mod audio_transcode;
+#[cfg(target_os = "macos")]
+mod av_deinterlace;
 mod av_engine;
 mod awake;
 mod benchmark;

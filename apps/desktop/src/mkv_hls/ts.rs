@@ -12,6 +12,7 @@
 //! from any segment gives the same times.
 
 use super::frames::Framing;
+use super::mpeg2;
 use super::nal::{self, Codec, ParameterSets};
 use super::packets::{
     AudioFormat, AudioStream, Demux, Description, Read, Stamp, Unit, VideoCodec, VideoStream,
@@ -30,15 +31,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const SYNC: u8 = 0x47;
-const CLOCK: i64 = 90_000;
-const NS: i64 = 1_000_000_000;
+pub(super) const CLOCK: i64 = 90_000;
+pub(super) const NS: i64 = 1_000_000_000;
 /// A jump in decode time beyond these starts a new epoch.
 const JUMP_FORWARD: i64 = 10 * CLOCK;
 const JUMP_BACK: i64 = CLOCK;
 /// Video PES bytes kept for finding the picture type and parameter sets.
 const HEAD: usize = 8192;
 /// Segments are at least this long, in ns.
-const SEGMENT: i64 = 4 * NS;
+pub(super) const SEGMENT: i64 = 4 * NS;
 /// A PES larger than this is damage, not a picture.
 const MAX_PES: usize = 32 * 1024 * 1024;
 
@@ -296,7 +297,8 @@ pub fn pmt(section: &[u8]) -> Vec<Es> {
         let kind = match (stream_type, hdmv) {
             (0x1b, _) => Kind::Video(VideoCodec::H264),
             (0x24, _) => Kind::Video(VideoCodec::Hevc),
-            (0x01 | 0x02, _) => Kind::OtherVideo("mpeg2video"),
+            // MPEG-1 video is refused once its sequence header is read.
+            (0x01 | 0x02, _) => Kind::Video(VideoCodec::Mpeg2),
             (0x10, _) => Kind::OtherVideo("mpeg4"),
             (0xea, _) => Kind::OtherVideo("vc1"),
             (0x20, _) | (0x91, true) => continue, // MVC views, interactive graphics
@@ -334,7 +336,7 @@ pub fn pmt(section: &[u8]) -> Vec<Es> {
 }
 
 /// A PES header's payload offset, PTS and DTS.
-fn pes_header(data: &[u8]) -> Option<(usize, Option<i64>, Option<i64>)> {
+pub(super) fn pes_header(data: &[u8]) -> Option<(usize, Option<i64>, Option<i64>)> {
     if data.len() < 9 || data[..3] != [0, 0, 1] {
         return None;
     }
@@ -435,7 +437,7 @@ fn unwrap(raw: i64, reference: i64) -> i64 {
         }
 }
 
-fn ticks_ns(ticks: i64) -> i64 {
+pub(super) fn ticks_ns(ticks: i64) -> i64 {
     let scaled = i128::from(ticks) * 100_000;
     ((scaled + scaled.signum() * 4) / 9) as i64
 }
@@ -453,6 +455,11 @@ pub struct Timing {
 }
 
 impl Timing {
+    /// The output time in ns of an unwrapped time in `epoch`.
+    pub(super) fn output(&self, epoch: usize, unwrapped: i64) -> i64 {
+        ticks_ns(unwrapped + self.epochs[epoch].1)
+    }
+
     fn epoch(&self, pid: u16, offset: u64) -> usize {
         self.switches
             .get(&pid)
@@ -462,7 +469,7 @@ impl Timing {
 
     /// The output time in ns of `raw` on `pid` at `offset`. Subtitles
     /// follow the video's epochs.
-    fn ns(&self, pid: u16, offset: u64, raw: i64) -> i64 {
+    pub(super) fn ns(&self, pid: u16, offset: u64, raw: i64) -> i64 {
         let pid = if pid == self.video || self.switches.contains_key(&pid) {
             pid
         } else {
@@ -480,7 +487,7 @@ struct Epoch {
 }
 
 #[derive(Default)]
-struct Clock {
+pub(super) struct Clock {
     epochs: Vec<Epoch>,
     streams: HashMap<u16, (usize, i64)>,
     switches: HashMap<u16, Vec<u64>>,
@@ -489,7 +496,7 @@ struct Clock {
 impl Clock {
     /// The epoch and unwrapped PTS of a PES, from its decode time `check`
     /// (its PTS when there is no DTS).
-    fn observe(&mut self, pid: u16, offset: u64, check: i64, pts: i64) -> (usize, i64) {
+    pub(super) fn observe(&mut self, pid: u16, offset: u64, check: i64, pts: i64) -> (usize, i64) {
         if self.epochs.is_empty() {
             self.epochs.push(Epoch {
                 reference: check,
@@ -539,7 +546,7 @@ impl Clock {
 
     /// Lays the epochs end to end from zero: the timing, and where the
     /// last ends in ticks.
-    fn timing(self, video: u16, frame: i64) -> (Timing, i64) {
+    pub(super) fn timing(self, video: u16, frame: i64) -> (Timing, i64) {
         let mut epochs = Vec::with_capacity(self.epochs.len());
         let mut end = 0;
         for epoch in &self.epochs {
@@ -639,6 +646,9 @@ struct VideoPes {
 struct Key {
     offset: u64,
     epoch: usize,
+    /// The earliest presentation time in its group of pictures: the
+    /// keyframe's own, or for MPEG-2's open GOPs, that of the B frames
+    /// shown before the I frame, which the segment keeps.
     pts: i64,
 }
 
@@ -665,13 +675,23 @@ struct Scan {
     roles: HashMap<u16, Role>,
     clock: Clock,
     video: Option<VideoPes>,
-    codec: Option<Codec>,
+    codec: Option<VideoCodec>,
     keys: Vec<Key>,
     sets: ParameterSets,
     /// H.264 picture order fields, once an SPS says pictures can be
     /// fields, to look for field-coded pictures.
     interlaced: Option<nal::Order>,
     fields: bool,
+    /// The H.264 first field waiting for its second: its parity (bottom)
+    /// and frame number.
+    open_field: Option<(bool, u32)>,
+    /// Frames whose fields came top first, and bottom first.
+    field_order: (u32, u32),
+    /// MPEG-2: the first sequence header, the first pictures, and the
+    /// first field waiting for its second (structure, temporal reference).
+    sequence: Option<mpeg2::Sequence>,
+    pictures: Vec<mpeg2::Picture>,
+    open_picture: Option<(u8, u16)>,
     first_pts: Vec<i64>,
     audio: Vec<AudioScan>,
     /// The first PES the scan timed: packets before the program map was
@@ -740,8 +760,7 @@ impl Scan {
             .find(|es| matches!(es.kind, Kind::Video(_) | Kind::OtherVideo(_)))
             .context("Missing video")?;
         let codec = match &video.kind {
-            Kind::Video(VideoCodec::H264) => Codec::H264,
-            Kind::Video(VideoCodec::Hevc) => Codec::Hevc,
+            Kind::Video(codec) => *codec,
             Kind::OtherVideo(name) => bail!("Unsupported video codec {name}"),
             _ => unreachable!(),
         };
@@ -792,11 +811,6 @@ impl Scan {
                 self.clock
                     .observe(packet.pid, offset, dts.unwrap_or(pts), pts)
             });
-            if let Some((0, pts)) = stamp
-                && self.first_pts.len() < 64
-            {
-                self.first_pts.push(pts);
-            }
             self.video = Some(VideoPes {
                 offset,
                 stamp,
@@ -819,7 +833,11 @@ impl Scan {
 
     /// Decides whether the PES in progress is a keyframe, once its head is
     /// long enough or it has ended.
-    fn finish_video(&mut self, codec: Codec, ended: bool) {
+    fn finish_video(&mut self, codec: VideoCodec, ended: bool) {
+        let Some(codec) = codec.nal() else {
+            self.finish_mpeg2(ended);
+            return;
+        };
         let Some(pes) = &mut self.video else {
             return;
         };
@@ -831,14 +849,37 @@ impl Scan {
         if key.is_none() && pes.head.len() < HEAD {
             return;
         }
+        // A frame's second field, in its own packet: never a keyframe, and
+        // timed by the first.
+        let mut second = false;
         if let Some(order) = &self.interlaced
             && let Some(slice) = nal::units(&pes.head).find(|unit| codec.is_slice(codec.kind(unit)))
         {
-            self.fields |= nal::h264_field(order, slice).unwrap_or(false);
+            let field = nal::h264_slice_field(order, slice).ok().flatten();
+            second = field.is_some_and(|(bottom, number)| {
+                self.open_field
+                    .is_some_and(|(open, at)| open != bottom && at == number)
+            });
+            if second && let Some((bottom, _)) = self.open_field {
+                self.fields = true;
+                if bottom {
+                    self.field_order.1 += 1;
+                } else {
+                    self.field_order.0 += 1;
+                }
+            }
+            self.open_field = field.filter(|_| !second);
         }
         pes.done = true;
         pes.head = Vec::new();
+        if !second
+            && let Some((0, pts)) = pes.stamp
+            && self.first_pts.len() < 64
+        {
+            self.first_pts.push(pts);
+        }
         if key == Some(true)
+            && !second
             && let Some((epoch, pts)) = pes.stamp
         {
             self.keys.push(Key {
@@ -856,6 +897,63 @@ impl Scan {
             {
                 self.interlaced = Some(picture.order);
             }
+        }
+    }
+
+    /// MPEG-2: keyframes are I frames after a sequence header has been
+    /// seen; their groups start at their earliest picture.
+    fn finish_mpeg2(&mut self, ended: bool) {
+        let Some(pes) = &mut self.video else {
+            return;
+        };
+        if pes.done {
+            return;
+        }
+        let picture = mpeg2::picture(&pes.head);
+        if picture.is_none() && !ended && pes.head.len() < HEAD {
+            return;
+        }
+        if mpeg2::start_codes(&pes.head).any(|(_, code)| code == 0xb3) {
+            match (mpeg2::sequence(&pes.head), &self.sequence) {
+                (Ok(sequence), None) => self.sequence = Some(sequence),
+                (Ok(sequence), Some(first)) => {
+                    if let Err(error) = mpeg2::same_format(first, &sequence) {
+                        self.error.get_or_insert(error);
+                    }
+                }
+                (Err(error), None) => {
+                    self.error.get_or_insert(error);
+                }
+                (Err(_), Some(_)) => {}
+            }
+        }
+        let (offset, stamp) = (pes.offset, pes.stamp);
+        pes.done = true;
+        pes.head = Vec::new();
+        let Some(picture) = picture else {
+            return;
+        };
+        if self.pictures.len() < 64 {
+            self.pictures.push(picture);
+        }
+        let second = picture.is_field()
+            && self.open_picture.is_some_and(|(structure, reference)| {
+                structure != picture.structure && reference == picture.temporal_reference
+            });
+        self.open_picture = (picture.is_field() && !second)
+            .then_some((picture.structure, picture.temporal_reference));
+        let Some((epoch, pts)) = stamp else {
+            return;
+        };
+        if !second && epoch == 0 && self.first_pts.len() < 64 {
+            self.first_pts.push(pts);
+        }
+        if picture.kind == 1 && !second && self.sequence.is_some() {
+            self.keys.push(Key { offset, epoch, pts });
+        } else if let Some(key) = self.keys.last_mut()
+            && key.epoch == epoch
+        {
+            key.pts = key.pts.min(pts);
         }
     }
 
@@ -897,22 +995,30 @@ impl Scan {
         self.finish_video(codec, true);
         let streams = self.streams.take().context("No program map")?;
         ensure!(!self.keys.is_empty(), "No video keyframes");
-        ensure!(
-            self.sets.sps.len() == 1 && !self.sets.pps.is_empty(),
-            "Video parameter sets change or are missing"
-        );
-        // MP4 needs a frame's fields in one sample; pairing them is left
-        // to libmpv.
-        ensure!(!self.fields, "Field-coded pictures are unsupported");
+        if codec == VideoCodec::Mpeg2 {
+            ensure!(self.sequence.is_some(), "Missing MPEG-2 sequence header");
+        } else {
+            ensure!(
+                self.sets.sps.len() == 1 && !self.sets.pps.is_empty(),
+                "Video parameter sets change or are missing"
+            );
+        }
         let video_pid = streams
             .iter()
             .find(|es| matches!(es.kind, Kind::Video(_)))
             .map(|es| es.pid)
             .context("Missing video")?;
-        let frame = frame_ticks(&self.first_pts);
+        let frame = match self
+            .sequence
+            .as_ref()
+            .and_then(|sequence| sequence.frame_ns)
+        {
+            Some(ns) => (i64::try_from(ns)? * CLOCK + NS / 2) / NS,
+            None => frame_ticks(&self.first_pts),
+        };
         let (timing, end) = std::mem::take(&mut self.clock).timing(video_pid, frame);
         let timing = Arc::new(timing);
-        let output = |epoch: usize, unwrapped: i64| ticks_ns(unwrapped + timing.epochs[epoch].1);
+        let output = |epoch: usize, unwrapped: i64| timing.output(epoch, unwrapped);
         let duration = ticks_ns(end);
         let mut cuts: Vec<Cut> = Vec::new();
         for key in &self.keys {
@@ -1057,14 +1163,38 @@ impl Scan {
                     timing: timing.clone(),
                 })
             });
+        // Interlaced video, and whether its top field comes first.
+        let fields = match codec {
+            VideoCodec::Mpeg2 => self
+                .sequence
+                .as_ref()
+                .filter(|sequence| mpeg2::interlaced(sequence, &self.pictures))
+                .map(|_| {
+                    self.pictures.first().is_none_or(|picture| {
+                        if picture.is_field() {
+                            picture.structure == 1
+                        } else {
+                            picture.top_field_first
+                        }
+                    })
+                }),
+            VideoCodec::H264 => {
+                let mbaff = self
+                    .sets
+                    .picture(Codec::H264)
+                    .is_ok_and(|picture| picture.order.mbaff);
+                (self.fields || mbaff).then_some(self.field_order.0 >= self.field_order.1)
+            }
+            VideoCodec::Hevc => None,
+        };
+        let pairing = self.interlaced.take().filter(|_| self.fields);
         let video = VideoStream {
-            codec: match codec {
-                Codec::H264 => VideoCodec::H264,
-                Codec::Hevc => VideoCodec::Hevc,
-            },
+            codec,
             sets: self.sets,
             annexb: true,
             frame_ns: (frame > 0).then(|| ticks_ns(frame) as u64),
+            sequence: self.sequence.take(),
+            fields,
         };
         let times = cuts.iter().map(|cut| cut.time).collect();
         Ok((
@@ -1072,6 +1202,8 @@ impl Scan {
                 file,
                 geometry,
                 codec,
+                frame_ns: ticks_ns(frame.max(1)),
+                pairing,
                 video: video_pid,
                 audio: self
                     .audio
@@ -1099,7 +1231,7 @@ impl Scan {
 /// The first whole frame of an audio PES payload; for LATM, every frame
 /// from the first, since the first with a configuration can come later;
 /// for Dolby, with the dependent substreams that follow it.
-fn first_frame(framing: Framing, data: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn first_frame(framing: Framing, data: &[u8]) -> Option<Vec<u8>> {
     let at = super::frames::resync(framing, data)?;
     if framing == Framing::Latm {
         return Some(data[at..].to_vec());
@@ -1138,7 +1270,7 @@ pub fn decoder_name(name: &str) -> Option<&'static str> {
 
 /// The decoder and its parameters for a stream, from its first frame (or,
 /// for Blu-ray LPCM, its first PES's header).
-fn audio_decoder(
+pub(super) fn audio_decoder(
     framing: Option<Framing>,
     name: &str,
     first: Option<&[u8]>,
@@ -1190,7 +1322,12 @@ struct Cut {
 pub struct Ts {
     file: File,
     geometry: Geometry,
-    codec: Codec,
+    codec: VideoCodec,
+    /// A frame's duration in ns, for MPEG-2 pictures without a time.
+    frame_ns: i64,
+    /// H.264 picture order fields when frames are coded as two fields,
+    /// which units pair.
+    pairing: Option<nal::Order>,
     video: u16,
     /// Each audio stream's PID, and which of its PES it takes.
     audio: Vec<(u16, Core)>,
@@ -1248,6 +1385,10 @@ impl Demux for Ts {
         let audio_end = audio.map_or(0, |audio| cut.audio_end[audio]);
         let (audio_pid, core) = audio.map_or((u16::MAX, Core::All), |audio| self.audio[audio]);
         let video_pid = self.video;
+        let mpeg2 = self.codec == VideoCodec::Mpeg2;
+        // MPEG-2: the next segment's keyframe packet, read too, since it
+        // can end this segment's last picture.
+        let mut boundary: Option<usize> = None;
         let timing = self.timing.clone();
         let mut read = Read::default();
         let (mut video, mut sound): (Option<Collect>, Option<Collect>) = (None, None);
@@ -1292,7 +1433,9 @@ impl Demux for Ts {
                         read.audio.push(unit);
                     }
                 }
-                if offset >= end {
+                if is_video && mpeg2 && offset >= end && boundary.is_none() {
+                    boundary = Some(read.video.len());
+                } else if offset >= end {
                     if is_video {
                         video_done = true;
                     } else {
@@ -1331,17 +1474,63 @@ impl Demux for Ts {
         if !audio_done && let Some(unit) = finish(sound.take(), audio_pid, false) {
             read.audio.push(unit);
         }
+        let Some(codec) = self.codec.nal() else {
+            let stop =
+                boundary.map(|index| read.video[..index].iter().map(|unit| unit.data.len()).sum());
+            let packets = std::mem::take(&mut read.video)
+                .into_iter()
+                .map(|unit| {
+                    let pts = match unit.stamp {
+                        Stamp::Frame(ns) => Some(ns),
+                        _ => None,
+                    };
+                    (unit.data, pts)
+                })
+                .collect();
+            read.video = mpeg2::units(packets, stop, self.frame_ns);
+            return Ok(read);
+        };
         // The cut's PES is its keyframe; others are found by the core.
         if let Some(first) = read.video.first_mut() {
             first.key = true;
         }
         for unit in read.video.iter_mut().skip(1) {
             let head = &unit.data[..unit.data.len().min(HEAD)];
-            unit.key =
-                picture_kind(self.codec, head, true, &mut ParameterSets::default()) == Some(true);
+            unit.key = picture_kind(codec, head, true, &mut ParameterSets::default()) == Some(true);
+        }
+        if let Some(order) = &self.pairing {
+            read.video = pair_fields(order, std::mem::take(&mut read.video));
         }
         Ok(read)
     }
+}
+
+/// Joins the two fields of each H.264 frame, which a transport stream can
+/// carry in packets of their own, into one unit: MP4 keeps a frame's two
+/// fields in one sample, and VideoToolbox decodes them to one frame.
+fn pair_fields(order: &nal::Order, units: Vec<Unit>) -> Vec<Unit> {
+    let field = |unit: &Unit| {
+        nal::units(&unit.data)
+            .find(|nal| Codec::H264.is_slice(Codec::H264.kind(nal)))
+            .and_then(|slice| nal::h264_slice_field(order, slice).ok().flatten())
+    };
+    let mut out: Vec<Unit> = Vec::with_capacity(units.len());
+    let mut open: Option<(bool, u32)> = None;
+    for unit in units {
+        let this = field(&unit);
+        if let (Some((bottom, number)), Some((open_bottom, open_number))) = (this, open)
+            && bottom != open_bottom
+            && number == open_number
+            && let Some(first) = out.last_mut()
+        {
+            first.data.extend_from_slice(&unit.data);
+            open = None;
+            continue;
+        }
+        open = this;
+        out.push(unit);
+    }
+    out
 }
 
 /// Reads a recording's DVB and Blu-ray subtitles in the background.
@@ -1742,11 +1931,56 @@ pub(super) mod tests {
                     }
                 ),
                 (0x104, Kind::OtherSubtitle("dvb_teletext")),
-                (0x105, Kind::OtherVideo("mpeg2video")),
+                (0x105, Kind::Video(VideoCodec::Mpeg2)),
             ]
         );
         assert_eq!(streams[2].language, "deu");
         assert_eq!(streams[3].language, "fin");
+    }
+
+    #[test]
+    fn field_pairs_join_into_one_unit() {
+        use crate::mkv_hls::nal::tests::Writer;
+        let mut order = nal::h264_sps(&h264_sps_1080()).unwrap().order;
+        order.frame_mbs_only = false;
+        // An access unit delimiter and a slice for frame `number`, coding
+        // a field (bottom or not) or the whole frame.
+        let picture = |number: u32, field: Option<bool>| {
+            let mut w = Writer::default();
+            w.ue(0).ue(5).ue(0).u(4, number);
+            match field {
+                Some(bottom) => w.u(1, 1).u(1, u32::from(bottom)),
+                None => w.u(1, 0),
+            };
+            w.u(8, 0xaa);
+            [&[0, 0, 0, 1, 0x09, 0xf0, 0, 0, 0, 1, 0x41][..], &w.finish()].concat()
+        };
+        let unit = |data: Vec<u8>, ns: i64| Unit {
+            data,
+            stamp: Stamp::Frame(ns),
+            key: ns == 0,
+        };
+        let units = vec![
+            unit(picture(0, Some(false)), 0),
+            unit(picture(0, Some(true)), 20),
+            unit(picture(1, Some(false)), 40),
+            unit(picture(1, Some(true)), 60),
+            // A frame coded whole (MBAFF), then a pair bottom field first.
+            unit(picture(2, None), 80),
+            unit(picture(3, Some(true)), 120),
+            unit(picture(3, Some(false)), 140),
+            // A field without its second, then one of another frame.
+            unit(picture(4, Some(false)), 160),
+            unit(picture(5, Some(true)), 200),
+        ];
+        let joined = [units[0].data.clone(), units[1].data.clone()].concat();
+        let paired = pair_fields(&order, units);
+        assert_eq!(
+            paired.iter().map(|unit| unit.stamp).collect::<Vec<_>>(),
+            [0, 40, 80, 120, 160, 200].map(Stamp::Frame)
+        );
+        assert!(paired[0].key && !paired[1].key);
+        assert_eq!(paired[0].data, joined);
     }
 
     #[test]
