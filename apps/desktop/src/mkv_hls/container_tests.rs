@@ -83,6 +83,8 @@ fn fixtures(folder: &Path) -> Result<Vec<PathBuf>> {
             &video,
             &["-bsf:v", "h264_mp4toannexb", "-c:a", "ac3"],
         ),
+        ("aac.flv", &video, &["-c:a", "aac"]),
+        ("mp3.flv", &video, &["-c:a", "libmp3lame", "-ar", "44100"]),
     ] {
         let path = folder.join(name);
         let mut args = vec!["-i", source.to_str().context("Path")?];
@@ -115,7 +117,7 @@ fn check_fragments(path: &Path, folder: &Path) -> Result<()> {
 }
 
 #[test]
-#[ignore = "generates MPEG-TS, M2TS and AVI fixtures with FFmpeg and decodes with ffprobe"]
+#[ignore = "generates MPEG-TS, M2TS, AVI and FLV fixtures with FFmpeg and decodes with ffprobe"]
 fn real_containers_remux_to_fragments_that_decode_alone() -> Result<()> {
     let folder = tempfile::tempdir()?;
     for path in fixtures(folder.path())? {
@@ -139,7 +141,7 @@ fn check_avplayer(tester: &Path, path: &Path) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "drives macOS AVPlayer in real time on generated MPEG-TS, M2TS and AVI files"]
+#[ignore = "drives macOS AVPlayer in real time on generated MPEG-TS, M2TS, AVI and FLV files"]
 fn real_containers_avplayer_plays_seeks_and_resumes() -> Result<()> {
     let folder = tempfile::tempdir()?;
     let tester = super::tests::compile_avplayer_tester(folder.path())?;
@@ -276,6 +278,7 @@ fn real_containers_keep_presentation_times() -> Result<()> {
             "times-cbr.avi",
             &["-bsf:v", "h264_mp4toannexb", "-c:a", "ac3"],
         ),
+        ("times.flv", &["-c:a", "aac"]),
     ] {
         let path = folder.path().join(name);
         let mut args = vec!["-i", video.to_str().context("Path")?, "-c:v", "copy"];
