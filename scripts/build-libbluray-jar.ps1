@@ -14,7 +14,11 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $LibblurayVersion = '1.5.0'
-$LibblurayUrl = "https://download.videolan.org/pub/videolan/libbluray/$LibblurayVersion/libbluray-$LibblurayVersion.tar.xz"
+# VideoLAN's redirector first: single mirrors can stall.
+$LibblurayUrls = @(
+    "https://get.videolan.org/libbluray/$LibblurayVersion/libbluray-$LibblurayVersion.tar.xz",
+    "https://download.videolan.org/pub/videolan/libbluray/$LibblurayVersion/libbluray-$LibblurayVersion.tar.xz"
+)
 $LibblurayTarSha512 = 'f35d89097ad0c263ffa2102aba0068e7fe9b85afe27b14cf3c34ed6eff5876d1528aa8a62c3941b767353be2e1de4ae765f1402bd44af4544d922ffb69cea354'
 $AntVersion = '1.10.18'
 $AntUrls = @(
@@ -24,18 +28,24 @@ $AntUrls = @(
 $AntZipSha512 = 'f86d7b263bc7c6903a91532943f1c8ecccc17dd999851a796617e79795908d7a666cbe999b9ecf06735cc7e830f50dca9f49b37bb5f6f02a0a3803cd22b558b0'
 
 function Get-Pinned([string[]]$Urls, [string]$File, [string]$Sha512) {
+    # A read that stalls for a minute fails, so the next URL gets a turn.
+    # VideoLAN's redirector answers browsers with a page, not the file.
+    $options = @{ MaximumRetryCount = 2; RetryIntervalSec = 10; UserAgent = 'flick-build-libbluray-jar' }
+    if ((Get-Command Invoke-WebRequest).Parameters.ContainsKey('OperationTimeoutSeconds')) {
+        $options.OperationTimeoutSeconds = 60
+    }
     foreach ($url in $Urls) {
         try {
-            Invoke-WebRequest -Uri $url -OutFile $File -MaximumRetryCount 3 -RetryIntervalSec 10
+            Invoke-WebRequest -Uri $url -OutFile $File @options
         } catch {
             Write-Host "Could not download $url"
             continue
         }
         $hash = (Get-FileHash -Algorithm SHA512 $File).Hash.ToLowerInvariant()
-        if ($hash -ne $Sha512) { throw "checksum mismatch: $url" }
-        return
+        if ($hash -eq $Sha512) { return }
+        Write-Host "Checksum mismatch: $url"
     }
-    throw "could not download $(Split-Path -Leaf $File)"
+    throw "could not download $(Split-Path -Leaf $File) with its expected checksum"
 }
 
 New-Item -ItemType Directory -Force -Path $Destination | Out-Null
@@ -62,7 +72,7 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ("flick-bdj-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 try {
     $tarball = Join-Path $work "libbluray-$LibblurayVersion.tar.xz"
-    Get-Pinned @($LibblurayUrl) $tarball $LibblurayTarSha512
+    Get-Pinned $LibblurayUrls $tarball $LibblurayTarSha512
     & 7z x $tarball "-o$work" -y | Out-Null
     if ($LASTEXITCODE -ne 0) { throw '7z could not decompress the libbluray source' }
     & tar -xf (Join-Path $work "libbluray-$LibblurayVersion.tar") -C $work

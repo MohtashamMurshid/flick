@@ -13,7 +13,8 @@
 set -euo pipefail
 
 libbluray_version=1.5.0
-libbluray_url="https://download.videolan.org/pub/videolan/libbluray/$libbluray_version/libbluray-$libbluray_version.tar.xz"
+# VideoLAN's redirector first: single mirrors can stall.
+libbluray_urls="https://get.videolan.org/libbluray/$libbluray_version/libbluray-$libbluray_version.tar.xz https://download.videolan.org/pub/videolan/libbluray/$libbluray_version/libbluray-$libbluray_version.tar.xz"
 libbluray_sha512=f35d89097ad0c263ffa2102aba0068e7fe9b85afe27b14cf3c34ed6eff5876d1528aa8a62c3941b767353be2e1de4ae765f1402bd44af4544d922ffb69cea354
 ant_version=1.10.18
 ant_urls="https://dlcdn.apache.org/ant/binaries/apache-ant-$ant_version-bin.tar.gz https://archive.apache.org/dist/ant/binaries/apache-ant-$ant_version-bin.tar.gz"
@@ -40,12 +41,13 @@ fetch() {
   local file=$1 sum=$2 url
   shift 2
   for url in "$@"; do
-    if curl -fsSL --retry 3 --connect-timeout 20 -o "$file" "$url"; then
-      [[ $(sha512 "$file") == "$sum" ]] || die "checksum mismatch: $url"
-      return 0
+    # A transfer slower than 2 KB/s for 30 s counts as failed.
+    if curl -fsSL --retry 2 --connect-timeout 20 --speed-limit 2048 --speed-time 30 -o "$file" "$url"; then
+      [[ $(sha512 "$file") == "$sum" ]] && return 0
+      printf 'checksum mismatch: %s\n' "$url" >&2
     fi
   done
-  die "could not download $(basename "$file")"
+  die "could not download $(basename "$file") with its expected checksum"
 }
 
 java_home=${JAVA_HOME:-}
@@ -77,7 +79,8 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-fetch "$work/libbluray.tar.xz" "$libbluray_sha512" "$libbluray_url"
+# shellcheck disable=SC2086 # one URL per word
+fetch "$work/libbluray.tar.xz" "$libbluray_sha512" $libbluray_urls
 tar -xJf "$work/libbluray.tar.xz" -C "$work"
 source_dir=$work/libbluray-$libbluray_version
 
