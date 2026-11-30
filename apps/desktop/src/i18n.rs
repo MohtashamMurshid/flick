@@ -143,6 +143,17 @@ pub fn init(preference: Language) {
     });
 }
 
+/// The interface language as the two-letter ISO 639-1 code a DVD's menus
+/// are chosen by.
+pub fn dvd_language() -> &'static str {
+    let tag = ACTIVE.get().copied().unwrap_or_default().tag();
+    match tag.split('-').next().unwrap_or_default() {
+        "" => "en",
+        "fil" => "tl",
+        primary => primary,
+    }
+}
+
 /// Match regional variants of supported languages. An explicit English
 /// preference wins over later translations. Traditional and Simplified
 /// Chinese, Brazilian and European Portuguese, and Spain's and Latin

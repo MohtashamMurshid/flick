@@ -8,6 +8,8 @@ mod cast_ui;
 mod chrome_ui;
 #[path = "convert_ui.rs"]
 mod convert_ui;
+#[path = "dvd_ui.rs"]
+mod dvd_ui;
 #[path = "engine_ui.rs"]
 mod engine_ui;
 #[path = "fetch_ui.rs"]
@@ -2566,6 +2568,8 @@ impl Flick {
         match command {
             M::Messages => return self.show_page(Page::Messages, window, cx),
             M::OpenDisc => return self.choose_disc(window, cx),
+            M::DvdTitleMenu => return self.dvd_command(crate::dvd_nav::Command::TitleMenu, cx),
+            M::DvdRootMenu => return self.dvd_command(crate::dvd_nav::Command::RootMenu, cx),
             M::OpenCapture => {
                 if self.palette.is_none() {
                     self.toggle_palette(window, cx);
@@ -2626,6 +2630,8 @@ impl Flick {
             M::Convert => Control::Convert,
             // Handled above.
             M::OpenDisc
+            | M::DvdTitleMenu
+            | M::DvdRootMenu
             | M::Messages
             | M::OpenCapture
             | M::OpenRecent0
@@ -3579,7 +3585,16 @@ impl Flick {
         let Some(player) = &self.player else {
             return Duration::from_millis(if on_network { 75 } else { 500 });
         };
-        let mut changed = cast_changed;
+        let dvd_menu_changed = crate::menus::set_dvd(
+            cx,
+            player.dvd().map(|dvd| {
+                (
+                    dvd.info.titles.len() as i32,
+                    dvd.info.title_info().map_or(0, |title| title.parts),
+                )
+            }),
+        );
+        let mut changed = cast_changed || dvd_menu_changed;
         let mut errors = Vec::new();
         let mut ended = None;
         let mut advanced = None;
@@ -4488,7 +4503,11 @@ impl Flick {
             Source::Local(path) => self.open(path, origin, window, cx),
             Source::Remote(remote) => self.open_remote(remote, origin, window, cx),
             Source::Stream { url, title } => {
-                self.open_titled_stream(url, title, origin, window, cx);
+                if let Some(path) = url.strip_prefix(dvd_ui::DVD_SOURCE) {
+                    self.open_disc(PathBuf::from(path), window, cx);
+                } else {
+                    self.open_titled_stream(url, title, origin, window, cx);
+                }
             }
         }
     }
@@ -4571,7 +4590,21 @@ impl Flick {
                 self.handle(Control::Play, window, cx);
             }
             Shortcut::PreviousChapter | Shortcut::NextChapter => {
-                if self.snapshot.chapters.is_empty() {
+                if let Some(dvd) = self.dvd_view() {
+                    let step = if shortcut == Shortcut::NextChapter {
+                        1
+                    } else {
+                        -1
+                    };
+                    let chapter = dvd.info.chapter + step;
+                    if dvd
+                        .info
+                        .title_info()
+                        .is_some_and(|title| (1..=title.parts).contains(&chapter))
+                    {
+                        self.dvd_command(crate::dvd_nav::Command::Chapter(chapter), cx);
+                    }
+                } else if self.snapshot.chapters.is_empty() {
                     self.show_status(tr("No chapters"));
                 } else {
                     let step = if shortcut == Shortcut::NextChapter {
@@ -4889,6 +4922,10 @@ impl Flick {
             self.keyboard_nav = true;
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if !command && !modifiers.alt && !modifiers.shift && self.dvd_key(event, window, cx) {
+            cx.stop_propagation();
             return;
         }
         // A focused control activates with Enter or Space on key release.

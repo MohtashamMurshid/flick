@@ -100,7 +100,11 @@ On macOS, **Video → Video wall** splits the picture across a grid of windows, 
 
 ### Discs, archives, and capture devices
 
-**File → Open Disc…** plays a Blu-ray folder or disc image through libbluray (the main title, without menus), a DVD's `VIDEO_TS` folder (its main title; there are no DVD menus), or an audio CD's mounted folder. Opening a ZIP, RAR, 7z, or tar archive plays the first video or song in it and queues the rest. **File → Open Capture Device…** lists cameras and screens in the command center; macOS asks for permission the first time.
+**File → Open Disc…** opens a DVD's `VIDEO_TS` folder, its parent folder, or a DVD ISO image. Use the arrow keys and Enter to operate DVD menu buttons, or move the pointer over a button and click it. On macOS, **Playback → DVD Title Menu** and **DVD Root Menu** call the disc's authored menus, and the Playback menu lists the available titles and chapters. These commands are also searchable in the command center. The current title's chapters also appear under **Queue and Chapters**.
+
+DVD navigation uses libdvdnav, which ships in the macOS app and is a dependency of the Linux Debian package. The Linux portable download uses the system's `libdvdnav4`. The Windows package plays the main title from `VIDEO_TS` folders unless a compatible `libdvdnav-4.dll` and its dependencies are installed beside Flick. A folder also falls back to the main title whenever libdvdnav is unavailable.
+
+Open Disc also plays the main title of a Blu-ray folder or ISO through libbluray, and opens an audio CD's mounted folder. Opening a ZIP, RAR, 7z, or tar archive plays the first video or song in it and queues the rest. **File → Open Capture Device…** lists cameras and screens in the command center. macOS asks for permission the first time.
 
 ### Play on a TV
 

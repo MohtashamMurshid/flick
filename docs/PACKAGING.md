@@ -133,6 +133,7 @@ Declared licenses are not verified against each library's build configuration. A
 4. **An LGPL-only build.** mpv with `-Dgpl=false -Dlua=disabled`, plus an FFmpeg built without `--enable-gpl`, x264, or x265, would avoid the GPL question. It would also drop both executable-memory entitlements. It means building those libraries instead of using Homebrew's. Pass the result with `--prefix` or `--libmpv`.
 5. **Codec patents.** The bundled FFmpeg includes H.264 and HEVC encoders and decoders. Patent licensing for distribution in some countries is a separate question from copyright licensing.
 6. **LGPL relinking.** LGPL lets users replace the library. A user who swaps a dylib in a signed bundle breaks its signature and library validation. Whether that matters for the LGPL parts has not been assessed.
+7. **libdvdcss.** For DVD menus the bundle carries libdvdnav and libdvdread, and Homebrew builds libdvdread linked to libdvdcss, so the script copies libdvdcss too (GPL-2.0). It decrypts CSS-protected DVDs, as the copy VLC links into its DVD plugin does. Laws against circumventing copy protection, such as the DMCA in the United States, make distributing it a legal question in some countries. To leave it out, build libdvdread without libdvdcss and pass that prefix; Flick then plays only unencrypted DVDs.
 
 ## Distributing without a Developer ID
 

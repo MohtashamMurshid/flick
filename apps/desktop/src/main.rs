@@ -8,6 +8,9 @@ mod awake;
 mod benchmark;
 mod cast;
 mod cli;
+mod dvd_nav;
+mod dvd_player;
+mod dvd_spu;
 mod global_keys;
 #[cfg(target_os = "macos")]
 mod gpu_present;
