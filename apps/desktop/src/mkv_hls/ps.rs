@@ -438,7 +438,11 @@ impl Scan {
                     first,
                     config: None,
                 },
-                (None, _) if decoder.is_some() => AudioFormat::Units,
+                // DVD LPCM stays on libmpv for now: its PES packets without
+                // a timestamp follow the one before, and a segment decoded
+                // from a later timestamp came out a few samples off the same
+                // segment decoded in order, so audio would shift after a seek.
+                (None, _) => AudioFormat::Other,
                 _ => AudioFormat::Other,
             };
             audio.push(AudioStream {

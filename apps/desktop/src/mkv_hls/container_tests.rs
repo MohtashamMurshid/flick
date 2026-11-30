@@ -717,6 +717,10 @@ fn presentation_times(path: &Path, mp4: bool) -> Result<[Vec<f64>; 2]> {
     Ok(times)
 }
 
+/// A fixture name, its video source, video and audio encoder arguments,
+/// and whether it is interlaced.
+type InterlacedCase<'a> = (&'a str, &'a str, &'a [&'a str], &'a [&'a str], bool);
+
 #[test]
 #[ignore = "compares remuxed presentation times with FFmpeg reading the source files"]
 fn real_containers_keep_presentation_times() -> Result<()> {
@@ -821,6 +825,161 @@ fn real_containers_keep_presentation_times() -> Result<()> {
             audio_times.len(),
             original_audio.len()
         );
+    }
+    Ok(())
+}
+
+/// 10 s of 720×576 interlaced video (25 frames of two fields a second,
+/// from a 50 fps source that scrolls over fine horizontal lines), made
+/// with FFmpeg 9: MPEG-2 in a transport stream with AC-3, an MPEG-2
+/// program stream (`.mpg`) with MP2, DVD-style `.vob` files with AC-3 and
+/// with LPCM, H.264 coded as MBAFF frames in a transport stream, and a
+/// progressive MPEG-2 control. Each comes with whether it is interlaced.
+/// x264 can't code separate field pictures (PAFF), so those are checked
+/// on broadcast recordings through `FLICK_REMUX_FIXTURES`.
+fn interlaced_fixtures(folder: &Path) -> Result<Vec<(PathBuf, bool)>> {
+    const SOURCE: &str = "testsrc2=s=720x576:r=50,scroll=h=0.004[m];\
+        color=c=black:s=720x64:r=50,drawgrid=w=720:h=4:t=2:c=white[l];\
+        [m][l]overlay=0:480:shortest=1,tinterlace=mode=interleave_top,\
+        setfield=tff,format=yuv420p[v]";
+    const PROGRESSIVE: &str = "testsrc2=s=720x576:r=25,scroll=h=0.004,format=yuv420p[v]";
+    let mpeg2 = [
+        "-c:v",
+        "mpeg2video",
+        "-b:v",
+        "6M",
+        "-flags",
+        "+ilme+ildct",
+        "-alternate_scan",
+        "1",
+        "-g",
+        "12",
+        "-bf",
+        "2",
+        "-aspect",
+        "16:9",
+    ];
+    let h264 = [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-x264opts",
+        "tff=1:interlaced=1",
+        "-g",
+        "50",
+    ];
+    let cases: [InterlacedCase<'_>; 6] = [
+        ("mpeg2.ts", SOURCE, &mpeg2, &["-c:a", "ac3"], true),
+        (
+            "mpeg2.mpg",
+            SOURCE,
+            &mpeg2,
+            &["-c:a", "mp2", "-b:a", "224k", "-f", "vob"],
+            true,
+        ),
+        (
+            "ac3.vob",
+            SOURCE,
+            &mpeg2,
+            &["-c:a", "ac3", "-f", "dvd"],
+            true,
+        ),
+        (
+            "lpcm.vob",
+            SOURCE,
+            &mpeg2,
+            &["-c:a", "pcm_dvd", "-f", "dvd"],
+            true,
+        ),
+        ("mbaff.ts", SOURCE, &h264, &["-c:a", "aac"], true),
+        (
+            "progressive.ts",
+            PROGRESSIVE,
+            &["-c:v", "mpeg2video", "-b:v", "6M", "-g", "12", "-bf", "2"],
+            &["-c:a", "ac3"],
+            false,
+        ),
+    ];
+    let mut paths = Vec::new();
+    for (name, source, video, audio, interlaced) in cases {
+        let path = folder.join(name);
+        let mut args = vec![
+            "-filter_complex",
+            source,
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-map",
+            "[v]",
+            "-map",
+            "0:a",
+            "-t",
+            "10",
+        ];
+        args.extend(video);
+        args.extend(audio);
+        ffmpeg(&args, &path)?;
+        paths.push((path, interlaced));
+    }
+    Ok(paths)
+}
+
+/// Each interlaced fixture remuxes to fragments that decode alone, with
+/// MPEG-2 under `mp4v` and a `fiel` box when interlaced, and LPCM decoded
+/// as FFmpeg decodes it.
+#[test]
+#[ignore = "generates MPEG-2 and interlaced H.264 TS, MPEG-2 program streams and VOBs with FFmpeg 9, decodes with ffprobe and libavcodec 63 (set FLICK_MPV_LIBRARY beside it)"]
+fn real_mpeg2_and_interlaced_files_remux_to_fragments_that_decode_alone() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    for (path, interlaced) in interlaced_fixtures(folder.path())? {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with("lpcm") {
+            // DVD LPCM stays on libmpv (see ps.rs).
+            ensure!(
+                Local::open(&path).is_err(),
+                "{name}: LPCM should stay on libmpv"
+            );
+            continue;
+        }
+        let mut local = Local::open(&path).with_context(|| name.to_string())?;
+        ensure!(
+            local.interlaced() == interlaced,
+            "{name}: interlaced should be {interlaced}"
+        );
+        let init = local.init(Part::Main)?;
+        let mpeg2 = !name.starts_with("mbaff");
+        ensure!(
+            init.windows(4).any(|w| w == b"mp4v") == mpeg2,
+            "{name}: sample entry"
+        );
+        ensure!(
+            init.windows(6).any(|w| w == b"fiel\x02\x01") == interlaced,
+            "{name}: fiel box"
+        );
+        drop(local);
+        check_fragments(&path, folder.path())?;
+    }
+    Ok(())
+}
+
+/// AVPlayer plays, seeks and resumes each interlaced fixture.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "drives macOS AVPlayer in real time on generated MPEG-2 and interlaced H.264 files with libavcodec 63"]
+fn real_mpeg2_and_interlaced_avplayer_plays_seeks_and_resumes() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let tester = super::tests::compile_avplayer_tester(folder.path())?;
+    for (path, _) in interlaced_fixtures(folder.path())? {
+        // DVD LPCM stays on libmpv (see ps.rs).
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("lpcm"))
+        {
+            continue;
+        }
+        check_avplayer(&tester, &path)?;
     }
     Ok(())
 }

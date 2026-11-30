@@ -1939,6 +1939,51 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn field_pairs_join_into_one_unit() {
+        use crate::mkv_hls::nal::tests::Writer;
+        let mut order = nal::h264_sps(&h264_sps_1080()).unwrap().order;
+        order.frame_mbs_only = false;
+        // An access unit delimiter and a slice for frame `number`, coding
+        // a field (bottom or not) or the whole frame.
+        let picture = |number: u32, field: Option<bool>| {
+            let mut w = Writer::default();
+            w.ue(0).ue(5).ue(0).u(4, number);
+            match field {
+                Some(bottom) => w.u(1, 1).u(1, u32::from(bottom)),
+                None => w.u(1, 0),
+            };
+            w.u(8, 0xaa);
+            [&[0, 0, 0, 1, 0x09, 0xf0, 0, 0, 0, 1, 0x41][..], &w.finish()].concat()
+        };
+        let unit = |data: Vec<u8>, ns: i64| Unit {
+            data,
+            stamp: Stamp::Frame(ns),
+            key: ns == 0,
+        };
+        let units = vec![
+            unit(picture(0, Some(false)), 0),
+            unit(picture(0, Some(true)), 20),
+            unit(picture(1, Some(false)), 40),
+            unit(picture(1, Some(true)), 60),
+            // A frame coded whole (MBAFF), then a pair bottom field first.
+            unit(picture(2, None), 80),
+            unit(picture(3, Some(true)), 120),
+            unit(picture(3, Some(false)), 140),
+            // A field without its second, then one of another frame.
+            unit(picture(4, Some(false)), 160),
+            unit(picture(5, Some(true)), 200),
+        ];
+        let joined = [units[0].data.clone(), units[1].data.clone()].concat();
+        let paired = pair_fields(&order, units);
+        assert_eq!(
+            paired.iter().map(|unit| unit.stamp).collect::<Vec<_>>(),
+            [0, 40, 80, 120, 160, 200].map(Stamp::Frame)
+        );
+        assert!(paired[0].key && !paired[1].key);
+        assert_eq!(paired[0].data, joined);
+    }
+
+    #[test]
     fn pes_headers_give_pts_and_dts() {
         let data = pes(0xe0, 123_456_789, Some(123_450_000), &[1, 2, 3]);
         assert_eq!(

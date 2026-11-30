@@ -166,6 +166,16 @@ unsafe impl RefEncode for CvBuffer {
 
 type PixelBuffer = *mut CvBuffer;
 
+#[repr(C)]
+struct OpaqueTimebase {
+    _private: [u8; 0],
+}
+
+// SAFETY: CMTimebaseRef is a pointer to the opaque struct OpaqueCMTimebase.
+unsafe impl RefEncode for OpaqueTimebase {
+    const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("OpaqueCMTimebase", &[]));
+}
+
 #[link(name = "Metal", kind = "framework")]
 unsafe extern "C" {
     fn MTLCreateSystemDefaultDevice() -> *mut AnyObject;
@@ -179,7 +189,7 @@ unsafe extern "C" {
 #[link(name = "CoreMedia", kind = "framework")]
 unsafe extern "C" {
     fn CMTimeGetSeconds(time: CMTime) -> f64;
-    fn CMTimeMakeWithSeconds(seconds: f64, timescale: i32) -> CMTime;
+    fn CMTimebaseGetRate(timebase: *mut OpaqueTimebase) -> f64;
 }
 
 #[link(name = "CoreVideo", kind = "framework")]
@@ -268,6 +278,13 @@ fn attributes(size: Option<(usize, usize)>) -> *mut AnyObject {
         dictionary
     }
 }
+
+/// The player item, which the deinterlacer's owner keeps alive until the
+/// thread has stopped.
+struct Item(*mut AnyObject);
+
+// SAFETY: only its thread-safe `timebase` is read off the main thread.
+unsafe impl Send for Item {}
 
 /// A retained Objective-C object or CoreFoundation value used on the
 /// deinterlacing thread and released with it.
@@ -495,9 +512,10 @@ impl Deinterlacer {
                 let thread = {
                     let (output, layer) = (Owned(output.cast()), Owned(layer.cast()));
                     let (stop, shown) = (stop.clone(), shown.clone());
+                    let item = Item(item);
                     std::thread::Builder::new()
                         .name("flick-deinterlace".into())
-                        .spawn(move || run(gpu, output, layer, frame, &stop, &shown))?
+                        .spawn(move || run(gpu, item, output, layer, frame, &stop, &shown))?
                 };
                 Ok(Self {
                     item,
@@ -548,6 +566,7 @@ impl Drop for Deinterlacer {
 /// The deinterlacing thread: shows each frame as it comes due.
 fn run(
     mut gpu: Gpu,
+    item: Item,
     output: Owned,
     layer: Owned,
     frame: f64,
@@ -591,10 +610,16 @@ fn run(
                             }
                             shown.store(true, Ordering::Release);
                         }
-                        let next =
-                            CMTimeMakeWithSeconds(CMTimeGetSeconds(shown_at) + frame, 90_000);
-                        let host: f64 = msg_send![output, hostTimeForItemTime: next];
-                        due = host.is_finite().then_some(host);
+                        // The next frame's display time, in host time at
+                        // the item's rate.
+                        let timebase: *mut OpaqueTimebase = msg_send![item.0, timebase];
+                        let rate = if timebase.is_null() {
+                            1.
+                        } else {
+                            CMTimebaseGetRate(timebase)
+                        };
+                        let ahead = CMTimeGetSeconds(shown_at) + frame - CMTimeGetSeconds(time);
+                        due = (rate > 0. && ahead.is_finite()).then(|| now + ahead / rate);
                     }
                 }
                 // Wake shortly before the next frame is due; poll while
