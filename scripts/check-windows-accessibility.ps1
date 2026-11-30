@@ -1,8 +1,9 @@
 # Reads a packaged Flick's UI Automation tree from outside the process.
 #
 # Flick starts on a throwaway profile showing its library. The script prints
-# the window's tree, fails unless it exposes the "Search library" field and the
-# "Home" sidebar item, then selects the Settings sidebar item through UI
+# the window's tree, fails unless it exposes search (the "Search library" field,
+# or the "Search" toggle that opens it in a narrower toolbar) and the "Home"
+# sidebar item, then selects the Settings sidebar item through UI
 # Automation and waits for its Appearance section, proving actions reach Flick.
 param(
     [Parameter(Mandatory = $true)]
@@ -84,7 +85,10 @@ try {
 
     $tabItem = [System.Windows.Automation.ControlType]::TabItem
     try {
-        $null = Wait-ForElement { Find-NamedElement $window 'Search library' } 'Search library'
+        $null = Wait-ForElement {
+            $field = Find-NamedElement $window 'Search library'
+            if ($null -ne $field) { $field } else { Find-NamedElement $window 'Search' }
+        } 'search (the Search library field or the Search toggle)'
         $null = Wait-ForElement { Find-NamedElement $window 'Home' $tabItem } 'the Home sidebar item'
         $settings = Wait-ForElement { Find-NamedElement $window 'Settings' $tabItem } 'the Settings sidebar item'
     }

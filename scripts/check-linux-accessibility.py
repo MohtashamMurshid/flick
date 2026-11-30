@@ -5,8 +5,9 @@ Run inside a fresh X server and session bus, for example:
     xvfb-run -a dbus-run-session -- python3 check-linux-accessibility.py /usr/bin/flick
 
 Flick starts on a throwaway profile showing its library. The script prints
-the window's tree, fails unless it exposes the "Search library" field and the
-"Home" sidebar item, then clicks Settings through AT-SPI's Action interface
+the window's tree, fails unless it exposes search (the "Search library" field,
+or the "Search" toggle that opens it in a narrower toolbar) and the "Home" and
+"Settings" sidebar items, then clicks Settings through AT-SPI's Action interface
 and waits for its Appearance section, proving actions reach Flick.
 """
 
@@ -20,7 +21,9 @@ import time
 
 import pyatspi
 
-REQUIRED = ("Search library", "Home", "Settings")
+REQUIRED = ("Home", "Settings")
+# The toolbar shows the search field, or a toggle for it when it is narrow.
+SEARCH = ("Search library", "Search")
 TIMEOUT = 30
 
 
@@ -76,6 +79,8 @@ def check(process):
     tree = wait_for(process, REQUIRED, "the library window")
     print("AT-SPI tree of the Flick window:", flush=True)
     print_tree(tree)
+    if not any(name in SEARCH for _, _, name, _ in tree):
+        raise RuntimeError("Flick's AT-SPI tree has no search field or search toggle")
 
     # The sidebar item is a page tab; prefer it over any other "Settings".
     candidates = sorted(

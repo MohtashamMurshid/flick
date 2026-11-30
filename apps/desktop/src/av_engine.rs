@@ -714,9 +714,7 @@ fn codec_name(code: u32) -> String {
 
 #[cfg(target_os = "macos")]
 pub(crate) mod mac {
-    use super::{
-        Action, Geometry, LayerFilter, Meaning, Target, VideoSize, codec_name, uses_hls,
-    };
+    use super::{Action, Geometry, LayerFilter, Meaning, Target, VideoSize, codec_name, uses_hls};
     use crate::audio_dsp::volume_amplitude;
     use crate::audio_tap::Tap;
     use crate::gpu_present::CGSize;

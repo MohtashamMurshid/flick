@@ -6,6 +6,13 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Screen readers on Linux in CI on 2026-11-30
+
+GitHub Actions `ubuntu-latest`, the packaged `.deb` installed, run under `xvfb-run` and `dbus-run-session` with AT-SPI turned on (`scripts/check-linux-accessibility.py`).
+
+- At `37c5f4f` Flick panicked as it started: GPUI 0.2.2 left `HasWindowHandle` and `HasDisplayHandle` `unimplemented!()` for X11 windows, and the AccessKit bridge asks for them. The vendored GPUI now implements them (`vendor/gpui/FLICK_PATCH.md`, item 5).
+- At `0eb54a8` Flick started, played the smoke-test video, and an outside AT-SPI client (`pyatspi`) read its window: `frame Flick` with `panel Library` holding nine `page tab`s (Home, All Videos, Shows, Music, History, Network, Downloads, Keyboard Shortcuts, Settings), `button Add Folder…`, `button Add Files…`, `check box Search`, and `list Home` with `button Open File…`, `button Add Folder…`, `button Paste Link`. The check failed only because it required the "Search library" text field, which a narrower toolbar replaces with the "Search" toggle; both checks now accept either. The Settings click through AT-SPI's Action interface runs from the next CI run.
+
 ### AVFoundation audio tap on 2026-11-30
 
 Apple M6 Mac mini, macOS 27.2, Rust 1.99.0, branch `t3/audio-tap`, screen locked. Shipping libmpv 0.42.0 from `/tmp/flick-dmg/fw`, Homebrew FFmpeg 9.1, VLC 3.0.24. Every check was silent: the Mac's output stayed muted, Flick ran with `FLICK_AUDIO=null` and a saved `"muted": true` (so AVPlayer was muted too), and VLC used `--aout=adummy`. The fixtures were copies of `long1080.mp4` and `bench-4k60-h264.mp4` with a generated 48 kHz stereo AAC track added, since the originals have no sound.
