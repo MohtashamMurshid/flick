@@ -155,7 +155,7 @@ class Session:
         as "Settings page tab." then "9 of 9.", so any part may match."""
         for _ in range(MAX_TABS):
             said = self.press("shift+Tab" if back else "Tab")
-            for part in said:
+            for part in candidates(said):
                 if test(part):
                     return part
         raise Failure(f"Orca never read {what} after {MAX_TABS} presses of {'Shift+' if back else ''}Tab")
@@ -180,8 +180,16 @@ class Session:
             raise Failure(f"Orca didn't say {what}")
 
 
+def candidates(said):
+    """Each utterance after a key, and all of them together: Orca 50 speaks
+    a focused item's name and role apart ("Home", then "page tab."), after
+    echoing the key ("tab")."""
+    return ([" ".join(said)] if len(said) > 1 else []) + list(said)
+
+
 def is_tab(name):
-    return lambda said: said.startswith(name) and "tab" in said[len(name):]
+    pattern = re.compile(rf"(?:^|\W){re.escape(name)}\W+(?:page )?tab\b")
+    return lambda said: pattern.search(said) is not None
 
 
 def is_button(said):
@@ -207,7 +215,7 @@ def drive(session):
     # 1. The sidebar and toolbar: Home and Settings as page tabs, and a button.
     heard = {"Home": None, "Settings": None, "button": None}
     for _ in range(MAX_TABS):
-        for said in session.press("Tab"):
+        for said in candidates(session.press("Tab")):
             for name in ("Home", "Settings"):
                 if heard[name] is None and is_tab(name)(said):
                     heard[name] = said
@@ -239,8 +247,8 @@ def drive(session):
     said = session.press("space", quiet=1.0, first=4.0)
     session.expect(said, exactly("Paused"), "'Paused'")
     button = session.tab_until(
-        lambda s: s.startswith("Play (Space)") or s.startswith("Pause (Space)"), "the play button")
-    if not (button.startswith("Play (Space)") and is_button(button)):
+        lambda s: "Play (Space)" in s or "Pause (Space)" in s, "the play button")
+    if not ("Play (Space)" in button and is_button(button)):
         raise Failure(f"Orca read the paused player's play button as {button!r}, not 'Play (Space)' as a button")
     said = session.press("space", quiet=1.0, first=4.0)
     session.expect(said, exactly("Playing"), "'Playing' after Space on the play button")
