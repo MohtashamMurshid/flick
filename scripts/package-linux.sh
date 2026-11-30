@@ -107,6 +107,7 @@ Section: video
 Priority: optional
 Architecture: amd64
 Depends: $depends
+Recommends: ffmpeg
 Installed-Size: $size
 Maintainer: Flick <noreply@github.com>
 Homepage: https://github.com/MohtashamMurshid/flick

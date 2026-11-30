@@ -138,6 +138,9 @@ jobs:
           "$mount/Flick.app/Contents/MacOS/flick" --version || status=$?
           env -i HOME="$HOME" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin:/usr/sbin:/sbin FLICK_AUDIO=null \
             "$mount/Flick.app/Contents/MacOS/flick" --smoke-test "$RUNNER_TEMP/flick-test.mp4" || status=$?
+          # The bundled FFmpeg, which yt-dlp joins separate video and audio with.
+          env -i PATH=/usr/bin:/bin "$mount/Flick.app/Contents/MacOS/ffmpeg" -hide_banner -version || status=$?
+          env -i PATH=/usr/bin:/bin "$mount/Flick.app/Contents/MacOS/ffprobe" -hide_banner -version || status=$?
           hdiutil detach "$mount"
           exit "$status"
 

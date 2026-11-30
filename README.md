@@ -53,7 +53,7 @@ On Windows, download the [zip](https://github.com/MohtashamMurshid/flick/release
    cargo run --locked --package flick
    ```
 
-Optional: yt-dlp and FFmpeg for downloads from video pages, and a free [OpenSubtitles](https://www.opensubtitles.com) key for subtitle search.
+Optional: yt-dlp and FFmpeg for downloads from video pages (Flick can install yt-dlp, and FFmpeg on Windows and Linux; the macOS app carries FFmpeg), and a free [OpenSubtitles](https://www.opensubtitles.com) key for subtitle search.
 
 ## Docs
 

@@ -3,7 +3,7 @@
 //! Intermediate files go to a private folder inside the destination, so a
 //! cancelled or failed download removes them by removing that folder.
 
-use super::{Cancelled, FetchProgress, FetchStage, FetchUpdate};
+use super::{Cancelled, FetchProgress, FetchStage, FetchUpdate, ffmpeg::MissingFfmpeg};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::VecDeque,
@@ -41,22 +41,17 @@ pub struct Tools {
 
 impl Tools {
     /// Finds yt-dlp from `FLICK_YTDLP`, then `PATH`, then common install
-    /// folders that desktop launches may leave off `PATH`. FFmpeg is looked
-    /// up the same way, and beside yt-dlp.
+    /// folders that desktop launches may leave off `PATH`, then Flick's
+    /// [`tools_dir`]. FFmpeg comes from [`crate::ffmpeg::find`].
     pub fn discover() -> Result<Self> {
-        let path = std::env::var_os("PATH");
-        let extra = extra_dirs();
         let ytdlp = find_program(
             std::env::var_os("FLICK_YTDLP"),
             "FLICK_YTDLP",
-            path.as_deref(),
-            &extra,
+            std::env::var_os("PATH").as_deref(),
+            &extra_dirs(),
             "yt-dlp",
         )?;
-        let mut beside = Vec::new();
-        beside.extend(ytdlp.parent().map(Path::to_owned));
-        beside.extend(extra);
-        let ffmpeg = find_program(None, "", path.as_deref(), &beside, "ffmpeg").ok();
+        let ffmpeg = crate::ffmpeg::find(Some(&ytdlp));
         Ok(Self { ytdlp, ffmpeg })
     }
 }
@@ -122,7 +117,7 @@ impl MissingYtdlp {
     }
 }
 
-/// Where Flick installs its own yt-dlp: `tools` in Flick's data folder
+/// Where Flick installs its own yt-dlp and FFmpeg: `tools` in Flick's data folder
 /// (`FLICK_DATA_DIR`, else the platform's local data folder).
 pub fn tools_dir() -> Option<PathBuf> {
     std::env::var_os("FLICK_DATA_DIR")
@@ -191,49 +186,153 @@ async fn install_from(
     cancel: &CancellationToken,
     progress: &mut (impl FnMut(u64, Option<u64>) + Send),
 ) -> Result<PathBuf> {
+    let partial = dir.join(format!(".{asset}.download"));
+    let target = dir.join(format!("yt-dlp{}", std::env::consts::EXE_SUFFIX));
+    download_checked(
+        client, sums_url, asset_url, asset, &partial, "yt-dlp", cancel, progress,
+    )
+    .await?;
+    let installed = async {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            tokio::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).await?;
+        }
+        tokio::fs::rename(&partial, &target)
+            .await
+            .with_context(|| format!("Could not install yt-dlp at {}", target.display()))
+    }
+    .await;
+    if let Err(error) = installed {
+        let _ = tokio::fs::remove_file(&partial).await;
+        return Err(error);
+    }
+    // The first start unpacks the standalone build, which takes a moment.
+    let version = version(&target, "--version", Duration::from_secs(90), "yt-dlp").await?;
+    tracing::info!(path = %target.display(), %version, "Installed yt-dlp");
+    Ok(target)
+}
+
+/// Downloads `asset_url` to `partial`, checking it against the SHA-256 that
+/// the `sha256sum`-style list at `sums_url` gives for `asset`. `what` names
+/// the program in messages. `partial` is removed unless it checks out.
+/// `progress` gets the bytes so far and the size, when known, and once the
+/// file checks out, the bytes and no size: what follows has none to show.
+///
+/// A download that breaks off asks for the rest, and starts over when the
+/// server sends the whole file instead. It gives up after three attempts in
+/// a row that get no further than before. The checksum covers the joined
+/// file.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn download_checked(
+    client: &reqwest::Client,
+    sums_url: &str,
+    asset_url: &str,
+    asset: &str,
+    partial: &Path,
+    what: &str,
+    cancel: &CancellationToken,
+    progress: &mut (impl FnMut(u64, Option<u64>) + Send),
+) -> Result<()> {
     use sha2::Digest as _;
-    use tokio::io::AsyncWriteExt as _;
+    use tokio::io::{AsyncSeekExt as _, AsyncWriteExt as _};
 
     let sums = client
         .get(sums_url)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .context("Could not reach yt-dlp's releases")?
+        .with_context(|| format!("Could not reach {what}'s releases"))?
         .text()
         .await
-        .context("Could not read yt-dlp's release checksums")?;
+        .with_context(|| format!("Could not read {what}'s release checksums"))?;
     let expected = expected_sha256(&sums, asset)
-        .with_context(|| format!("yt-dlp's release lists no checksum for {asset}"))?;
-    tokio::fs::create_dir_all(dir)
-        .await
-        .with_context(|| format!("Could not create {}", dir.display()))?;
-    let partial = dir.join(format!(".{asset}.download"));
-    let target = dir.join(format!("yt-dlp{}", std::env::consts::EXE_SUFFIX));
-    let downloaded = async {
-        let mut response = client
-            .get(asset_url)
-            .send()
+        .with_context(|| format!("{what}'s release lists no checksum for {asset}"))?;
+    if let Some(dir) = partial.parent() {
+        tokio::fs::create_dir_all(dir)
             .await
-            .and_then(reqwest::Response::error_for_status)
-            .context("Could not download yt-dlp")?;
-        let total = response.content_length();
-        let mut file = tokio::fs::File::create(&partial)
+            .with_context(|| format!("Could not create {}", dir.display()))?;
+    }
+    let downloaded = async {
+        let mut file = tokio::fs::File::create(partial)
             .await
             .with_context(|| format!("Could not write {}", partial.display()))?;
         let mut hasher = sha2::Sha256::new();
         let mut done = 0_u64;
-        progress(0, total);
+        let mut total = None;
+        // The furthest any attempt got, and attempts in a row that got no further.
+        let mut furthest = 0_u64;
+        let mut fruitless = 0;
+        progress(0, None);
         loop {
-            let chunk = tokio::select! {
+            let mut request = client.get(asset_url);
+            if done > 0 {
+                request = request.header(reqwest::header::RANGE, format!("bytes={done}-"));
+            }
+            let sent = tokio::select! {
                 () = cancel.cancelled() => return Err(anyhow::Error::new(Cancelled)),
-                chunk = response.chunk() => chunk.context("The yt-dlp download was interrupted")?,
+                sent = request.send() => sent.and_then(reqwest::Response::error_for_status),
             };
-            let Some(chunk) = chunk else { break };
-            hasher.update(&chunk);
-            file.write_all(&chunk).await?;
-            done += chunk.len() as u64;
+            let mut response = match sent {
+                Ok(response) => response,
+                Err(error) if done > 0 && fruitless < 2 => {
+                    fruitless += 1;
+                    tracing::info!(%error, done, "Asking again for the rest of {what}");
+                    continue;
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("Could not download {what}"));
+                }
+            };
+            // Where this body starts: a partial answer says, a whole one is 0.
+            let start = if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+                crate::http::content_range(response.headers()).map(|(start, _)| start)
+            } else {
+                Some(0)
+            };
+            if start != Some(done) {
+                file.set_len(0).await?;
+                file.seek(std::io::SeekFrom::Start(0)).await?;
+                hasher = sha2::Sha256::new();
+                done = 0;
+                if start != Some(0) {
+                    // Some other part: ask for the whole file.
+                    fruitless += 1;
+                    ensure!(
+                        fruitless <= 2,
+                        "Could not download {what}: the server sent the wrong part"
+                    );
+                    continue;
+                }
+            }
+            total = total.or_else(|| response.content_length().map(|length| done + length));
             progress(done, total);
+            let broke = loop {
+                let chunk = tokio::select! {
+                    () = cancel.cancelled() => return Err(anyhow::Error::new(Cancelled)),
+                    chunk = response.chunk() => chunk,
+                };
+                match chunk {
+                    Ok(Some(chunk)) => {
+                        hasher.update(&chunk);
+                        file.write_all(&chunk).await?;
+                        done += chunk.len() as u64;
+                        progress(done, total);
+                    }
+                    Ok(None) => break None,
+                    Err(error) => break Some(error),
+                }
+            };
+            // Broken off after the last byte: the checksum decides.
+            let Some(error) = broke.filter(|_| total != Some(done)) else {
+                break;
+            };
+            fruitless = if done > furthest { 0 } else { fruitless + 1 };
+            furthest = furthest.max(done);
+            if fruitless > 2 {
+                return Err(error).with_context(|| format!("The {what} download was interrupted"));
+            }
+            tracing::info!(%error, done, "The {what} download broke off; asking for the rest");
         }
         file.sync_all().await?;
         drop(file);
@@ -244,50 +343,49 @@ async fn install_from(
             .collect();
         ensure!(
             actual == expected,
-            "The downloaded yt-dlp doesn't match its release checksum, so it wasn't installed"
+            "The downloaded {what} doesn't match its release checksum, so it wasn't installed"
         );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            tokio::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).await?;
-        }
-        tokio::fs::rename(&partial, &target)
-            .await
-            .with_context(|| format!("Could not install yt-dlp at {}", target.display()))?;
+        progress(done, None);
         anyhow::Ok(())
     }
     .await;
-    if let Err(error) = downloaded {
-        let _ = tokio::fs::remove_file(&partial).await;
-        return Err(error);
+    if downloaded.is_err() {
+        let _ = tokio::fs::remove_file(partial).await;
     }
-    // The first start unpacks the standalone build, which takes a moment.
-    let output = tokio::time::timeout(
-        Duration::from_secs(90),
-        Command::new(&target)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .context("The installed yt-dlp took too long to start")?
-    .context("Could not start the installed yt-dlp")?;
+    downloaded
+}
+
+/// Starts `program` with `flag` and returns the first line it prints, or
+/// fails if it doesn't start or finish within `limit`.
+pub(crate) async fn version(
+    program: &Path,
+    flag: &str,
+    limit: Duration,
+    what: &str,
+) -> Result<String> {
+    let mut command = Command::new(program);
+    command.arg(flag).stdin(Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let output = tokio::time::timeout(limit, command.output())
+        .await
+        .with_context(|| format!("The installed {what} took too long to start"))?
+        .with_context(|| format!("Could not start the installed {what}"))?;
     ensure!(
         output.status.success(),
-        "The installed yt-dlp did not start: {}",
+        "The installed {what} did not start: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    tracing::info!(
-        path = %target.display(),
-        version = %String::from_utf8_lossy(&output.stdout).trim(),
-        "Installed yt-dlp"
-    );
-    Ok(target)
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned())
 }
 
 /// The SHA-256 in a `sha256sum`-style list for `asset`, in lower case.
-fn expected_sha256(sums: &str, asset: &str) -> Option<String> {
+pub(crate) fn expected_sha256(sums: &str, asset: &str) -> Option<String> {
     sums.lines().find_map(|line| {
         let mut parts = line.split_whitespace();
         let hash = parts.next()?;
@@ -297,7 +395,7 @@ fn expected_sha256(sums: &str, asset: &str) -> Option<String> {
     })
 }
 
-fn executable(path: &Path) -> bool {
+pub(crate) fn executable(path: &Path) -> bool {
     let Ok(metadata) = path.metadata() else {
         return false;
     };
@@ -313,7 +411,7 @@ fn executable(path: &Path) -> bool {
 }
 
 /// Install folders that apps opened from a desktop may not have on `PATH`.
-fn extra_dirs() -> Vec<PathBuf> {
+pub(crate) fn extra_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if cfg!(target_os = "macos") {
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));
@@ -493,6 +591,11 @@ async fn run(
     if cancel.is_cancelled() {
         return Err(Cancelled.into());
     }
+    tracing::info!(
+        ytdlp = %tools.ytdlp.display(),
+        ffmpeg = %tools.ffmpeg.as_deref().map_or("none".into(), |p| p.display().to_string()),
+        "Starting yt-dlp"
+    );
     let mut child = command
         .spawn()
         .with_context(|| format!("Could not start {}", tools.ytdlp.display()))?;
@@ -566,7 +669,7 @@ async fn pump(
         status = child.wait() => status.context("yt-dlp stopped unexpectedly")?,
     };
     if !status.success() {
-        bail!(failure(errors.make_contiguous(), status, without_ffmpeg));
+        return Err(failure(errors.make_contiguous(), status, without_ffmpeg));
     }
     ensure!(!saved.is_empty(), "yt-dlp finished without saving a video");
     Ok(saved)
@@ -606,8 +709,10 @@ fn confined(folder: &Path, path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-/// The last yt-dlp error, with a hint for common causes.
-fn failure(errors: &[String], status: ExitStatus, without_ffmpeg: bool) -> String {
+/// The last yt-dlp error, with a hint for common causes. Without FFmpeg, a
+/// missing format or an FFmpeg error is [`MissingFfmpeg`]: sites such as
+/// YouTube offer video and audio only as separate streams.
+fn failure(errors: &[String], status: ExitStatus, without_ffmpeg: bool) -> anyhow::Error {
     let error = errors
         .iter()
         .rev()
@@ -615,18 +720,21 @@ fn failure(errors: &[String], status: ExitStatus, without_ffmpeg: bool) -> Strin
         .or_else(|| errors.last().map(String::as_str))
         .map(str::trim);
     let Some(error) = error else {
-        return format!("yt-dlp stopped ({status}) without an error message.");
+        return anyhow::anyhow!("yt-dlp stopped ({status}) without an error message.");
     };
+    if without_ffmpeg
+        && (error.to_ascii_lowercase().contains("ffmpeg")
+            || error.contains("Requested format is not available"))
+    {
+        tracing::info!(error, "yt-dlp needs FFmpeg for this link");
+        return anyhow::Error::new(MissingFfmpeg);
+    }
     let hint = if error.contains("Unsupported URL") {
         " This site is not supported by yt-dlp."
-    } else if without_ffmpeg
-        && (error.contains("ffmpeg") || error.contains("Requested format is not available"))
-    {
-        " Install FFmpeg so yt-dlp can combine separate video and audio."
     } else {
         ""
     };
-    format!("yt-dlp: {error}{hint}")
+    anyhow::anyhow!("yt-dlp: {error}{hint}")
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -674,7 +782,7 @@ async fn remove_dir(dir: &Path) {
 }
 
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Stops yt-dlp and the processes it started, then waits for it to exit.
 async fn stop(child: &mut Child) {
@@ -795,7 +903,9 @@ pub(crate) mod tests {
         .await?;
         assert_eq!(installed, root.path().join("tools").join("yt-dlp"));
         assert!(executable(&installed));
-        assert_eq!(seen.last(), Some(&(26, Some(26))));
+        assert!(seen.contains(&(26, Some(26))));
+        // Checked; starting it once has no size to show.
+        assert_eq!(seen.last(), Some(&(26, None)));
         sums_server.abort();
 
         let bad = format!("{}  yt-dlp_linux\n", "0".repeat(64));
@@ -816,6 +926,97 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(&elsewhere)?.count(), 0);
         sums_server.abort();
         binary_server.abort();
+        Ok(())
+    }
+
+    /// A download that breaks off goes on from where it stopped, or starts
+    /// over when the server sends the whole file again; one that keeps
+    /// breaking off at the same place gives up and leaves nothing.
+    #[tokio::test]
+    async fn checked_downloads_resume_or_start_over_and_give_up_when_stuck() -> Result<()> {
+        use crate::http::tests::{Behavior, content, serve};
+        use sha2::Digest as _;
+        use std::sync::Arc;
+
+        let body = content(200 * 1024);
+        let size = body.len() as u64;
+        let cut = 70 * 1024;
+        let hash: String = sha2::Sha256::digest(body.as_slice())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let sums = format!("{hash}  asset\n").into_bytes();
+        let (sums_url, _, sums_server) = serve(Arc::new(sums), Behavior::default()).await;
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let cancel = CancellationToken::new();
+        let root = tempfile::tempdir()?;
+        let range = |head: &String| {
+            head.lines().find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("range: ")
+                    .map(str::to_owned)
+            })
+        };
+
+        for ranges in [true, false] {
+            let behavior = Behavior {
+                ranges,
+                cut_after: Some(cut),
+                ..Behavior::default()
+            };
+            let (url, requests, server) = serve(body.clone(), behavior).await;
+            let partial = root.path().join(format!("ranges-{ranges}"));
+            let mut seen = Vec::new();
+            download_checked(
+                &client,
+                &sums_url,
+                &url,
+                "asset",
+                &partial,
+                "test",
+                &cancel,
+                &mut |done, total| seen.push((done, total)),
+            )
+            .await?;
+            assert_eq!(std::fs::read(&partial)?, *body, "ranges {ranges}");
+            let requests = requests.lock().unwrap().clone();
+            assert_eq!(requests.len(), 2, "ranges {ranges}");
+            assert_eq!(range(&requests[0]), None);
+            assert_eq!(range(&requests[1]), Some(format!("bytes={cut}-")));
+            let after = seen
+                .iter()
+                .position(|step| *step == (cut as u64, Some(size)));
+            let restart = seen[after.unwrap()..].contains(&(0, Some(size)));
+            assert_eq!(restart, !ranges, "ranges {ranges}: {seen:?}");
+            assert_eq!(seen.last(), Some(&(size, None)));
+            server.abort();
+        }
+
+        let stuck = Behavior {
+            cut_after: Some(cut),
+            cut_always: true,
+            ..Behavior::default()
+        };
+        let (url, requests, server) = serve(body.clone(), stuck).await;
+        let partial = root.path().join("stuck");
+        let error = download_checked(
+            &client,
+            &sums_url,
+            &url,
+            "asset",
+            &partial,
+            "test",
+            &cancel,
+            &mut |_, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("interrupted"), "{error:#}");
+        assert!(!partial.exists());
+        // The first try, then three that get no further.
+        assert_eq!(requests.lock().unwrap().len(), 4);
+        server.abort();
+        sums_server.abort();
         Ok(())
     }
 
@@ -928,13 +1129,31 @@ pub(crate) mod tests {
             "WARNING: falling back".to_owned(),
             "ERROR: Unsupported URL: https://a.example/".to_owned(),
         ];
-        let message = failure(&lines, status, false);
+        let message = failure(&lines, status, false).to_string();
         assert!(message.starts_with("yt-dlp: Unsupported URL"));
         assert!(message.ends_with("not supported by yt-dlp."));
-        let missing = ["ERROR: [youtube] x: Requested format is not available".to_owned()];
-        assert!(failure(&missing, status, true).contains("Install FFmpeg"));
-        assert!(!failure(&missing, status, false).contains("Install FFmpeg"));
-        assert!(failure(&[], status, false).contains("without an error message"));
+        assert!(!MissingFfmpeg::is(&failure(&lines, status, true)));
+        // Without FFmpeg, YouTube has no format with both video and audio,
+        // and other sites ask for FFmpeg to merge or fix files.
+        for line in [
+            "ERROR: [youtube] pm3fH88zpMQ: Requested format is not available. Use --list-formats for a list of available formats",
+            "ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting due to --abort-on-error",
+            "ERROR: Postprocessing: ffprobe and ffmpeg not found. Please install or provide the path using --ffmpeg-location",
+        ] {
+            let lines = ["WARNING: something first".to_owned(), line.to_owned()];
+            let error = failure(&lines, status, true);
+            assert!(MissingFfmpeg::is(&error), "{line}");
+            assert!(MissingFfmpeg::matches(&format!("{error:#}")), "{line}");
+            // With FFmpeg present, the same error is yt-dlp's to explain.
+            let error = failure(&lines, status, false);
+            assert!(!MissingFfmpeg::is(&error), "{line}");
+            assert!(error.to_string().starts_with("yt-dlp: "), "{line}");
+        }
+        assert!(
+            failure(&[], status, false)
+                .to_string()
+                .contains("without an error message")
+        );
     }
 
     #[test]
