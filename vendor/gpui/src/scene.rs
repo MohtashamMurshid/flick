@@ -660,6 +660,12 @@ pub(crate) struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(target_os = "macos")]
     pub image_buffer: core_video::pixel_buffer::CVPixelBuffer,
+    /// Flick: the texture shared with OpenGL, read while the scene holds it.
+    #[cfg(all(target_os = "linux", any(feature = "x11", feature = "wayland")))]
+    pub shared: crate::SharedTextureRead,
+    /// Flick: the size of its top-left part that is painted.
+    #[cfg(all(target_os = "linux", any(feature = "x11", feature = "wayland")))]
+    pub shared_source: crate::Size<crate::DevicePixels>,
 }
 
 impl From<PaintSurface> for Primitive {

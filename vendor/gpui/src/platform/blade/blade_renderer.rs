@@ -107,6 +107,27 @@ struct ShaderSurfacesData {
     s_surface: gpu::Sampler,
 }
 
+/// Flick: where a texture shared with OpenGL is painted, and which part of
+/// it; see `shared_texture.rs`.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SharedTextureParams {
+    bounds: PodBounds,
+    content_mask: PodBounds,
+    texture_size: [f32; 2],
+    source_size: [f32; 2],
+}
+
+#[cfg(target_os = "linux")]
+#[derive(blade_macros::ShaderData)]
+struct ShaderSharedTextureData {
+    globals: GlobalParams,
+    shared_locals: SharedTextureParams,
+    t_shared: gpu::TextureView,
+    s_shared: gpu::Sampler,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[repr(C)]
 struct PathSprite {
@@ -131,6 +152,8 @@ struct BladePipelines {
     mono_sprites: gpu::RenderPipeline,
     poly_sprites: gpu::RenderPipeline,
     surfaces: gpu::RenderPipeline,
+    #[cfg(target_os = "linux")]
+    shared_textures: gpu::RenderPipeline,
 }
 
 impl BladePipelines {
@@ -300,6 +323,21 @@ impl BladePipelines {
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
             }),
+            #[cfg(target_os = "linux")]
+            shared_textures: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "shared_textures",
+                data_layouts: &[&ShaderSharedTextureData::layout()],
+                vertex: shader.at("vs_shared_texture"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_shared_texture")),
+                color_targets,
+                multisample_state: gpu::MultisampleState::default(),
+            }),
         }
     }
 
@@ -312,6 +350,8 @@ impl BladePipelines {
         gpu.destroy_render_pipeline(&mut self.mono_sprites);
         gpu.destroy_render_pipeline(&mut self.poly_sprites);
         gpu.destroy_render_pipeline(&mut self.surfaces);
+        #[cfg(target_os = "linux")]
+        gpu.destroy_render_pipeline(&mut self.shared_textures);
     }
 }
 
@@ -341,6 +381,10 @@ pub struct BladeRenderer {
     path_intermediate_msaa_texture: Option<gpu::Texture>,
     path_intermediate_msaa_texture_view: Option<gpu::TextureView>,
     rendering_parameters: RenderingParameters,
+    /// Flick: the shared textures the last submitted frame samples, held
+    /// until the GPU has finished it.
+    #[cfg(target_os = "linux")]
+    shared_reads: Vec<super::SharedTextureRead>,
 }
 
 impl BladeRenderer {
@@ -427,6 +471,8 @@ impl BladeRenderer {
             path_intermediate_msaa_texture,
             path_intermediate_msaa_texture_view,
             rendering_parameters,
+            #[cfg(target_os = "linux")]
+            shared_reads: Vec::new(),
         })
     }
 
@@ -450,6 +496,16 @@ impl BladeRenderer {
             );
             while !self.gpu.wait_for(&last_sp, MAX_FRAME_TIME_MS) {}
         }
+        // No frame is in flight now, so none reads a shared texture.
+        #[cfg(target_os = "linux")]
+        self.shared_reads.clear();
+    }
+
+    /// Flick: makes textures OpenGL can share, in this renderer's GPU
+    /// context, which every window shares.
+    #[cfg(target_os = "linux")]
+    pub fn shared_texture_allocator(&self) -> super::SharedTextureAllocator {
+        super::SharedTextureAllocator::new(self.gpu.clone())
     }
 
     pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
@@ -641,6 +697,8 @@ impl BladeRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) {
+        #[cfg(target_os = "linux")]
+        let mut shared_reads = Vec::new();
         self.command_encoder.start();
         self.atlas.before_frame(&mut self.command_encoder);
 
@@ -813,6 +871,36 @@ impl BladeRenderer {
                     );
                     encoder.draw(0, 4, 0, sprites.len() as u32);
                 }
+                // Flick: on Linux a surface is a texture shared with OpenGL.
+                #[cfg(target_os = "linux")]
+                PrimitiveBatch::Surfaces(surfaces) => {
+                    let mut encoder = pass.with(&self.pipelines.shared_textures);
+                    for surface in surfaces {
+                        let texture = surface.shared.texture();
+                        let full = texture.size();
+                        let source = surface.shared_source;
+                        encoder.bind(
+                            0,
+                            &ShaderSharedTextureData {
+                                globals,
+                                shared_locals: SharedTextureParams {
+                                    bounds: surface.bounds.into(),
+                                    content_mask: surface.content_mask.bounds.into(),
+                                    texture_size: [full.width.0 as f32, full.height.0 as f32],
+                                    source_size: [
+                                        source.width.0.clamp(1, full.width.0) as f32,
+                                        source.height.0.clamp(1, full.height.0) as f32,
+                                    ],
+                                },
+                                t_shared: texture.raw_view(),
+                                s_shared: self.atlas_sampler,
+                            },
+                        );
+                        encoder.draw(0, 4, 0, 1);
+                        shared_reads.push(surface.shared.clone());
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
                 PrimitiveBatch::Surfaces(surfaces) => {
                     let mut _encoder = pass.with(&self.pipelines.surfaces);
 
@@ -915,6 +1003,10 @@ impl BladeRenderer {
 
         self.wait_for_gpu();
         self.last_sync_point = Some(sync_point);
+        #[cfg(target_os = "linux")]
+        {
+            self.shared_reads = shared_reads;
+        }
     }
 }
 

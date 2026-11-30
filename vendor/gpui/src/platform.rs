@@ -17,6 +17,10 @@ mod mac;
 ))]
 mod blade;
 
+// Flick: textures shared with OpenGL, for video on X11.
+#[cfg(all(target_os = "linux", any(feature = "x11", feature = "wayland")))]
+pub use blade::{SharedTexture, SharedTextureAllocator, SharedTextureRead};
+
 #[cfg(any(test, feature = "test-support"))]
 mod test;
 
@@ -547,6 +551,12 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn set_client_inset(&self, _inset: Pixels) {}
     fn gpu_specs(&self) -> Option<GpuSpecs>;
+
+    /// Flick: makes textures OpenGL can share, in this window's GPU context.
+    #[cfg(all(target_os = "linux", any(feature = "x11", feature = "wayland")))]
+    fn shared_texture_allocator(&self) -> Option<SharedTextureAllocator> {
+        None
+    }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 
