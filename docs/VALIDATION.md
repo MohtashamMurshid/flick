@@ -6,6 +6,59 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Orca and NVDA in CI, and announcements on Windows and Linux, on 2026-12-01
+
+On the Mac mini (Apple M6, macOS 27.2, screen locked), branch `t3/screen-readers-ci` from `82d22a3`, Rust 1.99.0. **Nothing ran on Linux or Windows, and no screen reader spoke**: the new CI steps run for the first time when the branch is pushed. Nothing was heard. The Mac's output stayed muted, Flick ran with `FLICK_AUDIO=null` and saved mute, and neither Orca nor NVDA was started here.
+
+- **What a screen reader would have read wrong, found by reading the bridge before CI:**
+  - **Announcements reached only VoiceOver.** `announce::speak` did nothing outside macOS, and the announcer listened only for VoiceOver. So NVDA and Orca users never heard "Paused", "Playing", the title, the volume, status messages, or errors, and the player's controls still hid while they used it. Now `a11y::Tree::announce` speaks through VoiceOver as before, and on Windows and Linux it adds each announcement to the AccessKit tree as a new label under the window, marked as an assertive live region. AccessKit 0.25 reports a new live node with a name as UI Automation's `LiveRegionChanged` (`accesskit_windows` 0.35.2, `adapter.rs`), which NVDA speaks as `ui.message(name)`. On Linux it becomes AT-SPI's `object:announcement` (`accesskit_atspi_common` 0.21.1), which Orca speaks through its `onAnnouncement`/`_on_announcement` handler, checked in Orca 46.1's and 50.1.2's source. Each announcement is a new node, so "Paused" twice is spoken twice. Several in one frame are joined as sentences, so the second doesn't cut off the first.
+  - **Which screen reader is running.** On Windows, Flick reads the system's screen reader flag (`SPI_GETSCREENREADER`), which NVDA, JAWS, and Narrator set. On Linux it reads AT-SPI's `ScreenReaderEnabled`, which GNOME sets with its screen reader switch, or finds an `orca` process (by `comm`, or by the command line with `setproctitle`). It checks every 2 s, on its own thread.
+  - **A page change went unannounced.** Pressing Return on a sidebar item changes the page, but focus stays on that item, so nothing said the page had changed. Every screen reader now hears the page's name, VoiceOver included. The page Flick opens on isn't spoken.
+  - **The play button read backwards.** It was a check box named for its action and checked while playing: "Pause (Space), check box, checked". It is now a button named Play (Space) or Pause (Space), in the player and in picture in picture. AppKit maps it to `AXButton`.
+  - No new strings: the page names are the sidebar's existing ones.
+- **Backend tests.** With `CARGO_INCREMENTAL=0 FLICK_AUDIO=null`, `cargo test -p flick --features runtime-shaders` passed 629 tests, with 62 opt-ins ignored. Three tests are new:
+  - `announcements_publish_a_new_live_region_each_time`: the live region is a `Label` with `Live::Assertive` under the root and after the registry's nodes. A repeat is a new node and removes the old one. Two announcements join as "Paused. Volume 80%". An empty one publishes nothing, and the last region stays across later frames and in the activation snapshot.
+  - `page_changes_are_spoken_but_not_the_first_page`.
+  - `orca_is_found_by_its_command_line`.
+- **Lint.** `cargo fmt --all -- --check` and `cargo clippy -p flick --features runtime-shaders --all-targets -- -D warnings` passed. With the stand-in C tools in `/tmp/flick-tools/standin` (and `AWS_LC_SYS_PREBUILT_NASM=1` for Windows), `cargo clippy -p flick --target x86_64-unknown-linux-gnu --all-targets -- -D warnings` and the same for `x86_64-pc-windows-msvc` passed on the whole crate. An unused variable injected into `announce.rs`'s Linux code failed the Linux run, and one in its Windows code failed the Windows run.
+- **macOS, VoiceOver's AppKit tree.**
+  - The external client (`swiftc scripts/check-macos-accessibility.swift`, run on Flick's process) again got only `AXWindows returned no AXWindow elements. Returned roles: ["AXApplication"]` in the locked session.
+  - A temporary in-process probe, not committed, did what VoiceOver does from inside Flick. It forced frames, walked `NSApp.windows` through `accessibilityChildren`, and called `accessibilityPerformPress` on elements by title. The debug build ran on a throwaway profile with `FLICK_SCREEN_READER=1`, its library holding a generated 60-second 1280×720 H.264 clip titled "Screen reader test":
+    - The library read `AXGroup "Library"` with nine `AXRadioButton`s, Home's value 1 and Settings' 0, then `AXButton "Add Folder…"`, `AXButton "Add Files…"`, `AXTextField "Search library"`, and `AXRow "Screen reader test"`.
+    - Pressing Settings logged `Showing a library page page=Settings`, then `Screen reader announcement text="Settings"` 224 ms later. Pressing Home gave `text="Home"`.
+    - Pressing the row opened the clip on AVFoundation (first picture 71 ms) and logged `text="Playing Screen reader test"`.
+    - The player's play control was `AXButton "Pause (Space)"`, where it had been an `AXCheckBox`. Pressing it logged `text="Paused"`, and it became `AXButton "Play (Space)"`. Pressing that logged `text="Playing"`.
+    - The rest of the player's tree read as before: Back to Library, Play on, the volume and position sliders, and the other buttons.
+  - VoiceOver wasn't running, so this shows the tree and the announcements Flick posts, not VoiceOver's speech.
+- **CI steps, checked but not run.** Both steps run after the existing tree checks, in the packaging workflow, and use Flick the way a blind user would: Tab through the sidebar and toolbar until Home and Settings were read as tabs and some button by name and role, Shift+Tab back to Settings and Return, the same back to Home, Tab to the video and Return, Space, Tab to the play button, and Space on it. After each key they listen until the screen reader is quiet for 0.8 s, and write the key and what was said to `transcript.txt`. A failure prints the transcript, everything said, the end of the screen reader's log and Flick's, and Flick's accessibility tree. Pull requests fail; elsewhere a failure only warns.
+  - **Linux, "Check what Orca says in Flick"** (`scripts/check-linux-screen-reader.py`). The step installs Ubuntu's `orca` without recommends, so there's no synthesizer, and generates a 2-minute clip. It then runs Orca and the installed Flick under `xvfb-run` and `dbus-run-session` with AT-SPI on. Keys go through `xdotool key` (XTEST) after `xdotool windowfocus`. `ubuntu-latest` is now Ubuntu 26.04 (runner-images README), whose Orca is 50.1.2; 24.04's is 46.1. Both versions' source was read for this:
+    - Orca has no speech server: `SPEECHD_ADDRESS` names a socket nobody listens on and `SPEECHD_CMD=/bin/false`, so speech-dispatcher can't start. Orca logs each utterance in its debug log as `SPEECH OUTPUT: '…'`, in both versions.
+    - `orca --debug-file` opens that log block-buffered, so the script opens it line-buffered at `LEVEL_INFO` before starting Orca's own launcher in the same Python process. Orca 50 dropped the `--disable` and `--user-prefs` options, so Orca keeps its defaults (key echo on), with GSettings in memory and its own data folders.
+  - **Windows, "Check what NVDA says in Flick"** (`scripts/check-windows-screen-reader.ps1`).
+    - It downloads NV Access's NVDA 2026.3.1 launcher (`nvda_2026.3.1.exe`, 69,896,584 bytes). It checks its SHA-256, `6f80a5b0ca720a7d0d314b5be212f37388bbe81a1107ac3298c1821a1cd3f052`, the value in NV Access's release notes and GitHub's asset digest; the same hash was computed here from the download, which was then deleted.
+    - It makes a portable copy with `--create-portable-silent`, then runs that copy with `--minimal --log-level=12`. Level 12 is input/output, which logs each utterance as `Speaking [...]`.
+    - Its `nvda.ini` selects the silence synthesizer and turns off start sounds, the welcome dialog, usage-stats questions, and update checks. NVDA sets the system's screen reader flag, which Flick reads.
+    - Keys are sent with `keybd_event`. Before each key, Flick's window is brought to the front with the Alt-key-then-`SetForegroundWindow` method.
+    - Guidepup's setup action installs its own NVDA build with an add-on and reads speech from it; this uses NV Access's release and NVDA's own log instead, so no add-on and no registry changes.
+  - **Checks of the scripts.**
+    - actionlint 1.7.12 (with shellcheck 0.11.0) passed on the workflow, and `python3 -m py_compile` passed on the Orca script.
+    - PowerShell 7.4.6 (osx-arm64, checked against its `hashes.sha256`, downloaded into its own folder and deleted afterwards) parsed the NVDA script and the step's inline script.
+    - The NVDA script's log functions ran under it against a made-up NVDA log: header lines, speech commands in the list, a string with an apostrophe, and a last line written in two parts. Its C# key helper compiled.
+    - The Orca script's driving ran against a fake `xdotool` that models Flick's focus order and Orca's log lines. It passed in 41 s. With page announcements missing it failed with "Orca didn't say the page change to Settings", and with role names missing, "Tabbing through Flick, Orca never read a button by name and role" after 60 presses.
+- **What CI must show.** The step log, and `transcript.txt` in the `linux-orca` and `windows-nvda` artifacts, list each key and what was said. The checks accept any wording that contains these, and the wording below follows Orca's and NVDA's source, not a run:
+  - After the window comes forward, an utterance starting with "Flick": Orca's "Flick frame", or NVDA's window title.
+  - While tabbing, Home and Settings read as tabs ("Home page tab." for Orca, with "tab" for NVDA), and a button such as "Add Folder… push button." or "Add Folder… button". Then the line `Heard: Home as '…', Settings as '…', a button as '…'`.
+  - After `[Return]` (Orca) or `[Enter]` (NVDA) on Settings, an utterance that is exactly `Settings`, the live region; after the one on Home, exactly `Home`.
+  - After Return or Enter on "Screen reader test", within 30 s, `Playing Screen reader test`.
+  - After `[space]` (Orca) or `[Space]` (NVDA), exactly `Paused`. Then, tabbing, the play button read as `Play (Space)` with "button". After Space on it, exactly `Playing`.
+  - The last line is "Orca read Flick's sidebar, toolbar, page changes, video, and playback state." or "NVDA read …". In the raw logs, Orca's are `SPEECH OUTPUT: 'Paused' …` lines in `orca-debug.log`, and NVDA's are `Speaking ['Paused']` in `nvda.log`. `speech.txt` lists every utterance in order. Flick's own logs, also uploaded, should show `Screen reader announcement text="Paused"` and the like at debug level.
+- **Not covered.**
+  - Hearing any of it: CI checks the text each screen reader would speak, through a silent synthesizer on Windows and no speech server on Linux.
+  - JAWS and Narrator, Orca on Wayland, and braille.
+  - VoiceOver itself, which can't run on the locked screen.
+  - The order of a right-to-left layout.
+  - A slow runner could also need more than 0.8 s of quiet between utterances; then the transcript would show speech landing a key late.
+
 ### Audio track switching and DTS, TrueHD, and LPCM outside MKV on AVFoundation on 2026-11-30
 
 On the Mac mini (Apple M6, macOS 27.2, screen locked), branch `t3/avf-audio-everywhere` from `e128e63`, Rust 1.99.0, Homebrew FFmpeg 9.1 for fixtures and references, and the shipping 0.1.2 DMG's libmpv with its FFmpeg 9.0.2 libraries from `/tmp/flick-dmg/fw`. VLC 3.0.24 is the notarized build in `/tmp/vlc-bench`. Other sessions built and ran players on the same Mac throughout. The Mac's output stayed muted; AVPlayer was muted by `FLICK_AUDIO=null` and a saved mute, libmpv used its null output, VLC its dummy output, and nothing was heard.
