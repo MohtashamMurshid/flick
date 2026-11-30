@@ -218,6 +218,11 @@ async fn install_from(
 /// the program in messages. `partial` is removed unless it checks out.
 /// `progress` gets the bytes so far and the size, when known, and once the
 /// file checks out, the bytes and no size: what follows has none to show.
+///
+/// A download that breaks off asks for the rest, and starts over when the
+/// server sends the whole file instead. It gives up after three attempts in
+/// a row that get no further than before. The checksum covers the joined
+/// file.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn download_checked(
     client: &reqwest::Client,
@@ -230,7 +235,7 @@ pub(crate) async fn download_checked(
     progress: &mut (impl FnMut(u64, Option<u64>) + Send),
 ) -> Result<()> {
     use sha2::Digest as _;
-    use tokio::io::AsyncWriteExt as _;
+    use tokio::io::{AsyncSeekExt as _, AsyncWriteExt as _};
 
     let sums = client
         .get(sums_url)
@@ -249,31 +254,85 @@ pub(crate) async fn download_checked(
             .with_context(|| format!("Could not create {}", dir.display()))?;
     }
     let downloaded = async {
-        let mut response = client
-            .get(asset_url)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .with_context(|| format!("Could not download {what}"))?;
-        let total = response.content_length();
         let mut file = tokio::fs::File::create(partial)
             .await
             .with_context(|| format!("Could not write {}", partial.display()))?;
         let mut hasher = sha2::Sha256::new();
         let mut done = 0_u64;
-        progress(0, total);
+        let mut total = None;
+        // The furthest any attempt got, and attempts in a row that got no further.
+        let mut furthest = 0_u64;
+        let mut fruitless = 0;
+        progress(0, None);
         loop {
-            let chunk = tokio::select! {
+            let mut request = client.get(asset_url);
+            if done > 0 {
+                request = request.header(reqwest::header::RANGE, format!("bytes={done}-"));
+            }
+            let sent = tokio::select! {
                 () = cancel.cancelled() => return Err(anyhow::Error::new(Cancelled)),
-                chunk = response.chunk() => {
-                    chunk.with_context(|| format!("The {what} download was interrupted"))?
+                sent = request.send() => sent.and_then(reqwest::Response::error_for_status),
+            };
+            let mut response = match sent {
+                Ok(response) => response,
+                Err(error) if done > 0 && fruitless < 2 => {
+                    fruitless += 1;
+                    tracing::info!(%error, done, "Asking again for the rest of {what}");
+                    continue;
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("Could not download {what}"));
                 }
             };
-            let Some(chunk) = chunk else { break };
-            hasher.update(&chunk);
-            file.write_all(&chunk).await?;
-            done += chunk.len() as u64;
+            // Where this body starts: a partial answer says, a whole one is 0.
+            let start = if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+                crate::http::content_range(response.headers()).map(|(start, _)| start)
+            } else {
+                Some(0)
+            };
+            if start != Some(done) {
+                file.set_len(0).await?;
+                file.seek(std::io::SeekFrom::Start(0)).await?;
+                hasher = sha2::Sha256::new();
+                done = 0;
+                if start != Some(0) {
+                    // Some other part: ask for the whole file.
+                    fruitless += 1;
+                    ensure!(
+                        fruitless <= 2,
+                        "Could not download {what}: the server sent the wrong part"
+                    );
+                    continue;
+                }
+            }
+            total = total.or_else(|| response.content_length().map(|length| done + length));
             progress(done, total);
+            let broke = loop {
+                let chunk = tokio::select! {
+                    () = cancel.cancelled() => return Err(anyhow::Error::new(Cancelled)),
+                    chunk = response.chunk() => chunk,
+                };
+                match chunk {
+                    Ok(Some(chunk)) => {
+                        hasher.update(&chunk);
+                        file.write_all(&chunk).await?;
+                        done += chunk.len() as u64;
+                        progress(done, total);
+                    }
+                    Ok(None) => break None,
+                    Err(error) => break Some(error),
+                }
+            };
+            // Broken off after the last byte: the checksum decides.
+            let Some(error) = broke.filter(|_| total != Some(done)) else {
+                break;
+            };
+            fruitless = if done > furthest { 0 } else { fruitless + 1 };
+            furthest = furthest.max(done);
+            if fruitless > 2 {
+                return Err(error).with_context(|| format!("The {what} download was interrupted"));
+            }
+            tracing::info!(%error, done, "The {what} download broke off; asking for the rest");
         }
         file.sync_all().await?;
         drop(file);
@@ -867,6 +926,97 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(&elsewhere)?.count(), 0);
         sums_server.abort();
         binary_server.abort();
+        Ok(())
+    }
+
+    /// A download that breaks off goes on from where it stopped, or starts
+    /// over when the server sends the whole file again; one that keeps
+    /// breaking off at the same place gives up and leaves nothing.
+    #[tokio::test]
+    async fn checked_downloads_resume_or_start_over_and_give_up_when_stuck() -> Result<()> {
+        use crate::http::tests::{Behavior, content, serve};
+        use sha2::Digest as _;
+        use std::sync::Arc;
+
+        let body = content(200 * 1024);
+        let size = body.len() as u64;
+        let cut = 70 * 1024;
+        let hash: String = sha2::Sha256::digest(body.as_slice())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let sums = format!("{hash}  asset\n").into_bytes();
+        let (sums_url, _, sums_server) = serve(Arc::new(sums), Behavior::default()).await;
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let cancel = CancellationToken::new();
+        let root = tempfile::tempdir()?;
+        let range = |head: &String| {
+            head.lines().find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("range: ")
+                    .map(str::to_owned)
+            })
+        };
+
+        for ranges in [true, false] {
+            let behavior = Behavior {
+                ranges,
+                cut_after: Some(cut),
+                ..Behavior::default()
+            };
+            let (url, requests, server) = serve(body.clone(), behavior).await;
+            let partial = root.path().join(format!("ranges-{ranges}"));
+            let mut seen = Vec::new();
+            download_checked(
+                &client,
+                &sums_url,
+                &url,
+                "asset",
+                &partial,
+                "test",
+                &cancel,
+                &mut |done, total| seen.push((done, total)),
+            )
+            .await?;
+            assert_eq!(std::fs::read(&partial)?, *body, "ranges {ranges}");
+            let requests = requests.lock().unwrap().clone();
+            assert_eq!(requests.len(), 2, "ranges {ranges}");
+            assert_eq!(range(&requests[0]), None);
+            assert_eq!(range(&requests[1]), Some(format!("bytes={cut}-")));
+            let after = seen
+                .iter()
+                .position(|step| *step == (cut as u64, Some(size)));
+            let restart = seen[after.unwrap()..].contains(&(0, Some(size)));
+            assert_eq!(restart, !ranges, "ranges {ranges}: {seen:?}");
+            assert_eq!(seen.last(), Some(&(size, None)));
+            server.abort();
+        }
+
+        let stuck = Behavior {
+            cut_after: Some(cut),
+            cut_always: true,
+            ..Behavior::default()
+        };
+        let (url, requests, server) = serve(body.clone(), stuck).await;
+        let partial = root.path().join("stuck");
+        let error = download_checked(
+            &client,
+            &sums_url,
+            &url,
+            "asset",
+            &partial,
+            "test",
+            &cancel,
+            &mut |_, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("interrupted"), "{error:#}");
+        assert!(!partial.exists());
+        // The first try, then three that get no further.
+        assert_eq!(requests.lock().unwrap().len(), 4);
+        server.abort();
+        sums_server.abort();
         Ok(())
     }
 
