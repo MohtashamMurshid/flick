@@ -78,9 +78,15 @@ languages! {
     Ukrainian, "uk", "Українська";
     Greek, "el", "Ελληνικά";
     Catalan, "ca", "Català";
+    Valencian, "ca-ES-valencia", "Valencià";
     Basque, "eu", "Euskara";
     Galician, "gl", "Galego";
+    Asturian, "ast", "Asturianu";
+    Aragonese, "an", "Aragonés";
     Occitan, "oc", "Occitan";
+    Corsican, "co", "Corsu";
+    Friulian, "fur", "Furlan";
+    Walloon, "wa", "Walon";
     PortuguesePortugal, "pt-PT", "Português (Portugal)";
     SpanishLatinAmerica, "es-419", "Español (Latinoamérica)";
     Slovenian, "sl", "Slovenščina";
@@ -123,11 +129,14 @@ languages! {
     Punjabi, "pa", "ਪੰਜਾਬੀ";
     Assamese, "as", "অসমীয়া";
     Nepali, "ne", "नेपाली";
+    Maithili, "mai", "मैथिली";
+    Bodo, "brx", "बर’";
     Sinhala, "si", "සිංහල";
     Arabic, "ar", "العربية";
     Hebrew, "he", "עברית";
     Persian, "fa", "فارسی";
     Urdu, "ur", "اردو";
+    Kashmiri, "ks", "کٲشُر";
     Uyghur, "ug", "ئۇيغۇرچە";
     Swahili, "sw", "Kiswahili";
     Afrikaans, "af", "Afrikaans";
@@ -144,12 +153,21 @@ pub fn init(preference: Language) {
 }
 
 /// The interface language as the two-letter ISO 639-1 code a DVD's menus
-/// are chosen by.
+/// are chosen by. Languages without one use the language discs sold where
+/// they're spoken most likely have: Spanish for Asturian, Italian for
+/// Friulian, and Hindi for Bodo and Maithili.
 pub fn dvd_language() -> &'static str {
     let tag = ACTIVE.get().copied().unwrap_or_default().tag();
+    iso_639_1(tag)
+}
+
+fn iso_639_1(tag: &'static str) -> &'static str {
     match tag.split('-').next().unwrap_or_default() {
         "" => "en",
         "fil" => "tl",
+        "ast" => "es",
+        "fur" => "it",
+        "brx" | "mai" => "hi",
         primary => primary,
     }
 }
@@ -157,15 +175,23 @@ pub fn dvd_language() -> &'static str {
 /// Match regional variants of supported languages. An explicit English
 /// preference wins over later translations. Traditional and Simplified
 /// Chinese, Brazilian and European Portuguese, and Spain's and Latin
-/// America's Spanish are told apart by script or region.
+/// America's Spanish are told apart by script or region, and Valencian from
+/// Catalan by its variant. Kashmiri in Devanagari is passed over, since the
+/// catalog is in Perso-Arabic script.
 fn select<'a>(preferences: impl IntoIterator<Item = &'a str>) -> Language {
     preferences
         .into_iter()
         .find_map(|tag| {
-            let tag = tag.split(['.', '@']).next()?.to_ascii_lowercase();
-            let mut parts = tag.split(['-', '_']);
+            let tag = tag.to_ascii_lowercase();
+            // POSIX locales put a variant or script after `@`, as in
+            // `ca_ES.UTF-8@valencia` or `ks_IN@devanagari`.
+            let (locale, modifier) = tag.split_once('@').unwrap_or((&tag, ""));
+            let mut parts = locale.split('.').next()?.split(['-', '_']);
             let primary = parts.next()?;
-            let rest: Vec<&str> = parts.collect();
+            let rest: Vec<&str> = parts
+                .chain([modifier])
+                .filter(|part| !part.is_empty())
+                .collect();
             let region = rest
                 .iter()
                 .find(|part| {
@@ -178,6 +204,13 @@ fn select<'a>(preferences: impl IntoIterator<Item = &'a str>) -> Language {
                     "zh-hant"
                 }
                 "zh" => "zh-hans",
+                "ca" if rest.contains(&"valencia") => "ca-es-valencia",
+                "ks" if rest
+                    .iter()
+                    .any(|part| matches!(*part, "deva" | "devanagari")) =>
+                {
+                    return None;
+                }
                 "pt" if matches!(
                     region,
                     Some(
@@ -451,5 +484,60 @@ mod tests {
         assert_eq!(select(["ar-EG"]), Language::Arabic);
         assert_eq!(select(["sr-Cyrl-RS"]), Language::Serbian);
         assert_eq!(select(["yo-NG", "eo"]), Language::English);
+    }
+
+    #[test]
+    fn matches_the_regional_languages_vlc_has() {
+        assert_eq!(select(["ast"]), Language::Asturian);
+        assert_eq!(select(["ast-ES"]), Language::Asturian);
+        assert_eq!(select(["an_ES.UTF-8"]), Language::Aragonese);
+        assert_eq!(select(["co-FR"]), Language::Corsican);
+        assert_eq!(select(["fur-IT"]), Language::Friulian);
+        assert_eq!(select(["wa_BE.UTF-8"]), Language::Walloon);
+        assert_eq!(select(["brx-IN"]), Language::Bodo);
+        assert_eq!(select(["mai"]), Language::Maithili);
+        assert_eq!(select(["mai-NP"]), Language::Maithili);
+        assert_eq!(select(["ks"]), Language::Kashmiri);
+        assert_eq!(select(["ks-Arab"]), Language::Kashmiri);
+        assert_eq!(select(["ks-IN"]), Language::Kashmiri);
+        assert_eq!(select(["ks-Arab-IN"]), Language::Kashmiri);
+        assert_eq!(select(["ks_IN.UTF-8"]), Language::Kashmiri);
+        assert_eq!(select(["ks-Deva-IN", "hi-IN"]), Language::Hindi);
+        assert_eq!(select(["ks_IN@devanagari"]), Language::English);
+    }
+
+    #[test]
+    fn tells_valencian_from_catalan() {
+        assert_eq!(select(["ca-ES-valencia"]), Language::Valencian);
+        assert_eq!(select(["ca-valencia"]), Language::Valencian);
+        assert_eq!(select(["ca-ES@valencia"]), Language::Valencian);
+        assert_eq!(select(["ca_ES.UTF-8@valencia"]), Language::Valencian);
+        assert_eq!(select(["ca"]), Language::Catalan);
+        assert_eq!(select(["ca-ES"]), Language::Catalan);
+        assert_eq!(select(["ca_ES.UTF-8"]), Language::Catalan);
+        assert_eq!(select(["ca-AD"]), Language::Catalan);
+    }
+
+    #[test]
+    fn disc_menus_use_a_two_letter_code() {
+        assert_eq!(iso_639_1(Language::System.tag()), "en");
+        assert_eq!(iso_639_1(Language::Filipino.tag()), "tl");
+        assert_eq!(iso_639_1(Language::PortuguesePortugal.tag()), "pt");
+        assert_eq!(iso_639_1(Language::Valencian.tag()), "ca");
+        assert_eq!(iso_639_1(Language::Aragonese.tag()), "an");
+        assert_eq!(iso_639_1(Language::Corsican.tag()), "co");
+        assert_eq!(iso_639_1(Language::Walloon.tag()), "wa");
+        assert_eq!(iso_639_1(Language::Kashmiri.tag()), "ks");
+        assert_eq!(iso_639_1(Language::Asturian.tag()), "es");
+        assert_eq!(iso_639_1(Language::Friulian.tag()), "it");
+        assert_eq!(iso_639_1(Language::Bodo.tag()), "hi");
+        assert_eq!(iso_639_1(Language::Maithili.tag()), "hi");
+        for &language in Language::ALL {
+            let code = iso_639_1(language.tag());
+            assert!(
+                code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase()),
+                "{language:?}: {code}"
+            );
+        }
     }
 }
