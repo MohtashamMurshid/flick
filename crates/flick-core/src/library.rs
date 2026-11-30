@@ -46,8 +46,13 @@ pub fn canonical_video(path: &Path) -> Result<PathBuf> {
 
 /// Explicitly chosen folders only. Skip symlinks to avoid recursion cycles.
 pub fn scan_folder(root: &Path) -> Result<Vec<PathBuf>> {
+    scan_folder_matching(root, is_video)
+}
+
+/// Scan explicitly chosen folders for regular files matching the predicate.
+pub fn scan_folder_matching(root: &Path, matches: impl Fn(&Path) -> bool) -> Result<Vec<PathBuf>> {
     let mut pending = vec![root.to_owned()];
-    let mut videos = Vec::new();
+    let mut files = Vec::new();
     while let Some(folder) = pending.pop() {
         for entry in
             std::fs::read_dir(&folder).with_context(|| format!("Read {}", folder.display()))?
@@ -56,13 +61,13 @@ pub fn scan_folder(root: &Path) -> Result<Vec<PathBuf>> {
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 pending.push(entry.path());
-            } else if kind.is_file() && is_video(&entry.path()) {
-                videos.push(entry.path().canonicalize()?);
+            } else if kind.is_file() && matches(&entry.path()) {
+                files.push(entry.path().canonicalize()?);
             }
         }
     }
-    videos.sort();
-    Ok(videos)
+    files.sort();
+    Ok(files)
 }
 
 /// An episode identified from a file name, such as `The.Expanse.S01E02.mkv`,

@@ -1,13 +1,53 @@
+mod a11y;
+#[cfg(any(windows, target_os = "linux", test))]
+mod a11y_accesskit;
+#[cfg(target_os = "macos")]
+mod a11y_mac;
+mod announce;
 mod assets;
+#[cfg(any(target_os = "macos", test))]
+mod audio_dsp;
+#[cfg(target_os = "macos")]
+mod audio_tap;
+#[cfg(any(target_os = "macos", test))]
+mod audio_transcode;
+#[cfg(target_os = "macos")]
+mod av_deinterlace;
+mod av_engine;
 mod awake;
 mod benchmark;
+mod bluray_nav;
+mod bluray_overlay;
+mod bluray_player;
+mod bluray_textst;
+#[cfg(target_os = "macos")]
+mod capture_mac;
+#[cfg(target_os = "macos")]
+mod capture_stream;
+mod cast;
+mod cli;
+mod dvd_nav;
+mod dvd_player;
+mod dvd_spu;
+#[cfg(any(target_os = "macos", test))]
+mod ffmpeg_rt;
+mod global_keys;
+#[cfg(target_os = "macos")]
+mod gpu_present;
+mod i18n;
 mod input;
 mod library_files;
 mod live_text;
 mod logs;
 mod menus;
+#[cfg(any(target_os = "macos", test))]
+mod mkv_hls;
 mod model;
 mod motion;
+mod music;
+mod native_subtitles;
+mod native_video_ui;
+mod network;
 mod notify;
 mod now_playing;
 mod playback;
@@ -20,19 +60,34 @@ mod remote_keep;
 mod remote_quality;
 mod remote_serve;
 mod screenshot;
+mod scripts;
 mod services;
 mod shortcuts;
 mod shutdown;
 mod smoke;
 mod source;
+mod srt_relay;
 mod store;
+mod stream_out;
+mod streams;
+mod subtitles;
+mod teletext;
 mod theme;
 mod thumbnails;
 mod ui;
 mod updates;
 mod video_adjust;
 mod video_frame_ui;
+mod video_geometry;
+mod video_wall;
+#[cfg(target_os = "linux")]
+mod wayland_video;
+mod web_remote;
 mod window_ext;
+#[cfg(target_os = "windows")]
+mod windows_video;
+#[cfg(target_os = "linux")]
+mod x11_video;
 
 use gpui::{
     App, AppContext, Application, Bounds, KeyBinding, WindowBackgroundAppearance, WindowBounds,
@@ -52,7 +107,15 @@ fn main() -> anyhow::Result<()> {
     let command_line = first.as_deref().is_some_and(|s| {
         matches!(
             s.to_str(),
-            Some("--help" | "-h" | "--version" | "-V" | "--smoke-test" | "--benchmark")
+            Some(
+                "--help"
+                    | "-h"
+                    | "--version"
+                    | "-V"
+                    | "--smoke-test"
+                    | "--benchmark"
+                    | "--probe-disc-libraries"
+            )
         )
     });
     match (!command_line).then(logs::open).flatten() {
@@ -73,7 +136,8 @@ fn main() -> anyhow::Result<()> {
     let first = args.next();
     if first.as_deref().is_some_and(|s| s == "--help" || s == "-h") {
         println!(
-            "Flick — desktop video player\n\nUsage: flick [VIDEO]\n       flick --version\n       flick --smoke-test VIDEO\n       flick --benchmark VIDEO [--seconds N] [--size WxH] [--interval-ms N]\n\nBenchmark defaults: 300 seconds, 3840x2160, 16 ms ticks; local video, no window.\n\nShortcuts: Space play/pause · arrows seek/volume · F fullscreen · M mute\n           Ctrl/Cmd+O open · Ctrl/Cmd+L subtitles · Ctrl/Cmd+, settings · ? shortcuts\n\nRequires libmpv. See README.md for installation."
+            "Flick — desktop video player\n\n{}\n\nBenchmark defaults: 300 seconds, 3840x2160, 16 ms ticks; local video, no window.\n\nShortcuts: Space play/pause · arrows seek/volume · F fullscreen · M mute\n           Ctrl/Cmd+O open · Ctrl/Cmd+L subtitles · Ctrl/Cmd+, settings · ? shortcuts\n\nRequires libmpv. See README.md for installation.",
+            cli::USAGE
         );
         return Ok(());
     }
@@ -89,14 +153,28 @@ fn main() -> anyhow::Result<()> {
             anyhow::anyhow!("Supply a video path after --smoke-test")
         })?));
     }
+    if first
+        .as_deref()
+        .is_some_and(|s| s == "--probe-disc-libraries")
+    {
+        return smoke::probe_disc_libraries();
+    }
     if first.as_deref().is_some_and(|s| s == "--benchmark") {
         return benchmark::run(benchmark::Options::parse(args)?);
     }
-    let path = first.map(PathBuf::from);
+    let launch = cli::parse(first.into_iter().chain(args))?;
+    let media = launch.media_paths();
+    // A Flick already running opens them instead, as VLC's one instance.
+    if !launch.new_instance && !media.is_empty() && cli::hand_to_running(&media) {
+        return Ok(());
+    }
+    let path = media.first().cloned();
+    cli::set_launch(launch);
     let app = Application::new().with_assets(assets::Assets);
     // Finder's Open With and dropping files on the Dock icon arrive here.
     app.on_open_urls(ui::queue_open_urls);
     app.run(move |cx: &mut App| {
+        cli::listen_for_launches();
         input::init(cx);
         shutdown::init(cx);
         // ⌘Q on macOS, Ctrl+Q elsewhere. Clean up services off the UI thread
@@ -146,6 +224,10 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
+        // The language decides the layout direction before any window opens,
+        // so the first frame and the traffic lights are already mirrored.
+        i18n::init(store::Store::load().data.appearance.language);
+        gpui::set_mirrored_layout(i18n::right_to_left());
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -168,6 +250,9 @@ fn main() -> anyhow::Result<()> {
                 WindowBackgroundAppearance::Opaque
             },
             app_id: Some("flick".into()),
+            // UI Automation must subclass the HWND before it becomes visible.
+            #[cfg(windows)]
+            show: false,
             ..Default::default()
         };
         match cx.open_window(options, |window, cx| {
@@ -176,7 +261,11 @@ fn main() -> anyhow::Result<()> {
             menus::set_target(root.downgrade(), window.window_handle(), cx);
             root
         }) {
-            Ok(_) => cx.activate(true),
+            Ok(_handle) => {
+                #[cfg(windows)]
+                let _ = _handle.update(cx, |_, window, _| window.activate_window());
+                cx.activate(true);
+            }
             Err(error) => {
                 tracing::error!(%error, "Could not open the Flick window");
                 shutdown::request(cx);

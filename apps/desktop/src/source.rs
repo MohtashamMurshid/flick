@@ -1,6 +1,7 @@
 //! What the player is playing: a file on this machine, a video on a paired
 //! remote library streamed over HTTP, or a web video streamed from its link.
 
+use crate::i18n::trf;
 use flick_remote::protocol::{self, AudioTrack, Quality};
 use std::{
     fmt,
@@ -120,7 +121,7 @@ pub fn audio_track_label(track: &AudioTrack) -> String {
     };
     push(channels.as_deref());
     if parts.is_empty() {
-        format!("Track {}", track.track + 1)
+        trf("Track {0}", &[&(track.track + 1)])
     } else {
         parts.join(" · ")
     }

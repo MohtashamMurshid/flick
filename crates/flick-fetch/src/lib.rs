@@ -7,6 +7,7 @@
 //! created before returning. Finished files are never overwritten.
 
 pub mod archive;
+pub mod ffmpeg;
 mod http;
 pub mod subtitles;
 pub mod ytdlp;

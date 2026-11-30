@@ -4,6 +4,7 @@
 //! `shift-l`, or `ctrl-o`. Following GPUI, Shift is kept only for letters
 //! and named keys: `?` is stored as `?`, not `shift-/`.
 
+use crate::i18n::{tr, trf};
 use gpui::Keystroke;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -42,11 +43,37 @@ pub enum Shortcut {
     SpeedReset,
     MediaInfo,
     ShowShortcuts,
+    JumpBackShort,
+    JumpForwardShort,
+    JumpBackLong,
+    JumpForwardLong,
+    JumpBackHuge,
+    JumpForwardHuge,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    CycleZoom,
+    PanLeft,
+    PanRight,
+    PanUp,
+    PanDown,
+    CycleAspect,
+    CycleCrop,
+    CycleDeinterlace,
+    Rotate,
+    SubSyncMarkAudio,
+    SubSyncMarkSubtitle,
+    SubSyncApply,
+    SubSyncReset,
+    PitchDown,
+    PitchUp,
+    Record,
+    AddBookmark,
 }
 
 impl Shortcut {
     /// Every shortcut, in the order the shortcuts page lists them.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 57] = [
         Self::PlayPause,
         Self::SeekBack,
         Self::SeekForward,
@@ -78,41 +105,93 @@ impl Shortcut {
         Self::SpeedReset,
         Self::MediaInfo,
         Self::ShowShortcuts,
+        Self::JumpBackShort,
+        Self::JumpForwardShort,
+        Self::JumpBackLong,
+        Self::JumpForwardLong,
+        Self::JumpBackHuge,
+        Self::JumpForwardHuge,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::ZoomReset,
+        Self::CycleZoom,
+        Self::PanLeft,
+        Self::PanRight,
+        Self::PanUp,
+        Self::PanDown,
+        Self::CycleAspect,
+        Self::CycleCrop,
+        Self::CycleDeinterlace,
+        Self::Rotate,
+        Self::SubSyncMarkAudio,
+        Self::SubSyncMarkSubtitle,
+        Self::SubSyncApply,
+        Self::SubSyncReset,
+        Self::PitchDown,
+        Self::PitchUp,
+        Self::Record,
+        Self::AddBookmark,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::PlayPause => "Play / pause",
-            Self::SeekBack => "Seek back",
-            Self::SeekForward => "Seek forward",
-            Self::VolumeUp => "Volume up",
-            Self::VolumeDown => "Volume down",
-            Self::Mute => "Mute",
-            Self::Fullscreen => "Fullscreen",
-            Self::PictureInPicture => "Picture in picture",
-            Self::FrameBack => "Previous frame",
-            Self::FrameForward => "Next frame",
-            Self::ShuttleBack => "Slower, or back 10 seconds",
-            Self::ShuttlePause => "Pause and normal speed",
-            Self::ShuttleForward => "Play, then faster",
-            Self::PreviousChapter => "Previous chapter",
-            Self::NextChapter => "Next chapter",
-            Self::PreviousEpisode => "Previous episode",
-            Self::NextEpisode => "Next episode",
-            Self::LoopAb => "A–B loop: start, end, clear",
-            Self::AudioDelayDown => "Audio earlier by 50 ms",
-            Self::AudioDelayUp => "Audio later by 50 ms",
-            Self::SubtitleDelayDown => "Subtitles earlier by 100 ms",
-            Self::SubtitleDelayUp => "Subtitles later by 100 ms",
-            Self::LoopFile => "Repeat this video",
-            Self::Screenshot => "Save a screenshot",
-            Self::CopyScreenshot => "Copy the frame",
-            Self::CopyText => "Copy text in the frame",
-            Self::SpeedDown => "Slower",
-            Self::SpeedUp => "Faster",
-            Self::SpeedReset => "Normal speed",
-            Self::MediaInfo => "Media information",
-            Self::ShowShortcuts => "Show shortcuts",
+            Self::PlayPause => tr("Play / pause"),
+            Self::SeekBack => tr("Seek back"),
+            Self::SeekForward => tr("Seek forward"),
+            Self::VolumeUp => tr("Volume up"),
+            Self::VolumeDown => tr("Volume down"),
+            Self::Mute => tr("Mute"),
+            Self::Fullscreen => tr("Fullscreen"),
+            Self::PictureInPicture => tr("Picture in picture"),
+            Self::FrameBack => tr("Previous frame"),
+            Self::FrameForward => tr("Next frame"),
+            Self::ShuttleBack => tr("Slower, or back 10 seconds"),
+            Self::ShuttlePause => tr("Pause and normal speed"),
+            Self::ShuttleForward => tr("Play, then faster"),
+            Self::PreviousChapter => tr("Previous chapter"),
+            Self::NextChapter => tr("Next chapter"),
+            Self::PreviousEpisode => tr("Previous episode"),
+            Self::NextEpisode => tr("Next episode"),
+            Self::LoopAb => tr("A–B loop: start, end, clear"),
+            Self::AudioDelayDown => tr("Audio earlier by 50 ms"),
+            Self::AudioDelayUp => tr("Audio later by 50 ms"),
+            Self::SubtitleDelayDown => tr("Subtitles earlier by 100 ms"),
+            Self::SubtitleDelayUp => tr("Subtitles later by 100 ms"),
+            Self::LoopFile => tr("Repeat this video"),
+            Self::Screenshot => tr("Save a screenshot"),
+            Self::CopyScreenshot => tr("Copy the frame"),
+            Self::CopyText => tr("Copy text in the frame"),
+            Self::SpeedDown => tr("Slower"),
+            Self::SpeedUp => tr("Faster"),
+            Self::SpeedReset => tr("Normal speed"),
+            Self::MediaInfo => tr("Media information"),
+            Self::ShowShortcuts => tr("Show shortcuts"),
+            Self::JumpBackShort => tr("Back 3 seconds"),
+            Self::JumpForwardShort => tr("Forward 3 seconds"),
+            Self::JumpBackLong => tr("Back 1 minute"),
+            Self::JumpForwardLong => tr("Forward 1 minute"),
+            Self::JumpBackHuge => tr("Back 5 minutes"),
+            Self::JumpForwardHuge => tr("Forward 5 minutes"),
+            Self::ZoomIn => tr("Zoom in"),
+            Self::ZoomOut => tr("Zoom out"),
+            Self::ZoomReset => tr("Fit the whole picture"),
+            Self::CycleZoom => tr("Next zoom: fit, fill, 1:2, 1:1, 2:1"),
+            Self::PanLeft => tr("Pan left"),
+            Self::PanRight => tr("Pan right"),
+            Self::PanUp => tr("Pan up"),
+            Self::PanDown => tr("Pan down"),
+            Self::CycleAspect => tr("Next aspect ratio"),
+            Self::CycleCrop => tr("Next crop"),
+            Self::CycleDeinterlace => tr("Next deinterlace mode"),
+            Self::Rotate => tr("Rotate 90°"),
+            Self::SubSyncMarkAudio => tr("Subtitle sync: mark when a line is heard"),
+            Self::SubSyncMarkSubtitle => tr("Subtitle sync: mark when it is shown"),
+            Self::SubSyncApply => tr("Subtitle sync: line them up"),
+            Self::SubSyncReset => tr("Subtitle sync: reset"),
+            Self::PitchDown => tr("Pitch down a semitone"),
+            Self::PitchUp => tr("Pitch up a semitone"),
+            Self::Record => tr("Record the stream, or stop"),
+            Self::AddBookmark => tr("Add a bookmark"),
         }
     }
 
@@ -149,13 +228,39 @@ impl Shortcut {
             Self::SpeedReset => "backspace",
             Self::MediaInfo => "i",
             Self::ShowShortcuts => "?",
+            Self::JumpBackShort => "shift-left",
+            Self::JumpForwardShort => "shift-right",
+            Self::JumpBackLong => "alt-left",
+            Self::JumpForwardLong => "alt-right",
+            Self::JumpBackHuge => "alt-shift-left",
+            Self::JumpForwardHuge => "alt-shift-right",
+            Self::ZoomIn => "alt-=",
+            Self::ZoomOut => "alt--",
+            Self::ZoomReset => "alt-backspace",
+            Self::CycleZoom => "shift-z",
+            Self::PanLeft => "ctrl-alt-left",
+            Self::PanRight => "ctrl-alt-right",
+            Self::PanUp => "ctrl-alt-up",
+            Self::PanDown => "ctrl-alt-down",
+            Self::CycleAspect => "a",
+            Self::CycleCrop => "c",
+            Self::CycleDeinterlace => "d",
+            Self::Rotate => "r",
+            Self::SubSyncMarkAudio => "shift-h",
+            Self::SubSyncMarkSubtitle => "shift-j",
+            Self::SubSyncApply => "shift-k",
+            Self::SubSyncReset => "alt-shift-k",
+            Self::PitchDown => "alt-[",
+            Self::PitchUp => "alt-]",
+            Self::Record => "shift-r",
+            Self::AddBookmark => "shift-b",
         }
     }
 }
 
 /// Shortcuts added after rebindable keys shipped, whose default keys someone
 /// may already use for something else.
-const ADDED_LATER: [Shortcut; 10] = [
+const ADDED_LATER: [Shortcut; 36] = [
     Shortcut::SubtitleDelayDown,
     Shortcut::SubtitleDelayUp,
     Shortcut::LoopFile,
@@ -166,6 +271,32 @@ const ADDED_LATER: [Shortcut; 10] = [
     Shortcut::SpeedUp,
     Shortcut::SpeedReset,
     Shortcut::MediaInfo,
+    Shortcut::JumpBackShort,
+    Shortcut::JumpForwardShort,
+    Shortcut::JumpBackLong,
+    Shortcut::JumpForwardLong,
+    Shortcut::JumpBackHuge,
+    Shortcut::JumpForwardHuge,
+    Shortcut::ZoomIn,
+    Shortcut::ZoomOut,
+    Shortcut::ZoomReset,
+    Shortcut::CycleZoom,
+    Shortcut::PanLeft,
+    Shortcut::PanRight,
+    Shortcut::PanUp,
+    Shortcut::PanDown,
+    Shortcut::CycleAspect,
+    Shortcut::CycleCrop,
+    Shortcut::CycleDeinterlace,
+    Shortcut::Rotate,
+    Shortcut::SubSyncMarkAudio,
+    Shortcut::SubSyncMarkSubtitle,
+    Shortcut::SubSyncApply,
+    Shortcut::SubSyncReset,
+    Shortcut::PitchDown,
+    Shortcut::PitchUp,
+    Shortcut::Record,
+    Shortcut::AddBookmark,
 ];
 
 /// Whether Flick handles `binding` itself before looking up shortcuts, so a
@@ -220,9 +351,9 @@ impl Bindings {
         keystroke: &str,
     ) -> Result<Option<Shortcut>, String> {
         if reserved(keystroke) {
-            return Err(format!(
-                "{} is reserved. Choose another key.",
-                display(keystroke)
+            return Err(trf(
+                "{0} is reserved. Choose another key.",
+                &[&display(keystroke)],
             ));
         }
         let displaced = self.lookup(keystroke).filter(|other| *other != shortcut);
@@ -339,6 +470,9 @@ impl Preset {
                 (SpeedUp, "+"),
                 (SpeedReset, "="),
                 (MediaInfo, "ctrl-i"),
+                (CycleZoom, "z"),
+                (JumpBackLong, "ctrl-left"),
+                (JumpForwardLong, "ctrl-right"),
             ],
         }
     }
@@ -402,7 +536,7 @@ pub fn command(key: &str) -> String {
 /// A readable form of a binding, such as `Shift+L`, `←`, or `⌘O`.
 pub fn display(binding: &str) -> String {
     if binding.is_empty() {
-        return "Not set".into();
+        return tr("Not set").into();
     }
     let mut parts = binding.split('-').collect::<Vec<_>>();
     // A binding of "-" itself splits into empty parts.

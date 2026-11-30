@@ -15,6 +15,7 @@ use super::{
     chrome_ui::{group, notice, row, segment_radius, segmented_frame, segmented_item},
     *,
 };
+use crate::i18n::{tr, trf};
 use crate::remote_client::{ServerView, Status};
 use flick_remote::protocol::Capability;
 use gpui::FontWeight;
@@ -53,10 +54,10 @@ impl Step {
 
     fn title(self) -> &'static str {
         match self {
-            Step::Source => "Where are your videos?",
-            Step::Share => "Share this library?",
-            Step::Destination => "Where should downloads go?",
-            Step::Done => "You're set.",
+            Step::Source => tr("Where are your videos?"),
+            Step::Share => tr("Share this library?"),
+            Step::Destination => tr("Where should downloads go?"),
+            Step::Done => tr("You're set."),
         }
     }
 }
@@ -157,15 +158,18 @@ pub struct OnboardingState {
 /// unless this Flick already has a library or a paired server from before
 /// onboarding existed.
 pub fn needs_setup(settings: &crate::store::Settings) -> bool {
-    !settings.remote.setup_done && settings.library.is_empty() && settings.remote.servers.is_empty()
+    !settings.remote.setup_done
+        && settings.library.is_empty()
+        && settings.music.is_empty()
+        && settings.remote.servers.is_empty()
 }
 
 /// "This Mac" on macOS, "This computer" elsewhere.
 fn this_computer() -> &'static str {
     if cfg!(target_os = "macos") {
-        "This Mac"
+        tr("This Mac")
     } else {
-        "This computer"
+        tr("This computer")
     }
 }
 
@@ -472,6 +476,11 @@ impl Flick {
                         Style::Cloudflare | Style::Vercel | Style::Linear => FontWeight::SEMIBOLD,
                         _ => FontWeight::BOLD,
                     })
+                    .a11y(A11y::new(
+                        "setup-step-title",
+                        A11yRole::Heading,
+                        step.title(),
+                    ))
                     .child(step.title()),
             )
             .child(body)
@@ -534,7 +543,7 @@ impl Flick {
             actions = actions.child(pill(self.button(
                 "onboarding-back",
                 Some("arrow-left"),
-                "Back",
+                tr("Back"),
                 false,
                 cx,
                 |this, _, cx| {
@@ -548,7 +557,7 @@ impl Flick {
             return actions.child(pill(self.button(
                 "onboarding-open",
                 Some("library"),
-                "Open Library",
+                tr("Open Library"),
                 true,
                 cx,
                 |this, window, cx| this.open_library(window, cx),
@@ -557,12 +566,16 @@ impl Flick {
         actions = actions.child(pill(self.button(
             "onboarding-skip",
             None,
-            "Skip",
+            tr("Skip"),
             false,
             cx,
             |this, _, cx| this.onboarding_skip(cx),
         )));
-        let label = if nav.reviewing { "Done" } else { "Next" };
+        let label = if nav.reviewing {
+            tr("Done")
+        } else {
+            tr("Next")
+        };
         actions.child(if self.step_valid(nav.step) {
             pill(self.button(
                 "onboarding-next",
@@ -574,7 +587,9 @@ impl Flick {
             ))
             .into_any_element()
         } else {
-            disabled_button(t, label).into_any_element()
+            disabled_button(t, label)
+                .a11y(A11y::button("onboarding-next", label).disabled(true))
+                .into_any_element()
         })
     }
 
@@ -616,10 +631,16 @@ impl Flick {
             })
             .cursor_pointer()
             .hover(|s| s.bg(t.control_hover))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                on_click(this, window, cx);
-            }))
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Tab, title)
+                    .selected(selected)
+                    .help(detail)
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    on_click(this, window, cx);
+                }),
+            )
             .child(icon(
                 icon_name,
                 20.,
@@ -652,17 +673,17 @@ impl Flick {
             .child(
                 div()
                     .text_color(t.muted)
-                    .child("Flick plays videos on this computer, or from another Flick on your Tailscale network."),
+                    .child(tr("Flick plays videos on this computer, or from another Flick on your Tailscale network.")),
             )
             .child(self.choice(
                 "onboarding-source-local",
                 "monitor",
                 if cfg!(target_os = "macos") {
-                    "On this Mac"
+                    tr("On this Mac")
                 } else {
-                    "On this computer"
+                    tr("On this computer")
                 },
-                "Add folders or videos once you are in. You can download and share here too.",
+                tr("Add folders or videos once you are in. You can download and share here too."),
                 !remote,
                 cx,
                 |this, _, cx| {
@@ -673,8 +694,8 @@ impl Flick {
             .child(self.choice(
                 "onboarding-source-remote",
                 "library",
-                "On another machine on my Tailscale network",
-                "Pair with a code from that Flick, or paste its pairing string.",
+                tr("On another machine on my Tailscale network"),
+                tr("Pair with a code from that Flick, or paste its pairing string."),
                 remote,
                 cx,
                 |this, window, cx| {
@@ -696,7 +717,7 @@ impl Flick {
                         .mt_2()
                         .text_size(t.font(t.text_size - 1.))
                         .text_color(t.muted)
-                        .child("Or paste the pairing string shown in that Flick's Settings → Remote Libraries:"),
+                        .child(tr("Or paste the pairing string shown in that Flick's Settings → Remote Libraries:")),
                 );
             body = body.child(
                 h_flex()
@@ -711,7 +732,7 @@ impl Flick {
                     .child(self.button(
                         "onboarding-test",
                         Some("rotate-cw"),
-                        "Test Connection",
+                        tr("Test Connection"),
                         false,
                         cx,
                         |this, _, cx| this.test_pairing(cx),
@@ -750,7 +771,7 @@ impl Flick {
         v_flex()
             .gap_2()
             .child(div().text_color(t.muted).child(
-                "Let your other Flicks play this library over Tailscale. Once sharing starts, they find this one by name and type the pairing code shown here, or paste the pairing string.",
+                tr("Let your other Flicks play this library over Tailscale. Once sharing starts, they find this one by name and type the pairing code shown here, or paste the pairing string."),
             ))
             .child(group(&t, rows))
             .when_some(error, |d, error| d.child(notice(&t, true, error)))
@@ -764,14 +785,14 @@ impl Flick {
             .iter()
             .find(|destination| destination.id == chosen && destination.unavailable.is_none())
             .map(destination_detail)
-            .unwrap_or_else(|| "Choose where new downloads are saved.".into());
+            .unwrap_or_else(|| tr("Choose where new downloads are saved.").into());
         let seed = self.store.data.transfers.seed_completed;
         v_flex()
             .gap_2()
             .child(
                 div()
                     .text_color(t.muted)
-                    .child("New torrents and link downloads go here unless you choose otherwise when you start one."),
+                    .child(tr("New torrents and link downloads go here unless you choose otherwise when you start one.")),
             )
             .child(h_flex().child(self.destination_picker(&list, &chosen, cx)))
             .child(
@@ -784,19 +805,19 @@ impl Flick {
                 div()
                     .mt_3()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Keep sharing completed downloads?"),
+                    .child(tr("Keep sharing completed downloads?")),
             )
             .child(
                 div()
                     .text_size(t.font(t.text_size - 1.5))
                     .text_color(t.muted)
-                    .child("Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing."),
+                    .child(tr("Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.")),
             )
             .child(h_flex().child(self.segmented(
                 "onboarding-seed",
                 &[
-                    (Some(true), "Keep sharing completed downloads"),
-                    (Some(false), "Stop sharing"),
+                    (Some(true), tr("Keep sharing completed downloads")),
+                    (Some(false), tr("Stop sharing")),
                 ],
                 seed,
                 cx,
@@ -828,11 +849,19 @@ impl Flick {
                 .child(destination.name.clone());
             let radius = segment_radius(t);
             if let Some(reason) = &destination.unavailable {
-                item = item.text_color(t.muted).opacity(0.6).child(
-                    div()
-                        .text_size(t.font(t.text_size - 2.))
-                        .child(format!("· {reason}")),
-                );
+                item = item
+                    .a11y(
+                        A11y::new(item_id.clone(), A11yRole::Tab, &destination.name)
+                            .disabled(true)
+                            .help(reason),
+                    )
+                    .text_color(t.muted)
+                    .opacity(0.6)
+                    .child(
+                        div()
+                            .text_size(t.font(t.text_size - 2.))
+                            .child(format!("· {reason}")),
+                    );
             } else {
                 let id = destination.id.clone();
                 item = item
@@ -841,12 +870,17 @@ impl Flick {
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.control_pressed = true),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.store.data.remote.default_destination = id.clone();
-                        this.persist();
-                        cx.notify();
-                    }));
+                    .a11y_click(
+                        A11y::new(item_id.clone(), A11yRole::Tab, &destination.name)
+                            .selected(on)
+                            .focus(self.control_handle(&item_id, cx)),
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.store.data.remote.default_destination = id.clone();
+                            this.persist();
+                            cx.notify();
+                        }),
+                    );
                 item = self.focusable(item, &item_id, None, radius, (0., 0.), cx);
             }
             let available = destination.unavailable.is_none();
@@ -864,9 +898,9 @@ impl Flick {
         let list = destinations(&self.remote.servers(&self.store.data));
         let sharing = match self.serve.status() {
             crate::remote_serve::ServeStatus::Running { listen, .. } => {
-                Some(format!("On · Sharing on {listen}"))
+                Some(trf("On · Sharing on {0}", &[&listen]))
             }
-            crate::remote_serve::ServeStatus::Failed(message) => Some(format!("On · {message}")),
+            crate::remote_serve::ServeStatus::Failed(message) => Some(trf("On · {0}", &[&message])),
             _ => None,
         };
         let rows = summary(&self.store.data, tested.as_ref(), sharing, &list)
@@ -882,7 +916,7 @@ impl Flick {
                     self.button(
                         ("onboarding-change", index),
                         None,
-                        "Change",
+                        tr("Change"),
                         false,
                         cx,
                         move |this, _, cx| this.go(Nav::change(step), cx),
@@ -893,9 +927,9 @@ impl Flick {
             .collect();
         v_flex()
             .gap_2()
-            .child(div().text_color(t.muted).child(
+            .child(div().text_color(t.muted).child(tr(
                 "Everything here is also in Settings, and you can run this setup again from there.",
-            ))
+            )))
             .child(group(&t, rows))
     }
 }
@@ -978,7 +1012,7 @@ pub fn destinations(servers: &[ServerView]) -> Vec<Destination> {
             Some(listing) if listing.capabilities.contains(&Capability::Downloads) => {
                 (None, listing.storage.clone())
             }
-            Some(_) => (Some("Doesn't accept downloads".to_owned()), None),
+            Some(_) => (Some(tr("Doesn't accept downloads").to_owned()), None),
             None => (Some(server.status.label()), None),
         };
         list.push(Destination {
@@ -997,19 +1031,19 @@ pub fn destinations(servers: &[ServerView]) -> Vec<Destination> {
 fn destination_detail(destination: &Destination) -> String {
     if destination.id.is_empty() {
         return if cfg!(target_os = "macos") {
-            "Downloads are saved on this Mac.".into()
+            tr("Downloads are saved on this Mac.").into()
         } else {
-            "Downloads are saved on this computer.".into()
+            tr("Downloads are saved on this computer.").into()
         };
     }
     let mut detail = match &destination.folder {
-        Some(folder) => format!("Saved in {folder} on {}", destination.name),
-        None => format!("Saved on {}", destination.name),
+        Some(folder) => trf("Saved in {0} on {1}", &[&folder, &destination.name]),
+        None => trf("Saved on {0}", &[&destination.name]),
     };
     if let Some(free) = destination.free_bytes {
-        detail.push_str(&format!(
-            " · {} free",
-            flick_core::library::format_bytes(free)
+        detail.push_str(&trf(
+            " · {0} free",
+            &[&flick_core::library::format_bytes(free)],
         ));
     }
     detail
@@ -1047,13 +1081,13 @@ pub fn summary(
         None => match settings.library.len() {
             0 => this_computer().to_owned(),
             1 => format!("{} · 1 video", this_computer()),
-            count => format!("{} · {count} videos", this_computer()),
+            count => trf("{0} · {1} videos", &[&this_computer(), &count]),
         },
     };
     let sharing = if settings.remote.serve {
-        sharing.unwrap_or_else(|| "On · Starting…".into())
+        sharing.unwrap_or_else(|| tr("On · Starting…").into())
     } else {
-        "Off".into()
+        tr("Off").into()
     };
     let chosen = &settings.remote.default_destination;
     let downloads = destinations
@@ -1062,33 +1096,33 @@ pub fn summary(
         .map(|destination| destination.name.clone())
         .unwrap_or_else(|| this_computer().into());
     let seeding = match settings.transfers.seed_completed {
-        Some(true) => "Keep sharing completed downloads",
-        Some(false) => "Stop sharing when complete",
-        None => "Not chosen · completed downloads pause",
+        Some(true) => tr("Keep sharing completed downloads"),
+        Some(false) => tr("Stop sharing when complete"),
+        None => tr("Not chosen · completed downloads pause"),
     };
     vec![
         SummaryLine {
             step: Step::Source,
             icon: "library",
-            title: "Videos",
+            title: tr("Videos"),
             value: library,
         },
         SummaryLine {
             step: Step::Share,
             icon: "share-2",
-            title: "Share this library",
+            title: tr("Share this library"),
             value: sharing,
         },
         SummaryLine {
             step: Step::Destination,
             icon: "download",
-            title: "Downloads go to",
+            title: tr("Downloads go to"),
             value: downloads,
         },
         SummaryLine {
             step: Step::Destination,
             icon: "share-2",
-            title: "After downloading",
+            title: tr("After downloading"),
             value: seeding.into(),
         },
     ]

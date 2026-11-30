@@ -83,6 +83,46 @@ jobs:
       - name: Test transfers and the server using only loopback peers
         run: cargo test --locked --workspace --exclude flick --all-targets
 
+  # What Flick does on Windows and Linux when someone presses Install FFmpeg:
+  # download yt-dlp's FFmpeg build over the job's network, check it against
+  # the release's checksums, unpack ffmpeg and ffprobe with the system's tar,
+  # and start each. macOS has no such build; its app carries FFmpeg.
+  ffmpeg-install:
+    name: Install FFmpeg as Flick does / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install FFmpeg into a throwaway data folder, then start it
+        shell: pwsh
+        env:
+          FLICK_DATA_DIR: ${{ runner.temp }}/flick-data
+        run: |
+          cargo run --locked -p flick-fetch --bin flick-fetch -- install ffmpeg
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tools = Join-Path $env:FLICK_DATA_DIR tools
+          Get-ChildItem $tools -Force | Format-Table Name, Length
+          $exe = if ($IsWindows) { '.exe' } else { '' }
+          foreach ($name in 'ffmpeg', 'ffprobe') {
+            & (Join-Path $tools "$name$exe") -hide_banner -version
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          # Nothing but the two programs is left behind.
+          $names = (Get-ChildItem $tools -Force -Name | Sort-Object) -join ' '
+          if ($names -ne "ffmpeg$exe ffprobe$exe") { throw "Unexpected files in tools: $names" }
+
   validate:
     name: Rust / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

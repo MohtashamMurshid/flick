@@ -33,6 +33,7 @@
 //!   [`RemoteState::cancel_resolve`] drops its request, which closes the
 //!   connection and ends the lookup on the server.
 
+use crate::i18n::{tr, trf};
 use crate::store::{
     Settings,
     remote::{QueuedCommand, RemoteServer, WakeTarget},
@@ -92,14 +93,15 @@ pub enum Status {
 impl Status {
     pub fn label(&self) -> String {
         match self {
-            Status::Connecting => "Connecting…".into(),
-            Status::Online => "Online".into(),
-            Status::Offline => "Offline".into(),
-            Status::WrongToken => "Wrong token. Pair again".into(),
-            Status::NotFlick => "Not a Flick server".into(),
-            Status::TooNew(version) => {
-                format!("Server is newer than this Flick (protocol {version})")
-            }
+            Status::Connecting => tr("Connecting…").into(),
+            Status::Online => tr("Online").into(),
+            Status::Offline => tr("Offline").into(),
+            Status::WrongToken => tr("Wrong token. Pair again").into(),
+            Status::NotFlick => tr("Not a Flick server").into(),
+            Status::TooNew(version) => trf(
+                "Server is newer than this Flick (protocol {0})",
+                &[&version],
+            ),
             Status::Failed(message) => message.clone(),
         }
     }
@@ -131,14 +133,15 @@ impl ServerView {
             if count == 1 {
                 "1 video".to_owned()
             } else {
-                format!("{count} videos")
+                trf("{0} videos", &[&count])
             }
         };
         match (&self.status, count) {
-            (Status::Online, Some(count)) => format!("Online · {}", videos(count)),
-            (status, Some(count)) if count > 0 => {
-                format!("{} · showing {} saved", status.label(), videos(count))
-            }
+            (Status::Online, Some(count)) => trf("Online · {0}", &[&videos(count)]),
+            (status, Some(count)) if count > 0 => trf(
+                "{0} · showing {1} saved",
+                &[&status.label(), &videos(count)],
+            ),
             (status, _) => status.label(),
         }
     }
@@ -528,7 +531,7 @@ impl RemoteState {
                 server_id: server_id.to_owned(),
                 video_id: video_id.to_owned(),
                 which,
-                result: Err("This server is not paired".into()),
+                result: Err(tr("This server is not paired").into()),
             });
             return;
         };
@@ -563,7 +566,7 @@ impl RemoteState {
             inner.ready.push(Ready::Hash {
                 server_id: server_id.to_owned(),
                 video_id: video_id.to_owned(),
-                result: Err("This server is not paired".into()),
+                result: Err(tr("This server is not paired").into()),
             });
             return;
         };
@@ -595,7 +598,7 @@ impl RemoteState {
                 server_id: server_id.to_owned(),
                 video_id: video_id.to_owned(),
                 quality,
-                result: Err("This server is not paired".into()),
+                result: Err(tr("This server is not paired").into()),
             });
             return check;
         };
@@ -1193,7 +1196,7 @@ enum Request {
 impl Request {
     /// The reply when the worker is not running.
     fn unavailable(self) -> Reply {
-        let error = "Remote libraries are unavailable. Restart Flick to try again".to_owned();
+        let error = tr("Remote libraries are unavailable. Restart Flick to try again").to_owned();
         match self {
             Request::Library {
                 server_id,
@@ -1444,7 +1447,7 @@ async fn handle(http: &reqwest::Client, request: Request) -> Reply {
             {
                 Ok(body) => tokio::task::spawn_blocking(move || decode_poster(&body))
                     .await
-                    .unwrap_or_else(|_| Err("The poster could not be decoded".into())),
+                    .unwrap_or_else(|_| Err(tr("The poster could not be decoded").into())),
                 Err(status) => Err(request_error(&status)),
             };
             Reply::Poster {
@@ -1471,10 +1474,10 @@ async fn handle(http: &reqwest::Client, request: Request) -> Reply {
                     Ok(body) => tokio::task::spawn_blocking(move || {
                         write_atomically(&target, &body)
                             .map(|_| target)
-                            .map_err(|_| "Could not save the subtitle".to_owned())
+                            .map_err(|_| tr("Could not save the subtitle").to_owned())
                     })
                     .await
-                    .unwrap_or_else(|_| Err("Could not save the subtitle".into())),
+                    .unwrap_or_else(|_| Err(tr("Could not save the subtitle").into())),
                     Err(status) => Err(request_error(&status)),
                 };
             Reply::Ready(Ready::Subtitle {
@@ -1498,7 +1501,9 @@ async fn handle(http: &reqwest::Client, request: Request) -> Reply {
             )
             .await
             {
-                Ok(body) => parse_hash(&body).ok_or_else(|| "The server sent no hash".to_owned()),
+                Ok(body) => {
+                    parse_hash(&body).ok_or_else(|| tr("The server sent no hash").to_owned())
+                }
                 Err(status) => Err(request_error(&status)),
             };
             Reply::Ready(Ready::Hash {
@@ -1648,7 +1653,7 @@ async fn get(
         // Refused, unreachable, unresolved, and timed out all mean no answer.
         .map_err(|_| Status::Offline)?;
     let code = response.status().as_u16();
-    let too_large = || Status::Failed("The server's reply is too large".into());
+    let too_large = || Status::Failed(tr("The server's reply is too large").into());
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
@@ -1673,6 +1678,7 @@ async fn get(
 }
 
 /// A 503 without a message: too many streams or transcodes are open.
+#[cfg(test)]
 const BUSY: &str = "The server is busy; try again in a moment";
 
 /// The status a non-success HTTP answer means. For any 4xx or 5xx other
@@ -1681,7 +1687,7 @@ pub fn status_for_http(code: u16, body: &[u8]) -> Status {
     let message = || {
         serde_json::from_slice::<ErrorBody>(body)
             .ok()
-            .map(|body| short(body.message.trim()))
+            .map(|body| localize_server_message(body.message.trim()))
             .filter(|message| !message.is_empty())
     };
     match code {
@@ -1689,20 +1695,20 @@ pub fn status_for_http(code: u16, body: &[u8]) -> Status {
         401 | 403 => Status::WrongToken,
         404 => Status::NotFlick,
         400..=599 => Status::Failed(message().unwrap_or_else(|| match code {
-            409 => "Still downloading on the server".into(),
-            503 => BUSY.into(),
-            500..=599 => format!("Server error ({code})"),
-            _ => format!("Unexpected reply ({code})"),
+            409 => tr("Still downloading on the server").into(),
+            503 => tr("The server is busy; try again in a moment").into(),
+            500..=599 => trf("Server error ({0})", &[&code]),
+            _ => trf("Unexpected reply ({0})", &[&code]),
         })),
-        _ => Status::Failed(format!("Unexpected reply ({code})")),
+        _ => Status::Failed(trf("Unexpected reply ({0})", &[&code])),
     }
 }
 
 /// Why a video will not play, from a failed [`RemoteState::check_playback`].
 fn playback_error(status: &Status) -> String {
     match status {
-        Status::Offline => "The server did not answer".into(),
-        Status::NotFlick => "The server no longer has this video".into(),
+        Status::Offline => tr("The server did not answer").into(),
+        Status::NotFlick => tr("The server no longer has this video").into(),
         status => status.label(),
     }
 }
@@ -1710,7 +1716,7 @@ fn playback_error(status: &Status) -> String {
 /// An error line for a poster, subtitle, or hash request.
 fn request_error(status: &Status) -> String {
     match status {
-        Status::NotFlick => "Not found on the server".into(),
+        Status::NotFlick => tr("Not found on the server").into(),
         status => status.label(),
     }
 }
@@ -1756,7 +1762,7 @@ pub fn parse_hash(body: &[u8]) -> Option<String> {
 /// PNG bytes as BGRA pixels, the order GPUI's images use.
 fn decode_poster(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     let mut image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-        .map_err(|_| "The poster is not a PNG image".to_owned())?
+        .map_err(|_| tr("The poster is not a PNG image").to_owned())?
         .into_rgba8();
     for pixel in image.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -1776,9 +1782,9 @@ pub fn paired_server<'a>(
 
 /// Why a code pairing was not used for a server already paired.
 pub fn already_paired(name: &str) -> String {
-    format!(
-        "Already paired with {}. To pair it again, paste its pairing string",
-        display_name(name)
+    trf(
+        "Already paired with {0}. To pair it again, paste its pairing string",
+        &[&display_name(name)],
     )
 }
 
@@ -2100,26 +2106,26 @@ impl Destination {
     /// The line under its segment: free space, or why it cannot be chosen.
     pub fn detail(&self, sheet: Sheet) -> String {
         if self.queues(sheet) {
-            return "Asleep · will queue".into();
+            return tr("Asleep · will queue").into();
         }
         if !self.online {
             return match &self.status {
-                Status::Connecting => "Connecting…".into(),
-                Status::WrongToken => "Pair again".into(),
-                Status::Offline => "Offline".into(),
-                _ => "Unavailable".into(),
+                Status::Connecting => tr("Connecting…").into(),
+                Status::WrongToken => tr("Pair again").into(),
+                Status::Offline => tr("Offline").into(),
+                _ => tr("Unavailable").into(),
             };
         }
         if !self.allows(sheet) {
             return match sheet {
-                Sheet::Torrent => "Not accepting downloads",
-                Sheet::Link => "Not accepting links",
-                Sheet::Share => "Not sharing folders",
+                Sheet::Torrent => tr("Not accepting downloads"),
+                Sheet::Link => tr("Not accepting links"),
+                Sheet::Share => tr("Not sharing folders"),
             }
             .into();
         }
         self.free_bytes
-            .map(|free| format!("{} free", flick_core::library::format_bytes(free)))
+            .map(|free| trf("{0} free", &[&flick_core::library::format_bytes(free)]))
             .unwrap_or_default()
     }
 }
@@ -2127,11 +2133,11 @@ impl Destination {
 /// What the picker calls this machine.
 pub fn this_machine_name() -> &'static str {
     if cfg!(target_os = "macos") {
-        "This Mac"
+        tr("This Mac")
     } else if cfg!(windows) {
-        "This PC"
+        tr("This PC")
     } else {
-        "This Computer"
+        tr("This Computer")
     }
 }
 
@@ -2445,10 +2451,10 @@ pub fn command_error(code: u16, body: &[u8]) -> String {
         return Status::WrongToken.label();
     }
     server_message(body).unwrap_or_else(|| match code {
-        403 => "This Flick's owner has not allowed that from other Flicks".into(),
-        404 => "The server no longer has this. Refresh and try again".into(),
-        409 => "The server already has this".into(),
-        504 => "The server took too long to answer. Try again".into(),
+        403 => tr("This Flick's owner has not allowed that from other Flicks").into(),
+        404 => tr("The server no longer has this. Refresh and try again").into(),
+        409 => tr("The server already has this").into(),
+        504 => tr("The server took too long to answer. Try again").into(),
         _ => status_for_http(code, body).label(),
     })
 }
@@ -2457,8 +2463,45 @@ pub fn command_error(code: u16, body: &[u8]) -> String {
 fn server_message(body: &[u8]) -> Option<String> {
     serde_json::from_slice::<ErrorBody>(body)
         .ok()
-        .map(|body| short(body.message.trim()))
+        .map(|body| localize_server_message(body.message.trim()))
         .filter(|message| !message.is_empty())
+}
+
+// Older servers send English detail strings. Localize known details at the
+// client boundary and retain any further diagnostics the server supplied.
+pub(super) fn localize_server_message(message: &str) -> String {
+    let localized = match message {
+        "This video is still downloading on the server" => {
+            tr("This video is still downloading on the server")
+        }
+        "The server could not read this video's length" => {
+            tr("The server could not read this video's length")
+        }
+        "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries." => {
+            tr(
+                "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.",
+            )
+        }
+        "This is a share of the owner's files; remove it with Keep Files" => {
+            tr("This is a share of the owner's files; remove it with Keep Files")
+        }
+        "Files are still being checked. Try again when checking finishes." => {
+            tr("Files are still being checked. Try again when checking finishes.")
+        }
+        "No transfer with that id on this Flick." => tr("No transfer with that id on this Flick."),
+        "No link download with that id on this Flick." => {
+            tr("No link download with that id on this Flick.")
+        }
+        "This torrent is already on this Flick." => tr("This torrent is already on this Flick."),
+        "Downloads stopped before answering." => tr("Downloads stopped before answering."),
+        "Downloads are shutting down." => tr("Downloads are shutting down."),
+        "Downloads are not running." => tr("Downloads are not running."),
+        "Choose files by their index in the torrent, each once." => {
+            tr("Choose files by their index in the torrent, each once.")
+        }
+        _ => message,
+    };
+    short(localized)
 }
 
 /// What a server is sent for a torrent: a magnet link or URL as it is, a
@@ -2469,15 +2512,15 @@ pub fn wire_input(input: &flick_torrent::TorrentInput) -> Result<String, String>
         TorrentInput::Magnet(text) | TorrentInput::Url(text) => Ok(text.trim().to_owned()),
         TorrentInput::Bytes(bytes) => Ok(format!("base64:{}", base64(bytes))),
         TorrentInput::File(path) => {
-            let too_large = || "This .torrent file is too large to send".to_owned();
+            let too_large = || tr("This .torrent file is too large to send").to_owned();
             let size = std::fs::metadata(path)
-                .map_err(|_| "Could not read this .torrent file".to_owned())?
+                .map_err(|_| tr("Could not read this .torrent file").to_owned())?
                 .len();
             if size > MAX_TORRENT_FILE_BYTES {
                 return Err(too_large());
             }
-            let bytes =
-                std::fs::read(path).map_err(|_| "Could not read this .torrent file".to_owned())?;
+            let bytes = std::fs::read(path)
+                .map_err(|_| tr("Could not read this .torrent file").to_owned())?;
             Ok(format!("base64:{}", base64(&bytes)))
         }
     }
@@ -2504,7 +2547,7 @@ pub fn base64(bytes: &[u8]) -> String {
 
 /// A list body: a JSON array, or an object holding one array.
 fn parse_rows<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<Vec<T>, String> {
-    let unreadable = || "The server sent an unreadable list".to_owned();
+    let unreadable = || tr("The server sent an unreadable list").to_owned();
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| unreadable())?;
     let list = match value {
         serde_json::Value::Array(_) => value,
@@ -2582,8 +2625,8 @@ impl Failure {
 
     fn message(&self) -> String {
         match self {
-            Failure::Offline | Failure::Unknown => "The server did not answer".into(),
-            Failure::TooLarge => "The server's reply is too large".into(),
+            Failure::Offline | Failure::Unknown => tr("The server did not answer").into(),
+            Failure::TooLarge => tr("The server's reply is too large").into(),
             Failure::Http { code, body } => command_error(*code, body),
         }
     }
@@ -2807,7 +2850,7 @@ async fn run_command(
 
 /// What a command's reply means.
 fn outcome(command: &Command, answer: Result<Vec<u8>, Failure>) -> Result<Outcome, String> {
-    let unreadable = |what: &str| format!("The server sent an unreadable {what}");
+    let unreadable = |what: &str| trf("The server sent an unreadable {0}", &[&what]);
     match (command, answer) {
         (
             Command::Remove {
@@ -2823,7 +2866,7 @@ fn outcome(command: &Command, answer: Result<Vec<u8>, Failure>) -> Result<Outcom
             }),
             // Any other refusal is said once and not asked again.
             None => Err(server_message(&body)
-                .unwrap_or_else(|| "The server deleted nothing. Refresh and try again".into())),
+                .unwrap_or_else(|| tr("The server deleted nothing. Refresh and try again").into())),
         },
         // Keep Files on a transfer that is already gone did what was asked.
         (
@@ -2836,7 +2879,7 @@ fn outcome(command: &Command, answer: Result<Vec<u8>, Failure>) -> Result<Outcom
         (_, Err(failure)) => Err(failure.message()),
         (Command::Resolve { .. }, Ok(body)) => serde_json::from_slice(&body)
             .map(Outcome::Resolved)
-            .map_err(|_| unreadable("file list")),
+            .map_err(|_| unreadable(tr("file list"))),
         // It may have started: say so rather than offering to start it again.
         (Command::Start { .. }, Ok(body)) => serde_json::from_slice::<protocol::Started>(&body)
             .ok()
@@ -2844,7 +2887,7 @@ fn outcome(command: &Command, answer: Result<Vec<u8>, Failure>) -> Result<Outcom
             .filter(|id| !id.is_empty())
             .map(|id| Outcome::Started { id })
             .ok_or_else(|| {
-                "The server sent an unreadable answer. Check its downloads before starting this again"
+                tr("The server sent an unreadable answer. Check its downloads before starting this again")
                     .to_owned()
             }),
         (Command::FetchStart { .. }, Ok(body)) => parse_fetch_id(&body)
@@ -2852,10 +2895,10 @@ fn outcome(command: &Command, answer: Result<Vec<u8>, Failure>) -> Result<Outcom
             .ok_or_else(|| unreadable("answer")),
         (Command::Browse { .. }, Ok(body)) => serde_json::from_slice(&body)
             .map(Outcome::Browsed)
-            .map_err(|_| unreadable("folder list")),
+            .map_err(|_| unreadable(tr("folder list"))),
         (Command::Share { .. }, Ok(body)) => serde_json::from_slice(&body)
             .map(Outcome::Shared)
-            .map_err(|_| unreadable("share link")),
+            .map_err(|_| unreadable(tr("share link"))),
         (_, Ok(_)) => Ok(Outcome::Done),
     }
 }
@@ -3093,7 +3136,7 @@ impl RemoteState {
             self.inner.get_mut().ready.push(Ready::Command {
                 server_id: server_id.to_owned(),
                 command,
-                result: Err("This server is not paired".into()),
+                result: Err(tr("This server is not paired").into()),
             });
             return;
         };
@@ -3388,7 +3431,7 @@ fn unix_now() -> u64 {
 /// A name for messages; "The server" when it has none.
 fn display_name(name: &str) -> &str {
     if name.trim().is_empty() {
-        "The server"
+        tr("The server")
     } else {
         name
     }
@@ -3421,9 +3464,12 @@ pub fn same_queued(a: &QueuedCommand, b: &QueuedCommand) -> bool {
 /// What a start or link says when it was sent and its answer was lost.
 pub fn maybe_taken_message(name: &str) -> String {
     if name.trim().is_empty() {
-        "The server may have taken it; check its Downloads.".into()
+        tr("The server may have taken it; check its Downloads.").into()
     } else {
-        format!("The server may have taken it; check Downloads on {name}.")
+        trf(
+            "The server may have taken it; check Downloads on {0}.",
+            &[&name],
+        )
     }
 }
 
@@ -3443,17 +3489,17 @@ pub fn replay_command(entry: &QueuedCommand) -> Command {
 
 /// What [`Outcome::Queued`] says.
 pub fn queued_message(name: &str) -> String {
-    format!(
-        "{} is not answering; queued until it does.",
-        display_name(name)
+    trf(
+        "{0} is not answering; queued until it does.",
+        &[&display_name(name)],
     )
 }
 
 /// What [`Outcome::Unanswered`] asks.
 pub fn unanswered_resolve_question(name: &str) -> String {
-    format!(
-        "{} is not answering. Queue this download with every file and start it when it answers?",
-        display_name(name)
+    trf(
+        "{0} is not answering. Queue this download with every file and start it when it answers?",
+        &[&display_name(name)],
     )
 }
 
@@ -3463,40 +3509,55 @@ pub fn replay_notification(name: &str, sent: usize, refused: usize) -> Option<(S
     let plural = |count: usize| if count == 1 { "download" } else { "downloads" };
     let body = match (sent, refused) {
         (0, 0) => return None,
-        (sent, 0) => format!("Sent {sent} queued {} to {name}", plural(sent)),
-        (0, refused) => format!("{name} refused {refused} queued {}", plural(refused)),
-        (sent, refused) => format!(
-            "Sent {sent} queued {} to {name}; it refused {refused}",
-            plural(sent)
+        (sent, 0) => trf("Sent {0} queued {1} to {2}", &[&sent, &plural(sent), &name]),
+        (0, refused) => trf(
+            "{0} refused {1} queued {2}",
+            &[&name, &refused, &plural(refused)],
+        ),
+        (sent, refused) => trf(
+            "Sent {0} queued {1} to {2}; it refused {3}",
+            &[&sent, &plural(sent), &name, &refused],
         ),
     };
-    Some(("Queued downloads".into(), body))
+    Some((tr("Queued downloads").into(), body))
 }
 
 /// The notification for a download that finished on a server.
 pub fn finished_notification(title: &str, server: &str) -> (String, String) {
     let title = if title.trim().is_empty() {
-        "A download"
+        tr("A download")
     } else {
         title.trim()
     };
     (
-        "Download finished".into(),
-        format!("{title} finished downloading on {}", display_name(server)),
+        tr("Download finished").into(),
+        trf(
+            "{0} finished downloading on {1}",
+            &[&title, &display_name(server)],
+        ),
     )
 }
 
 /// The notification for a copy kept on this computer that finished.
 pub fn kept_notification(title: &str, server: &str) -> (String, String) {
     let title = if title.trim().is_empty() {
-        "A video"
+        tr("A video")
     } else {
         title.trim()
     };
-    let here = this_machine_name().replacen("This", "this", 1);
+    let here = if cfg!(target_os = "macos") {
+        tr("this Mac")
+    } else if cfg!(windows) {
+        tr("this PC")
+    } else {
+        tr("this Computer")
+    };
     (
-        "Copy finished".into(),
-        format!("{title} from {} is now on {here}", display_name(server)),
+        tr("Copy finished").into(),
+        trf(
+            "{0} from {1} is now on {2}",
+            &[&title, &display_name(server), &here],
+        ),
     )
 }
 

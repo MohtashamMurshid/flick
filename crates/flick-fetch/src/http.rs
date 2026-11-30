@@ -497,7 +497,19 @@ impl Part {
                     regular_file(&file.metadata()?),
                     "The partial download is not a private regular file"
                 );
-                if file.try_lock_exclusive().is_err() {
+                // Tokio closes a file on its blocking thread, which may finish
+                // just after the task that dropped it moves on: an attempt that
+                // failed a moment ago can still hold the lock briefly. Another
+                // download holding it keeps it far longer than this wait.
+                let mut locked = file.try_lock_exclusive().is_ok();
+                for _ in 0..50 {
+                    if locked {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    locked = file.try_lock_exclusive().is_ok();
+                }
+                if !locked {
                     bail!("This file is already downloading");
                 }
                 ensure!(same_file(&path, &file), "The partial download was replaced");
@@ -855,7 +867,7 @@ async fn backoff(failures: u32, cancel: &CancellationToken) -> Result<()> {
 }
 
 /// Parses `bytes start-end/size` or `bytes */size`.
-fn content_range(headers: &header::HeaderMap) -> Option<(u64, Option<u64>)> {
+pub(crate) fn content_range(headers: &header::HeaderMap) -> Option<(u64, Option<u64>)> {
     let value = headers.get(header::CONTENT_RANGE)?.to_str().ok()?;
     let (range, size) = value.strip_prefix("bytes ")?.split_once('/')?;
     let size = size.trim().parse().ok();
@@ -1011,6 +1023,8 @@ pub(crate) mod tests {
         pub ranges: bool,
         /// Close the first response after this many body bytes.
         pub cut_after: Option<usize>,
+        /// Close every response there, not only the first.
+        pub cut_always: bool,
         pub delay: Option<Duration>,
         pub status: Option<u16>,
         pub content_type: Option<&'static str>,
@@ -1127,7 +1141,7 @@ pub(crate) mod tests {
             return;
         }
         let end = match behavior.cut_after {
-            Some(cut) if first => (start + cut).min(body.len()),
+            Some(cut) if first || behavior.cut_always => (start + cut).min(body.len()),
             _ => body.len(),
         };
         if head.starts_with("HEAD ") {

@@ -1,6 +1,6 @@
-//! Flick's shared vocabulary for videos: which files are videos, how shows and
-//! episodes are named, and how a video is sized for display. No I/O beyond
-//! scanning folders, and nothing from GPUI, libmpv, or the network.
+//! Shared media types and helpers for naming videos, sizing their display,
+//! scanning folders, and reading and writing playlist files.
 
 pub mod library;
+pub mod playlist;
 pub mod presentation;

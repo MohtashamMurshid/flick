@@ -657,7 +657,9 @@ fn capture(
                 PlayerEvent::EndFile(_) if loaded_at.is_none() => {
                     bail!("The video ended before it loaded")
                 }
-                PlayerEvent::EndFile(_) | PlayerEvent::OperationCompleted { .. } => {}
+                PlayerEvent::EndFile(_)
+                | PlayerEvent::Advanced(_)
+                | PlayerEvent::OperationCompleted { .. } => {}
             }
         }
         if loaded_at.is_some() && !turned {
@@ -859,9 +861,58 @@ fn save_png(target: &Path, frame: crate::playback::VideoFrame) -> Result<()> {
     std::fs::rename(&temporary, target).context("Save poster")
 }
 
+pub fn save_cover(cache: &Path, media: &Path, cover: &flick_tags::Cover) -> Result<PathBuf> {
+    let target = poster_path(cache, media)?;
+    if target.is_file() {
+        return Ok(target);
+    }
+    let mut reader =
+        image::ImageReader::new(std::io::Cursor::new(&cover.bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    reader.limits(limits);
+    let image = reader.decode()?;
+    let image = if image.width().max(image.height()) > POSTER_WIDTH {
+        image.thumbnail(POSTER_WIDTH, POSTER_WIDTH)
+    } else {
+        image
+    }
+    .into_rgba8();
+    std::fs::create_dir_all(cache).context("Create thumbnail cache")?;
+    let mut temporary = tempfile::Builder::new()
+        .suffix(".png.tmp")
+        .tempfile_in(cache)?;
+    image
+        .write_to(temporary.as_file_mut(), image::ImageFormat::Png)
+        .context("Write poster")?;
+    temporary.persist(&target).context("Save cover")?;
+    Ok(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_jpeg_is_cached_as_a_png_poster() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let media = root.path().join("song.flac");
+        std::fs::write(&media, b"media for a stable cache key")?;
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(32, 16).write_to(&mut encoded, image::ImageFormat::Jpeg)?;
+        let cover = flick_tags::Cover {
+            mime: "image/jpeg".into(),
+            bytes: encoded.into_inner(),
+        };
+        let cache = root.path().join("thumbnails");
+        let poster = save_cover(&cache, &media, &cover)?;
+        assert_eq!(poster, poster_path(&cache, &media)?);
+        let loaded = image::open(poster)?;
+        assert_eq!(loaded.width(), 32);
+        assert_eq!(loaded.height(), 16);
+        Ok(())
+    }
 
     #[test]
     fn poster_sizes_follow_aspect_ratio() {

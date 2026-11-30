@@ -44,6 +44,10 @@ Distributing such a bundle distributes GPL binaries. Flick's own source is under
 
 Four agent skills in `.claude/skills/` adapt material from Emil Kowalski's skills (<https://github.com/emilkowalski/skills>): `gpui-motion`, `gpui-review-motion`, `gpui-states`, and `flick-break-ui`. A fifth, `learn-taste`, is copied unchanged apart from a note at its end. They are development guidance for agents; none of it is compiled into Flick. Copyright (c) 2026 Emil Kowalski, under the MIT License. The full text is in [.claude/skills/LICENSE-emilkowalski.md](.claude/skills/LICENSE-emilkowalski.md).
 
+## GPUI, vendored with changes
+
+`vendor/gpui` is GPUI 0.2.2 from crates.io, Copyright 2022 - 2025 Zed Industries, Inc., under the Apache License 2.0 (its `LICENSE-APACHE`). Flick changed how it wraps lines, so words in scripts beyond Latin and Cyrillic stay whole and right-to-left paragraphs wrap in reading order; `vendor/gpui/FLICK_PATCH.md` lists the changes, and each is marked `Flick:` in the source.
+
 ## GPUI text input example
 
 `apps/desktop/src/input.rs` is adapted from GPUI 0.2.2 `examples/input.rs`.

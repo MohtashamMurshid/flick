@@ -23,8 +23,16 @@ desktop = [
     "dep:windows-core",
     "dep:raw-window-handle",
     "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:objc2-foundation",
     "dep:block2",
     "dep:zbus",
+    "dep:accesskit",
+    "dep:accesskit_unix",
+    "dep:accesskit_windows",
+    "dep:wayland-backend",
+    "dep:wayland-client",
+    "dep:wayland-protocols",
 ]
 # Compile GPUI's Metal shaders at run time, for type-checking and tests on a Mac without full Xcode. Not for shipping builds.
 runtime-shaders = ["gpui/runtime_shaders"]
@@ -35,44 +43,80 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [dependencies]
+# Windows paths without the verbatim prefix canonicalize() adds.
+dunce = "1.0.5"
+flick-cast.workspace = true
+flick-control.workspace = true
 flick-core.workspace = true
 flick-fetch.workspace = true
+flick-network.workspace = true
 flick-remote.workspace = true
+flick-tags.workspace = true
 flick-torrent.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
 directories.workspace = true
 fs2.workspace = true
+flate2 = "1.1"
 getrandom.workspace = true
+if-addrs.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
+srt-tokio = "0.4.4"
 libc.workspace = true
 libloading.workspace = true
 librqbit.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+memchr = "2"
+tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-segmentation.workspace = true
+# Draws Blu-ray text subtitles with the disc's own fonts.
+swash = "0.2.10"
 gpui = { version = "=0.2.2", optional = true }
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 notify = { version = "=8.2.0", optional = true }
 trash = { version = "=5.2.9", optional = true }
 
+[dev-dependencies]
+proc-macro2 = "1"
+syn = { version = "2", default-features = false, features = ["parsing"] }
+# Exercise the portable remuxer on every desktop target.
+axum.workspace = true
+matroska-demuxer = "0.8.1"
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+accesskit = { version = "0.25.2", optional = true }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+accesskit = "0.25.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
+axum.workspace = true
+matroska-demuxer = "0.8.1"
 # Float on Top, and media keys and Now Playing through MediaPlayer.framework.
 objc2 = { version = "0.6", optional = true }
 block2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityElement", "NSAccessibilityProtocols", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSArray", "NSGeometry", "NSObject", "NSString", "NSValue"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+accesskit_unix = { version = "0.24.1", optional = true }
 # MPRIS media controls and the screensaver inhibitor on the session bus.
 zbus = { version = "5", optional = true, default-features = false, features = ["async-io", "blocking-api"] }
+# Video on a sub-surface beneath GPUI's Wayland window, on GPUI's own
+# connection (the versions GPUI 0.2.2 uses; libwayland is loaded at run time).
+wayland-backend = { version = "0.3.3", optional = true, features = ["client_system", "dlopen"] }
+wayland-client = { version = "0.31.2", optional = true }
+wayland-protocols = { version = "0.31.2", optional = true, features = ["client"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "=0.61.3", optional = true, features = ["Foundation", "Media", "Win32_Foundation", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+accesskit_windows = { version = "0.35.2", optional = true }
+windows = { version = "=0.61.3", optional = true, features = ["Foundation", "Media", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 windows-core = { version = "=0.61.2", optional = true }
-
-[dev-dependencies]
-tempfile.workspace = true

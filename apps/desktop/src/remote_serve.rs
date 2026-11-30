@@ -37,6 +37,7 @@
 //! even if it crashes. The switch applies at once through a watch channel;
 //! until the settings page sets it, each start reads the saved choice.
 
+use crate::i18n::{tr, trf};
 use crate::services::{
     FetchListing, FetchState, QueryError, QueryHandle, QueryReply, QueryRequest, TransferListing,
 };
@@ -67,11 +68,13 @@ use std::{
 pub use flick_remote::transfers::storage;
 
 /// Shown when `tailscale ip -4` gives no Tailscale address.
-pub const TAILSCALE_MISSING: &str = if cfg!(target_os = "macos") {
-    "Tailscale is not running on this Mac"
-} else {
-    "Tailscale is not running on this computer"
-};
+fn tailscale_missing() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr("Tailscale is not running on this Mac")
+    } else {
+        tr("Tailscale is not running on this computer")
+    }
+}
 
 /// What the settings row shows. `Debug` redacts the pairing token.
 #[derive(Clone, Default, PartialEq)]
@@ -242,7 +245,7 @@ impl RemoteServe {
     pub fn open_pairing_code(&mut self) -> Result<String, String> {
         let codes = match (&self.status, &self.pairing) {
             (ServeStatus::Running { .. }, Some(codes)) => codes,
-            _ => return Err("Turn on Share my library on Tailscale first".into()),
+            _ => return Err(tr("Turn on Share my library on Tailscale first").into()),
         };
         let code = codes.open();
         self.shown_code = Some((code.clone(), Instant::now()));
@@ -391,7 +394,7 @@ impl RemoteServe {
                     Err(error) => {
                         let _ = events.send((
                             generation,
-                            ServeStatus::Failed(format!("Could not start sharing: {error}")),
+                            ServeStatus::Failed(trf("Could not start sharing: {0}", &[&error])),
                         ));
                         return;
                     }
@@ -404,7 +407,7 @@ impl RemoteServe {
         match spawned {
             Ok(thread) => self.running = Some(Running { stop, thread }),
             Err(error) => {
-                self.status = ServeStatus::Failed(format!("Could not start sharing: {error}"))
+                self.status = ServeStatus::Failed(trf("Could not start sharing: {0}", &[&error]))
             }
         }
     }
@@ -518,7 +521,7 @@ async fn serve(
             Ok(ip) => SocketAddr::new(IpAddr::V4(ip), protocol::DEFAULT_PORT),
             Err(error) => {
                 tracing::info!(%error, "No Tailscale address for the in-app server");
-                return send(ServeStatus::Failed(TAILSCALE_MISSING.into()));
+                return send(ServeStatus::Failed(tailscale_missing().into()));
             }
         },
     };
@@ -1385,7 +1388,7 @@ mod tests {
         library_settings(dir.path(), serde_json::json!({"keep_awake": false}));
         let mut serve = RemoteServe::default();
         serve.start(options(dir.path(), false));
-        let ServeStatus::Running { listen, .. } =
+        let ServeStatus::Running { .. } =
             wait_for(&mut serve, |s| !matches!(s, ServeStatus::Starting))
         else {
             panic!("did not start: {:?}", serve.status());
@@ -1398,8 +1401,9 @@ mod tests {
         assert!(!codes.is_open(), "closed at once, before the thread ends");
         assert_eq!(serve.pairing_code(), None);
         assert!(serve.open_pairing_code().is_err());
+        // The server thread has ended. Its port isn't probed: tests running
+        // in parallel may bind it as soon as it is free.
         serve.stopping.take().unwrap().join().unwrap();
-        assert!(std::net::TcpStream::connect(listen).is_err());
 
         // The next start has its own code, closed until opened.
         serve.start(options(dir.path(), false));
@@ -1886,16 +1890,22 @@ mod tests {
         });
         assert!(taps.try_recv().is_err(), "on again: same server");
         let deadline = Instant::now() + Duration::from_secs(10);
+        // Storage is reported a moment after the capabilities on a busy
+        // machine; wait for both.
         let library = loop {
             let library = listing();
-            if library.capabilities.contains(&Capability::Shares) {
+            if library.capabilities.contains(&Capability::Shares) && library.storage.is_some() {
                 break library;
             }
-            assert!(Instant::now() < deadline, "{:?}", library.capabilities);
+            assert!(
+                Instant::now() < deadline,
+                "{:?}, storage {:?}",
+                library.capabilities,
+                library.storage
+            );
             std::thread::sleep(Duration::from_millis(20));
         };
         assert!(library.capabilities.contains(&Capability::Downloads));
-        assert!(library.storage.is_some());
         assert!(matches!(
             runtime.block_on(backend.call(TransferCommand::List)),
             Ok(TransferReply::Transfers(rows)) if rows.is_empty()
@@ -2181,15 +2191,26 @@ mod tests {
                         .join(&shared.infohash)
                         .is_dir()
                 );
-                assert!(matches!(
-                    call(TransferCommand::Remove {
+                // The session may still be settling the transfer on a busy
+                // machine; removal succeeds once it has.
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let removed = call(TransferCommand::Remove {
                         id: shared.infohash.clone(),
                         delete_files: false,
                         confirm: vec![],
                     })
-                    .await,
-                    Ok(TransferReply::Done)
-                ));
+                    .await;
+                    if matches!(removed, Ok(TransferReply::Done)) {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "removal failed: {:?}",
+                        removed.err()
+                    );
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
 
                 let Ok(TransferReply::Browse(top)) =
                     call(TransferCommand::Browse { dir: String::new() }).await

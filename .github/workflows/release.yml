@@ -26,13 +26,23 @@ concurrency:
 
 jobs:
   macos:
-    name: Package / macOS (Apple silicon)
+    name: Package / macOS (${{ matrix.arch }})
     if: >-
       github.event_name == 'workflow_dispatch' || (
         github.event.pull_request.merged == true &&
         github.event.pull_request.head.ref == 'release' &&
         github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          # Intel Macs. A failure here doesn't hold back the release.
+          - runner: macos-15-intel
+            arch: x86_64
+    continue-on-error: ${{ matrix.arch != 'arm64' }}
     timeout-minutes: 75
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -66,12 +76,24 @@ jobs:
           xcrun --find metal
           xcrun --find metallib
 
-      - name: Install mpv and FFmpeg
-        run: brew install mpv ffmpeg
+      - name: Install mpv, libdvdnav, and FFmpeg
+        run: brew install mpv libdvdnav ffmpeg
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.99.0
+
+      # libbluray's Java classes for BD-J menus, built once from its source
+      # and copied into each package beside libbluray.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build libbluray's Java classes
+        run: |
+          bash scripts/build-libbluray-jar.sh "$RUNNER_TEMP/bdj"
+          echo "FLICK_BDJ_CLASSES=$RUNNER_TEMP/bdj" >> "$GITHUB_ENV"
 
       - name: Import the Developer ID certificate
         if: env.HAS_DEVELOPER_ID == 'true'
@@ -115,8 +137,8 @@ jobs:
         run: |
           prefix=$(brew --prefix)
           echo "FLICK_HIDDEN_HOMEBREW=$prefix" >> "$GITHUB_ENV"
-          mv "$prefix/Cellar" "$prefix/Cellar.hidden"
-          mv "$prefix/opt" "$prefix/opt.hidden"
+          sudo mv "$prefix/Cellar" "$prefix/Cellar.hidden" # /usr/local is root-owned on Intel
+          sudo mv "$prefix/opt" "$prefix/opt.hidden"
           test ! -e "$prefix/lib/libmpv.2.dylib"
 
       - name: Play the test video from the DMG
@@ -128,6 +150,9 @@ jobs:
           "$mount/Flick.app/Contents/MacOS/flick" --version || status=$?
           env -i HOME="$HOME" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin:/usr/sbin:/sbin FLICK_AUDIO=null \
             "$mount/Flick.app/Contents/MacOS/flick" --smoke-test "$RUNNER_TEMP/flick-test.mp4" || status=$?
+          # The bundled FFmpeg, which yt-dlp joins separate video and audio with.
+          env -i PATH=/usr/bin:/bin "$mount/Flick.app/Contents/MacOS/ffmpeg" -hide_banner -version || status=$?
+          env -i PATH=/usr/bin:/bin "$mount/Flick.app/Contents/MacOS/ffprobe" -hide_banner -version || status=$?
           hdiutil detach "$mount"
           exit "$status"
 
@@ -135,36 +160,254 @@ jobs:
         if: always() && env.FLICK_HIDDEN_HOMEBREW != ''
         run: |
           prefix="$FLICK_HIDDEN_HOMEBREW"
-          if [ -d "$prefix/Cellar.hidden" ]; then mv "$prefix/Cellar.hidden" "$prefix/Cellar"; fi
-          if [ -d "$prefix/opt.hidden" ]; then mv "$prefix/opt.hidden" "$prefix/opt"; fi
+          if [ -d "$prefix/Cellar.hidden" ]; then sudo mv "$prefix/Cellar.hidden" "$prefix/Cellar"; fi
+          if [ -d "$prefix/opt.hidden" ]; then sudo mv "$prefix/opt.hidden" "$prefix/opt"; fi
 
       - name: Remove the signing keychain
         if: always() && env.FLICK_CODESIGN_KEYCHAIN != ''
         run: security delete-keychain "$FLICK_CODESIGN_KEYCHAIN"
 
       # Stable names, so https://github.com/<repo>/releases/latest/download/Flick-macOS-arm64.dmg
-      # always points at the newest release. The version is in the release title and tag.
+      # (and -x86_64.dmg) always point at the newest release. The version is in the
+      # release title and tag.
       - name: Stage the release files
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p release-assets
-          dmgs=("$RUNNER_TEMP"/out/Flick-*-arm64.dmg)
-          [ "${#dmgs[@]}" -eq 1 ] && [ -f "${dmgs[0]}" ] || { echo "::error::expected one arm64 DMG, found: ${dmgs[*]}"; exit 1; }
-          cp "${dmgs[0]}" release-assets/Flick-macOS-arm64.dmg
+          dmgs=("$RUNNER_TEMP"/out/Flick-*-"$ARCH".dmg)
+          [ "${#dmgs[@]}" -eq 1 ] && [ -f "${dmgs[0]}" ] || { echo "::error::expected one $ARCH DMG, found: ${dmgs[*]}"; exit 1; }
+          cp "${dmgs[0]}" "release-assets/Flick-macOS-$ARCH.dmg"
           cd release-assets
-          shasum -a 256 Flick-macOS-arm64.dmg > Flick-macOS-arm64.dmg.sha256
-          cat Flick-macOS-arm64.dmg.sha256
+          shasum -a 256 "Flick-macOS-$ARCH.dmg" > "Flick-macOS-$ARCH.dmg.sha256"
+          cat "Flick-macOS-$ARCH.dmg.sha256"
           ls -l
 
       - uses: actions/upload-artifact@v7
         with:
-          name: release-macos
+          name: release-macos-${{ matrix.arch }}
           path: release-assets/
           if-no-files-found: error
           retention-days: 7
 
+  # Windows and Linux builds; a failure in either doesn't hold back the release.
+  windows:
+    name: Package / Windows
+    needs: macos
+    if: needs.macos.result == 'success'
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.macos.outputs.commit }}
+          persist-credentials: false
+
+      - name: Locate the Windows SDK shader compiler
+        shell: pwsh
+        run: |
+          $kitRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $fxc = Get-ChildItem -Path "$kitRoot\*\x64\fxc.exe" -File |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $fxc) { throw 'Windows SDK fxc.exe is required by GPUI 0.2.2 release builds.' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+
+      - name: Install FFmpeg for the test video
+        # Chocolatey first; its feed sometimes fails (503/504), so fall back
+        # to a pinned FFmpeg build from GitHub Releases, checked by SHA-256.
+        shell: pwsh
+        run: |
+          choco install ffmpeg --no-progress -y
+          if ($LASTEXITCODE -eq 0 -and (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { exit 0 }
+          Write-Host "Chocolatey failed; downloading the pinned FFmpeg build"
+          $name = "ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1"
+          $url = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-29-12-41/$name.zip"
+          $zip = Join-Path $env:RUNNER_TEMP "ffmpeg.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 10
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "46b093e55b410f03e94479fe810a377a123be5339aa55bd61cf3ba9158972183") { throw "FFmpeg checksum mismatch: $hash" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP "$name\bin")
+
+      - name: Generate a test video
+        shell: bash
+        run: scripts/make-test-video.sh "$RUNNER_TEMP/flick-test.mp4"
+
+      # package-windows.ps1 builds libbluray's Java classes for BD-J menus
+      # from its source with this JDK.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Package and play the test video
+        shell: pwsh
+        run: scripts/package-windows.ps1 -OutputDir "$env:RUNNER_TEMP/out" -SmokeVideo "$env:RUNNER_TEMP/flick-test.mp4"
+
+      # Disc menus fall back to the main title when Flick can't load
+      # libdvdnav or libbluray. Fails unless both load from the unzipped
+      # package, beside flick.exe, with libbluray's Java classes for BD-J.
+      - name: Check Flick finds its DVD and Blu-ray libraries
+        shell: pwsh
+        run: |
+          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
+          $package = Join-Path $env:RUNNER_TEMP 'flick-disc-package'
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
+          $exe = Join-Path $package 'Flick/flick.exe'
+          $json = & $exe --probe-disc-libraries
+          $code = $LASTEXITCODE
+          Write-Host $json
+          if ($code -ne 0) { throw "Flick could not load its disc libraries ($code)" }
+          $probe = $json | ConvertFrom-Json
+          $folder = (Resolve-Path (Split-Path $exe)).Path
+          foreach ($library in 'libdvdnav', 'libbluray') {
+            if (-not $probe.$library.loaded) { throw "$library did not load" }
+            $path = [IO.Path]::GetFullPath($probe.$library.path)
+            if (-not $path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "$library loaded from $path, not from the package"
+            }
+            Write-Host "$library $($probe.$library.version) from $path"
+          }
+          # BD-J menus need libbluray's Java classes beside it.
+          $jar = $probe.libbluray.bdj_classes
+          if (-not $jar) { throw "libbluray's Java classes for BD-J menus are missing" }
+          $jar = [IO.Path]::GetFullPath($jar)
+          if (-not $jar.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "libbluray's Java classes are at $jar, not in the package"
+          }
+          Write-Host "BD-J classes: $jar"
+
+      - name: Stage the release files
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          cp "$RUNNER_TEMP"/out/Flick-*-windows-x86_64.zip release-assets/Flick-Windows-x86_64.zip
+          cd release-assets
+          sha256sum Flick-Windows-x86_64.zip > Flick-Windows-x86_64.zip.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Package / Linux
+    needs: macos
+    if: needs.macos.result == 'success'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.macos.outputs.commit }}
+          persist-credentials: false
+
+      - name: Install build dependencies, libmpv, libdvdnav, and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential pkg-config clang cmake \
+            libfontconfig-dev libwayland-dev libx11-xcb-dev \
+            libxkbcommon-x11-dev libssl-dev libvulkan1 libmpv2 libdvdnav4 ffmpeg
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+
+      - name: Generate a test video
+        run: scripts/make-test-video.sh "$RUNNER_TEMP/flick-test.mp4"
+
+      - name: Package and play the test video
+        run: scripts/package-linux.sh --output-dir "$RUNNER_TEMP/out" --smoke-video "$RUNNER_TEMP/flick-test.mp4"
+
+      - name: Stage the release files
+        run: |
+          mkdir -p release-assets
+          cp "$RUNNER_TEMP"/out/Flick-*-linux-x86_64.tar.gz release-assets/Flick-Linux-x86_64.tar.gz
+          cp "$RUNNER_TEMP"/out/flick_*_amd64.deb release-assets/Flick-Linux-amd64.deb
+          cd release-assets
+          sha256sum Flick-Linux-x86_64.tar.gz Flick-Linux-amd64.deb > Flick-Linux.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    name: Package / Android
+    needs: macos
+    if: needs.macos.result == 'success'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.macos.outputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      # A release APK is attached only when it is signed: an unsigned APK
+      # doesn't install. The ANDROID_* secrets are described in RELEASING.md.
+      - name: Build, sign, and stage the APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          FLICK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          FLICK_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          FLICK_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo '::warning::No ANDROID_KEYSTORE_BASE64 secret; the release has no Android APK.'
+            exit 0
+          fi
+          keystore="$RUNNER_TEMP/flick-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          export FLICK_ANDROID_KEYSTORE="$keystore"
+          version=$(awk '/^\[/ { in_package = ($0 == "[workspace.package]" || $0 == "[package]") } in_package && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }' ../../Cargo.toml)
+          IFS=. read -r major minor patch <<< "$version"
+          code=$((major * 10000 + minor * 100 + patch))
+          ./gradlew --console=plain :app:assembleRelease -PflickVersionName="$version" -PflickVersionCode="$code"
+          rm -f "$keystore"
+          apk=app/build/outputs/apk/release/app-release.apk
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$apksigner" verify --print-certs "$apk"
+          mkdir -p "$GITHUB_WORKSPACE/release-assets"
+          cp "$apk" "$GITHUB_WORKSPACE/release-assets/Flick-Android.apk"
+          cd "$GITHUB_WORKSPACE/release-assets"
+          sha256sum Flick-Android.apk > Flick-Android.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-android
+          path: release-assets/
+          if-no-files-found: ignore
+          retention-days: 7
+
   publish:
     name: Tag and publish the GitHub release
-    needs: macos
+    needs: [macos, windows, linux, android]
+    # The Apple-silicon DMG is required; the other platforms join when built.
+    if: always() && needs.macos.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -179,8 +422,12 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: release-macos
+          pattern: release-*
+          merge-multiple: true
           path: artifacts # knope.toml attaches artifacts/*
+
+      - name: Require the Apple-silicon DMG
+        run: test -f artifacts/Flick-macOS-arm64.dmg && ls -l artifacts
 
       - uses: knope-dev/action@v2.1.2
         with:

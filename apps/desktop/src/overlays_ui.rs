@@ -360,7 +360,7 @@ impl<V: Clone> Dialog<V> {
 /// Player panels open beside the button that opened them: the title bar's
 /// at the top right, the control bar's above it.
 pub(super) fn panel_from_titlebar(menu: Menu) -> bool {
-    matches!(menu, Menu::Queue | Menu::Info | Menu::Keys)
+    matches!(menu, Menu::Queue | Menu::Info | Menu::Keys | Menu::Cast)
 }
 
 /// A player panel's identity. Each menu is its own panel, so Media
@@ -748,6 +748,7 @@ impl Flick {
                 .font_weight(FontWeight::MEDIUM)
         }
         .max_w(px(width))
+        .a11y(A11y::new("status", A11yRole::Text, view.text))
         .child(view.text.clone());
         let host = h_flex().absolute().left_0().right_0().justify_center();
         let host = match self.view {
@@ -811,9 +812,9 @@ impl Flick {
         }
         let t = cx.theme();
         let label = if self.drop_adds_to_library() {
-            "Drop to add to library"
+            tr("Drop files or a playlist")
         } else {
-            "Drop to play"
+            tr("Drop to play")
         };
         let target = div().absolute().inset_0().p(px(6.)).child(
             div()

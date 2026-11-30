@@ -1,0 +1,23 @@
+[package]
+name = "flick-control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Flick's web playback remote and VLC-compatible HTTP interface"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tokio = { workspace = true, features = ["net", "sync"] }
+tokio-util = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+reqwest.workspace = true

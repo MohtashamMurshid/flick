@@ -1,30 +1,62 @@
+use crate::a11y::{
+    A11y, A11yClickExt, A11yExt, A11yScopeExt, Request as A11yRequest, Role as A11yRole,
+};
+use crate::i18n::{tr, trf};
+#[path = "bluray_ui.rs"]
+mod bluray_ui;
+#[path = "cast_ui.rs"]
+mod cast_ui;
 #[path = "chrome_ui.rs"]
 mod chrome_ui;
+#[path = "convert_ui.rs"]
+mod convert_ui;
+#[path = "dvd_ui.rs"]
+mod dvd_ui;
+#[path = "engine_ui.rs"]
+mod engine_ui;
 #[path = "fetch_ui.rs"]
 mod fetch_ui;
 #[path = "library_files_ui.rs"]
 mod library_files_ui;
 #[path = "library_ui.rs"]
 mod library_ui;
+#[path = "media_open.rs"]
+mod media_open;
+#[path = "messages_ui.rs"]
+mod messages_ui;
+#[path = "music_ui.rs"]
+mod music_ui;
+#[path = "network_ui.rs"]
+mod network_ui;
 #[path = "onboarding_ui.rs"]
 mod onboarding_ui;
+#[path = "overlay_ui.rs"]
+mod overlay_ui;
 #[path = "overlays_ui.rs"]
 mod overlays_ui;
 #[path = "palette_ui.rs"]
 mod palette_ui;
 #[path = "pip_ui.rs"]
 mod pip_ui;
+#[path = "player_extras.rs"]
+mod player_extras;
 #[path = "player_ui.rs"]
 mod player_ui;
+#[path = "playlist_ui.rs"]
+mod playlist_ui;
 #[path = "remote_library_ui.rs"]
 mod remote_library_ui;
 #[path = "settings_ui.rs"]
 mod settings_ui;
+#[path = "subtitle_overlay_ui.rs"]
+mod subtitle_overlay_ui;
+#[path = "video_wall_ui.rs"]
+mod video_wall_ui;
 
 use crate::{
     assets::icon,
     input::{InputEvent, TextInput},
-    model::{file_title, format_time, seek_target},
+    model::{format_time, seek_target},
     playback::{PlaybackSnapshot, PlayerEvent},
     playback_actor::PlayerProxy as Player,
     services::{Command as ServiceCommand, Event as ServiceEvent, Services},
@@ -51,6 +83,23 @@ use std::{
     time::{Duration, Instant},
 };
 
+enum StreamInput {
+    Url(String),
+    #[cfg(target_os = "macos")]
+    Capture(String, crate::capture_mac::Device),
+}
+
+impl StreamInput {
+    /// The address libmpv opens.
+    fn url(&self) -> &String {
+        match self {
+            Self::Url(url) => url,
+            #[cfg(target_os = "macos")]
+            Self::Capture(url, _) => url,
+        }
+    }
+}
+
 /// Sets network properties before a load: the bearer header and cache
 /// tuning for a remote video, or no header and libmpv's defaults for local
 /// files, so nothing carries over from an earlier remote load.
@@ -63,6 +112,8 @@ fn set_network_profile(player: &Player, remote: Option<&RemoteSource>) {
         let value = if remote.is_some() { tuned } else { default };
         let _ = player.set_optional_property(name, value);
     }
+    // A capture device's input options stay with the capture.
+    let _ = player.set_optional_property("demuxer-lavf-o", "");
 }
 
 /// The bearer header stays set for the whole remote session. libmpv opens a
@@ -112,36 +163,48 @@ enum View {
 enum Page {
     Home,
     Videos,
+    Music,
     History,
     Shows,
+    Network,
     Downloads,
     Settings,
     Shortcuts,
+    /// Flick's and libmpv's log messages.
+    Messages,
 }
 
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Self::Home => "Home",
-            Self::Videos => "All Videos",
-            Self::History => "History",
-            Self::Shows => "Shows",
-            Self::Downloads => "Downloads",
-            Self::Settings => "Settings",
-            Self::Shortcuts => "Keyboard Shortcuts",
+            Self::Home => tr("Home"),
+            Self::Videos => tr("All Videos"),
+            Self::Music => tr("Music"),
+            Self::History => tr("History"),
+            Self::Shows => tr("Shows"),
+            Self::Network => tr("Network"),
+            Self::Downloads => tr("Downloads"),
+            Self::Settings => tr("Settings"),
+            Self::Shortcuts => tr("Keyboard Shortcuts"),
+            Self::Messages => tr("Messages"),
         }
     }
 
     /// One line under the title, in styles whose pages describe themselves.
     fn description(self) -> &'static str {
         match self {
-            Self::Home => "Pick up where you left off, and see what was added.",
-            Self::Videos => "Every video in your library.",
-            Self::History => "What you have watched, newest first.",
-            Self::Shows => "Episodes grouped into series and seasons.",
-            Self::Downloads => "Torrents and links you are downloading or sharing.",
-            Self::Settings => "Appearance, playback, transfers, and remote libraries.",
-            Self::Shortcuts => "Keys for the player and the library.",
+            Self::Home => tr("Pick up where you left off, and see what was added."),
+            Self::Videos => tr("Every video in your library."),
+            Self::Music => tr("Albums, artists, and songs in your library."),
+            Self::History => tr("What you have watched, newest first."),
+            Self::Shows => tr("Episodes grouped into series and seasons."),
+            Self::Network => {
+                tr("Browse local media servers, shared folders, internet radio, and podcasts.")
+            }
+            Self::Downloads => tr("Torrents and links you are downloading or sharing."),
+            Self::Settings => tr("Appearance, playback, transfers, and remote libraries."),
+            Self::Shortcuts => tr("Keys for the player and the library."),
+            Self::Messages => tr("What Flick and libmpv report, for finding out what went wrong."),
         }
     }
 }
@@ -156,6 +219,7 @@ enum VideoFilter {
 /// The context menu for a video card or history row.
 struct CardMenu {
     path: PathBuf,
+    restore_focus: FocusHandle,
     position: gpui::Point<Pixels>,
     /// Shown in Continue Watching, so it can be removed from there.
     continuing: bool,
@@ -189,6 +253,17 @@ enum Menu {
     Keys,
     /// OpenSubtitles search, reached from Tracks.
     FindSubtitles,
+    /// Audio effects, stereo mode, and visualizations, reached from Tracks.
+    AudioEffects,
+    /// The sleep timer.
+    SleepTimer,
+    /// Bookmarks in the playing video.
+    Bookmarks,
+    /// Convert / Save.
+    Convert,
+    Cast,
+    /// A recording's teletext pages, reached from Tracks.
+    Teletext,
 }
 
 /// The state of an OpenSubtitles search in the player.
@@ -208,6 +283,7 @@ struct PreferenceFields {
     mpv_options: Entity<TextInput>,
     subtitle_font: Entity<TextInput>,
     subtitle_encoding: Entity<TextInput>,
+    marquee: Entity<TextInput>,
 }
 
 impl PreferenceFields {
@@ -217,14 +293,14 @@ impl PreferenceFields {
         Self {
             video_filters: preference_field(
                 cx,
-                "None, or FFmpeg filters such as gradfun",
+                tr("None, or FFmpeg filters such as gradfun"),
                 &player.video_filters,
                 |data, value| data.player.video_filters = value,
                 |this, cx| this.apply_player_preferences(cx),
             ),
             audio_filters: preference_field(
                 cx,
-                "None, or FFmpeg filters such as loudnorm",
+                tr("None, or FFmpeg filters such as loudnorm"),
                 &player.audio_filters,
                 |data, value| data.player.audio_filters = value,
                 |this, cx| this.apply_player_preferences(cx),
@@ -238,28 +314,37 @@ impl PreferenceFields {
             ),
             subtitle_font: preference_field(
                 cx,
-                "Default",
+                tr("Default"),
                 &subtitles.font,
                 |data, value| data.appearance.subtitles.font = value,
                 |this, _| this.apply_subtitle_style(),
             ),
             subtitle_encoding: preference_field(
                 cx,
-                "Detect",
+                tr("Detect"),
                 &subtitles.encoding,
                 |data, value| data.appearance.subtitles.encoding = value,
                 |this, _| this.apply_subtitle_style(),
             ),
+            // Shown as typed: `follow_overlays_on_video` reads it each tick.
+            marquee: preference_field(
+                cx,
+                tr("None, or text such as $t · $H"),
+                &player.marquee,
+                |data, value| data.player.marquee = value,
+                |_, cx| cx.notify(),
+            ),
         }
     }
 
-    fn all(&self) -> [&Entity<TextInput>; 5] {
+    fn all(&self) -> [&Entity<TextInput>; 6] {
         [
             &self.video_filters,
             &self.audio_filters,
             &self.mpv_options,
             &self.subtitle_font,
             &self.subtitle_encoding,
+            &self.marquee,
         ]
     }
 }
@@ -340,8 +425,17 @@ enum Control {
     AudioFile,
     /// Go to this many seconds into the video.
     SeekTo(f64),
+    /// Move this many seconds, back when negative.
+    SeekBy(f64),
+    /// Start or stop recording the stream.
+    Record,
+    SleepTimer,
+    Bookmarks,
+    AddBookmark,
+    Convert,
     Keys,
     DismissError,
+    Cast,
     Library,
     AddVideos,
     AddFolder,
@@ -361,6 +455,7 @@ struct RemoteAudio {
 }
 
 pub struct Flick {
+    a11y: crate::a11y::Tree,
     player: Option<Player>,
     snapshot: PlaybackSnapshot,
     store: Store,
@@ -371,10 +466,20 @@ pub struct Flick {
     /// What is playing. Read through [`Self::source`], set through
     /// [`Self::set_source`].
     source: Option<Source>,
+    cast: cast_ui::CastUi,
     frame: Option<Arc<RenderImage>>,
     video_frame: Entity<VideoFrameView>,
+    /// The GPU presentation surface, where the platform has one. Frames
+    /// then go to it rather than to [`Self::frame`].
+    native_video: Option<std::rc::Rc<crate::native_video_ui::NativeVideo>>,
+    /// The surface shows this load's picture.
+    native_picture: bool,
+    /// The frame view paints this load's picture from a texture on the GPU
+    /// (on X11; see `x11_video`).
+    texture_picture: bool,
     library_ui_state: library_ui::LibraryUiState,
     library_files_state: library_files_ui::LibraryFilesUiState,
+    network_ui: network_ui::NetworkUi,
     /// Remote libraries; everything for that feature lives inside it.
     remote: crate::remote_client::RemoteState,
     /// First-launch setup state; everything for that flow lives inside it.
@@ -457,6 +562,7 @@ pub struct Flick {
     controls_shown: bool,
     /// mpv `sub-pos`, raised so subtitles stay above visible controls.
     subtitle_position: u32,
+    subtitles: subtitle_overlay_ui::SubtitleOverlay,
     /// Set by Tab and arrow navigation, cleared by the mouse. Focus rings
     /// and focus tooltips show only while navigating by keyboard.
     keyboard_nav: bool,
@@ -479,18 +585,79 @@ pub struct Flick {
     shuttle_base: Option<f64>,
     /// Picture adjustments for the playing video.
     video_adjust: crate::video_adjust::VideoAdjust,
+    /// The subtitle file's frame rate, libmpv's `sub-fps`; 0 is the video's.
+    sub_fps: f64,
+    /// Subtitle sync by marking, as in VLC: when a line was heard, and when
+    /// it was shown, in seconds of playback.
+    sub_sync: (Option<f64>, Option<f64>),
+    /// The `lavfi-complex` sent for a visualization; empty for none.
+    visualization_sent: String,
+    /// The file the stream is being recorded into.
+    recording: Option<PathBuf>,
+    /// The Messages page's lines and filters.
+    messages: messages_ui::Messages,
+    /// The command line's options have been applied to the first video.
+    launch_applied: bool,
+    /// Where a drag that looks around a 360° video last was.
+    look_drag: Option<gpui::Point<Pixels>>,
+    /// Whether this file was checked for being a 360° video.
+    view360_checked: bool,
+    /// mpv scripts loaded into the player so far; libmpv can't unload them.
+    scripts_loaded: std::collections::HashSet<PathBuf>,
+    /// A Convert / Save running in the background, and the format chosen.
+    convert: Option<convert_ui::ConvertJob>,
+    /// The playing file, streamed to the network.
+    stream_out: Option<crate::stream_out::StreamOut>,
+    convert_profile: convert_ui::Profile,
+    sleep: Option<player_extras::Sleep>,
+    sleep_action: player_extras::SleepAction,
+    /// The marquee and logo last sent to libmpv.
+    video_overlays: overlay_ui::Overlays,
+    /// Spoken feedback for screen readers; see `announce`.
+    announcer: crate::announce::Announcer,
+    /// The playing recording's teletext pages, to browse.
+    teletext: Option<crate::teletext::Pages>,
+    /// The teletext page shown, such as 0x100.
+    teletext_page: u16,
+    /// The SRT stream playing, received by Flick for libmpv.
+    srt_relay: Option<crate::srt_relay::SrtRelay>,
+    #[cfg(target_os = "macos")]
+    last_capture: Option<(String, crate::capture_mac::Device)>,
+    /// A video AVFoundation handed to libmpv, which plays it from now on.
+    force_libmpv: Option<PathBuf>,
+    /// Where AVFoundation left off, for libmpv once it loads.
+    native_resume: Option<crate::av_engine::Fallback>,
+    /// The song queued in libmpv to follow this one without a gap: its
+    /// path in the queue, and the source libmpv got.
+    gapless_next: Option<(PathBuf, String)>,
+    /// libmpv went on to the queued song, which is opening.
+    gapless_adopting: bool,
+    /// Whether the playing video is standard dynamic range in BT.601 or
+    /// BT.709 color, once libmpv reports it; see `follow_video_color`.
+    sdr_video: Option<bool>,
+    /// The browser and VLC-app remote control, while it is on.
+    web_remote: Option<crate::web_remote::WebRemote>,
+    /// Why the remote control could not start.
+    web_remote_error: Option<String>,
+    /// The library changed since the remote last listed it.
+    web_remote_library_dirty: bool,
+    /// The poster the remote shows, by its id: the playing video's path.
+    web_remote_poster: Option<String>,
     /// Clockwise rotation in the playing video's metadata, applied as a
     /// filter because every player runs with `video-rotate=no`.
     file_rotation: u16,
-    /// The picture and audio filter properties last sent to mpv, so only
-    /// changes are sent again.
+    /// The picture filter properties last sent to mpv.
     picture_sent: Vec<(&'static str, String)>,
+    /// The audio filter chain and its AVFoundation equivalent, when available.
+    audio_sent: Option<(String, Option<crate::player_prefs::AudioEffects>)>,
     /// Holds the display awake while a video plays.
     awake: crate::awake::DisplayAwake,
     /// The `ao` Flick set for Spatial Audio; None leaves mpv's choice.
     audio_output: Option<&'static str>,
     /// What plays next.
     queue: crate::queue::Queue,
+    music: music_ui::MusicView,
+    tag_editor: Option<music_ui::TagEditor>,
     /// Float on Top is on.
     floating: bool,
     /// Whether the window floats now: Float on Top, or Settings' float
@@ -541,6 +708,9 @@ pub struct Flick {
     focused_card: Rc<Cell<Bounds<Pixels>>>,
     /// The picture-in-picture window while it is open.
     pip: Option<pip_ui::PipHandle>,
+    /// The video split across a grid of windows; see `video_wall`.
+    #[cfg(target_os = "macos")]
+    video_wall: Option<crate::video_wall::Wall>,
     main_window: Option<AnyWindowHandle>,
     /// Frames presented since the last debug report.
     presented: (u32, Instant),
@@ -583,7 +753,7 @@ pub struct Flick {
     quitting: bool,
     open_generation: u64,
     /// A video to open once transfers are known.
-    pending_open: Option<PathBuf>,
+    pending_open: Option<playlist_ui::OpenFile>,
     back_started: Option<Instant>,
     saved_position: Option<(PathBuf, f64, bool)>,
     scrub_target: Option<f64>,
@@ -600,6 +770,7 @@ impl Flick {
             return;
         }
         self.quitting = true;
+        self.cast.shutdown();
         self.services.begin_shutdown();
         self.remote.shutdown();
         self.discovery.shutdown();
@@ -618,10 +789,12 @@ impl Flick {
 
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Store::load();
+        crate::i18n::init(store.data.appearance.language);
         crate::theme::apply(cx, &store.data.appearance);
-        let search_input = cx.new(TextInput::new);
+        let search_input = cx.new(|cx| TextInput::with_placeholder(cx, tr("Search library")));
+        let network_ui = network_ui::NetworkUi::new(cx);
         let palette_input = cx.new(|cx| {
-            TextInput::with_placeholder(cx, "Search videos and commands, or paste a link")
+            TextInput::with_placeholder(cx, tr("Search videos and commands, or paste a link"))
                 .with_size(17.)
         });
         cx.subscribe_in(
@@ -635,8 +808,10 @@ impl Flick {
         .detach();
         let services = Services::start(&store.data.transfers);
         let download_folder = services.download_dir.clone();
-        let magnet_field = cx.new(TextInput::read_only);
-        let subtitle_query = cx.new(|cx| TextInput::with_placeholder(cx, "Title to search for"));
+        let magnet_field =
+            cx.new(|cx| TextInput::read_only(cx).with_accessibility_label(tr("Magnet link")));
+        let subtitle_query =
+            cx.new(|cx| TextInput::with_placeholder(cx, tr("Title to search for")));
         cx.subscribe(&subtitle_query, |this, _, event, cx| {
             if matches!(event, InputEvent::Submit) {
                 this.search_subtitles(cx);
@@ -644,7 +819,7 @@ impl Flick {
         })
         .detach();
         let subtitle_key_field = cx.new(|cx| {
-            let mut field = TextInput::with_placeholder(cx, "Paste your API key");
+            let mut field = TextInput::with_placeholder(cx, tr("Paste your API key"));
             field.set_value(store.data.opensubtitles_key.clone(), cx);
             field
         });
@@ -656,7 +831,8 @@ impl Flick {
         })
         .detach();
         let subtitle_languages_field = cx.new(|cx| {
-            let mut field = TextInput::with_placeholder(cx, "en");
+            let mut field = TextInput::with_placeholder(cx, "en")
+                .with_accessibility_label(tr("Subtitle languages"));
             field.set_value(store.data.subtitle_languages.clone(), cx);
             field
         });
@@ -669,7 +845,7 @@ impl Flick {
         .detach();
         let preference_fields = PreferenceFields::new(&store.data, cx);
         let folder_field = cx.new(|cx| {
-            let mut field = TextInput::read_only(cx);
+            let mut field = TextInput::read_only(cx).with_accessibility_label(tr("Folder"));
             field.set_value(download_folder.to_string_lossy().into_owned(), cx);
             field
         });
@@ -687,11 +863,13 @@ impl Flick {
                     this.search_results = None;
                     this.search_error = None;
                     // Results open under the field; the page stays put.
-                    this.search_menu = !this.query.trim().is_empty();
+                    this.search_menu = this.page != Page::Music && !this.query.trim().is_empty();
                 }
                 InputEvent::Submit => {
-                    this.search_menu = !this.query.trim().is_empty();
-                    this.search(cx);
+                    this.search_menu = this.page != Page::Music && !this.query.trim().is_empty();
+                    if this.page != Page::Music {
+                        this.search(cx);
+                    }
                 }
             }
             cx.notify();
@@ -725,19 +903,32 @@ impl Flick {
                 })
                 .map_err(|error| std::io::Error::other(format!("{error:#}")))
         });
-        let (player, frames, error) = match Player::start(opener) {
+        let native_video = crate::native_video_ui::NativeVideo::new(window).map(std::rc::Rc::new);
+        if let Some(native) = &native_video {
+            native.attach(window);
+        }
+        let layer = native_video.as_ref().map(|native| native.layer());
+        // On X11 the video goes through textures GPUI paints instead.
+        #[cfg(target_os = "linux")]
+        let layer = layer.or_else(|| crate::x11_video::layer(window));
+        let (player, frames, error) = match Player::start(opener, layer) {
             Ok((player, frames)) => (Some(player), Some(frames), None),
             Err(error) => (
                 None,
                 None,
-                Some(format!("Playback is unavailable. {error:#}")),
+                Some(trf(
+                    "Playback is unavailable. {0}",
+                    &[&format_args!("{:#}", error)],
+                )),
             ),
         };
         let video_frame = cx.new(|_| VideoFrameView::default());
         let focus = cx.focus_handle();
         focus.focus(window);
         let needs_setup = onboarding_ui::needs_setup(&store.data);
+        let music = music_ui::MusicView::new(&store.data.music);
         let mut this = Self {
+            a11y: Default::default(),
             player,
             snapshot: PlaybackSnapshot::default(),
             store,
@@ -745,6 +936,9 @@ impl Flick {
             source: None,
             frame: None,
             video_frame,
+            native_video,
+            native_picture: false,
+            texture_picture: false,
             library_ui_state: library_ui::LibraryUiState::new(cx),
             library_files_state: library_files_ui::LibraryFilesUiState::default(),
             remote: Default::default(),
@@ -752,6 +946,7 @@ impl Flick {
             discovery: Default::default(),
             keep: Default::default(),
             remote_ui: Default::default(),
+            cast: Default::default(),
             serve: Default::default(),
             updates: Default::default(),
             update: None,
@@ -774,6 +969,7 @@ impl Flick {
                 View::Library
             },
             page: Page::Home,
+            network_ui,
             video_filter: VideoFilter::All,
             search_open: false,
             search_menu: false,
@@ -811,6 +1007,7 @@ impl Flick {
             entered_player: Instant::now(),
             controls_shown: true,
             subtitle_position: 100,
+            subtitles: Default::default(),
             keyboard_nav: false,
             control_focus: RefCell::default(),
             focused: None,
@@ -821,16 +1018,46 @@ impl Flick {
             remote_audio: RemoteAudio::default(),
             shuttle_base: None,
             video_adjust: Default::default(),
+            sub_fps: 0.,
+            sub_sync: (None, None),
+            visualization_sent: String::new(),
+            recording: None,
+            messages: Default::default(),
+            look_drag: None,
+            launch_applied: false,
+            view360_checked: false,
+            scripts_loaded: Default::default(),
+            convert: None,
+            stream_out: None,
+            convert_profile: Default::default(),
+            sleep: None,
+            sleep_action: Default::default(),
+            video_overlays: Default::default(),
+            gapless_next: None,
+            announcer: Default::default(),
+            srt_relay: None,
+            #[cfg(target_os = "macos")]
+            last_capture: None,
+            teletext: None,
+            teletext_page: 0x100,
+            force_libmpv: None,
+            native_resume: None,
+            gapless_adopting: false,
+            sdr_video: None,
+            web_remote: None,
+            web_remote_error: None,
+            web_remote_library_dirty: true,
+            web_remote_poster: None,
             file_rotation: 0,
-            picture_sent: crate::video_adjust::VideoAdjust::default()
-                .properties(0)
-                .into_iter()
-                .chain([("af", String::new())])
-                .collect(),
+            // Nothing sent yet: the first video sends every property.
+            picture_sent: Vec::new(),
+            audio_sent: None,
             awake: Default::default(),
             audio_output: None,
             scroll_pending: (false, 0.),
             queue: Default::default(),
+            music,
+            tag_editor: None,
             floating: false,
             floated: false,
             float_unsupported: false,
@@ -859,6 +1086,8 @@ impl Flick {
             timeline_hover: player_ui::TimelineHover::default(),
             preview_image: None,
             pip: None,
+            #[cfg(target_os = "macos")]
+            video_wall: None,
             main_window: Some(window.window_handle()),
             presented: (0, Instant::now()),
             controls_fade: crate::motion::Fade::at(1.),
@@ -925,7 +1154,7 @@ impl Flick {
                     result => {
                         let message = match result {
                             Ok(Err(error)) => error,
-                            _ => "Playback worker stopped during startup".into(),
+                            _ => tr("Playback worker stopped during startup").into(),
                         };
                         let _ = this.update_in(cx, |this, _, cx| {
                             this.error = Some(message);
@@ -952,7 +1181,226 @@ impl Flick {
         if let Some(path) = path {
             this.open(path, player_ui::Origin::Pointer, window, cx);
         }
+        this.apply_web_remote();
+        this.refresh_recent_menu(cx);
         this
+    }
+
+    /// Starts or stops the remote control to match Settings.
+    pub(super) fn apply_web_remote(&mut self) {
+        let settings = self.store.data.web_remote.clone();
+        let running = self.web_remote.as_ref().map(|remote| remote.port());
+        if !settings.enabled || settings.password.is_empty() {
+            self.web_remote = None;
+            self.web_remote_error = None;
+            return;
+        }
+        if running == Some(settings.port) {
+            return;
+        }
+        self.web_remote = None;
+        match crate::web_remote::WebRemote::start(&settings, "Flick") {
+            Ok(remote) => {
+                self.web_remote = Some(remote);
+                self.web_remote_error = None;
+                self.web_remote_library_dirty = true;
+            }
+            Err(error) => self.web_remote_error = Some(format!("{error:#}")),
+        }
+    }
+
+    /// Runs what remotes asked for, then tells them what the player shows.
+    fn follow_web_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = self.web_remote.as_mut() else {
+            return;
+        };
+        let mut commands = Vec::new();
+        while let Some(command) = remote.next_command() {
+            commands.push(command);
+        }
+        for command in commands {
+            self.web_remote_command(command, window, cx);
+        }
+        // The playing video's poster, read once each time it changes.
+        let poster = self
+            .path
+            .as_ref()
+            .and_then(|path| self.store.data.video(path))
+            .and_then(|video| video.poster.clone())
+            .map(|poster| (self.path.clone().unwrap_or_default(), poster));
+        let poster_id = poster
+            .as_ref()
+            .map(|(path, _)| path.to_string_lossy().into_owned());
+        if poster_id != self.web_remote_poster {
+            if let (Some(id), Some((_, file))) = (&poster_id, &poster)
+                && let Ok(png) = std::fs::read(file)
+                && let Some(remote) = self.web_remote.as_ref()
+            {
+                remote.set_poster(id, png);
+            }
+            self.web_remote_poster = poster_id.clone();
+        }
+        let mut status = self.web_remote_status();
+        status.poster_id = self.web_remote_poster.clone();
+        let queue = self
+            .queue
+            .items()
+            .iter()
+            .map(|item| flick_control::QueueItem {
+                title: item.title(),
+                duration: item.entry.duration,
+            })
+            .collect();
+        let library_changed = std::mem::take(&mut self.web_remote_library_dirty);
+        let library = || {
+            self.store
+                .data
+                .library
+                .iter()
+                .map(|video| flick_control::LibraryItem {
+                    id: video.path.to_string_lossy().into_owned(),
+                    title: video.title.clone(),
+                    duration: (video.duration > 0.).then_some(video.duration),
+                })
+                .collect()
+        };
+        let library = library();
+        if let Some(remote) = self.web_remote.as_mut() {
+            remote.publish(status, queue, || library, library_changed);
+        }
+    }
+
+    fn web_remote_status(&self) -> flick_control::Status {
+        use flick_control::{Chapter, PlaybackState, Status, Track};
+        let snapshot = &self.snapshot;
+        let state = if self.source().is_none() || !self.file_loaded {
+            PlaybackState::Stopped
+        } else if snapshot.buffering {
+            PlaybackState::Buffering
+        } else if snapshot.paused || snapshot.eof {
+            PlaybackState::Paused
+        } else {
+            PlaybackState::Playing
+        };
+        let tracks = |kind: &str| {
+            snapshot
+                .tracks
+                .iter()
+                .filter(|track| track.kind == kind)
+                .map(|track| Track {
+                    id: track.id,
+                    title: player_ui::track_label(track),
+                    language: (!track.language.is_empty()).then(|| track.language.clone()),
+                    selected: track.selected,
+                })
+                .collect()
+        };
+        Status {
+            state,
+            title: self.playing_title(),
+            source_kind: self.source().map(|source| {
+                match source {
+                    Source::Local(_) => "file",
+                    Source::Remote(_) => "remote",
+                    Source::Stream { .. } => "stream",
+                }
+                .to_owned()
+            }),
+            // Tenths of a second are plenty for a remote, and keep it from
+            // waking for every frame.
+            position: (snapshot.position * 10.).round() / 10.,
+            duration: snapshot.duration,
+            volume: snapshot.volume.round().clamp(0., 200.) as u32,
+            muted: snapshot.muted,
+            speed: snapshot.speed,
+            fullscreen: self.fullscreen,
+            repeat: self.queue.repeat,
+            shuffle: self.queue.shuffled(),
+            loop_file: snapshot.loop_file,
+            queue_index: self.queue.current(),
+            audio_tracks: tracks("audio"),
+            subtitle_tracks: tracks("sub"),
+            chapters: snapshot
+                .chapters
+                .iter()
+                .map(|chapter| Chapter {
+                    title: chapter.title.clone(),
+                    start: chapter.time,
+                })
+                .collect(),
+            poster_id: None,
+            revision: 0,
+        }
+    }
+
+    fn web_remote_command(
+        &mut self,
+        command: flick_control::Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use flick_control::{ChapterDirection, Command as C};
+        tracing::debug!(?command, "Remote control command");
+        let loaded = self.source().is_some() && self.file_loaded;
+        match command {
+            C::PlayLibraryItem(id) => {
+                self.persist();
+                self.open(PathBuf::from(id), player_ui::Origin::Keyboard, window, cx);
+            }
+            C::Enqueue(id) => {
+                let path = PathBuf::from(id);
+                if loaded {
+                    self.queue.add(&path);
+                } else {
+                    self.open(path, player_ui::Origin::Keyboard, window, cx);
+                }
+            }
+            C::PlayQueueIndex(index) => {
+                if self.queue.current() != Some(index) {
+                    self.open_queue_item(index, player_ui::Origin::Keyboard, window, cx);
+                }
+            }
+            C::SetRepeat(on) => self.queue.repeat = on,
+            C::SetShuffle(on) => {
+                let seed = getrandom::u64().unwrap_or(0x2545_f491_4f6c_dd1d);
+                self.queue.set_shuffle(on, seed);
+            }
+            _ if !loaded => {}
+            C::TogglePause => self.handle(Control::Play, window, cx),
+            C::Play => self.property("pause", "no", cx),
+            C::Pause => self.property("pause", "yes", cx),
+            C::Stop => self.handle(Control::Library, window, cx),
+            C::Seek(seconds) => self.handle(Control::SeekTo(seconds.max(0.)), window, cx),
+            C::SeekRelative(seconds) => self.handle(Control::SeekBy(seconds), window, cx),
+            C::SetVolume(volume) => {
+                let volume = volume.min(self.store.data.player.max_volume);
+                self.store.data.volume = f64::from(volume);
+                self.property("volume", &volume.to_string(), cx);
+            }
+            C::Mute(on) => self.property("mute", if on { "yes" } else { "no" }, cx),
+            C::Next => self.shortcut(Shortcut::NextEpisode, window, cx),
+            C::Previous => self.shortcut(Shortcut::PreviousEpisode, window, cx),
+            C::SetSpeed(speed) => self.handle(
+                Control::SetSpeed(speed.clamp(crate::store::MIN_SPEED, crate::store::MAX_SPEED)),
+                window,
+                cx,
+            ),
+            C::ToggleFullscreen => window.toggle_fullscreen(),
+            C::SelectAudio(id) => {
+                let id = id.map_or("no".to_owned(), |id| id.to_string());
+                self.property("aid", &id, cx)
+            }
+            C::SelectSubtitle(id) => {
+                let id = id.map_or("no".to_owned(), |id| id.to_string());
+                self.property("sid", &id, cx)
+            }
+            C::SetLoop(on) => self.property("loop-file", if on { "inf" } else { "no" }, cx),
+            C::Chapter(ChapterDirection::Next) => self.shortcut(Shortcut::NextChapter, window, cx),
+            C::Chapter(ChapterDirection::Previous) => {
+                self.shortcut(Shortcut::PreviousChapter, window, cx)
+            }
+        }
+        cx.notify();
     }
 
     /// Shows a frame from the render thread, unless it belongs to a file
@@ -979,7 +1427,7 @@ impl Flick {
                 frame
             }
             Err(error) => {
-                self.frame_failed(format!("Could not display this video. {error}"), cx);
+                self.frame_failed(trf("Could not display this video. {0}", &[&error]), cx);
                 return;
             }
         };
@@ -988,19 +1436,34 @@ impl Flick {
         if !frame.picture {
             return;
         }
-        let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)
-        else {
-            return;
-        };
-        let next = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
-        let first = self.frame.is_none();
-        self.video_frame.update(cx, |view, cx| {
-            view.frame = Some(next.clone());
+        let first = !self.picture_shown();
+        if frame.native {
+            // The picture is already on the GPU layer; only the player's
+            // state changes, so its view lets the layer show through.
+            self.native_picture = true;
             cx.notify();
-        });
-        if let Some(old) = self.frame.replace(next) {
-            self.drop_pip_image(&old, cx);
-            let _ = window.drop_image(old);
+        } else if let Some(texture) = frame.texture {
+            // The picture is in a texture on the GPU: the frame view paints
+            // it, with no copy and no upload.
+            self.texture_picture = true;
+            self.video_frame.update(cx, |view, cx| {
+                view.texture = Some(texture);
+                cx.notify();
+            });
+        } else {
+            let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)
+            else {
+                return;
+            };
+            let next = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+            self.video_frame.update(cx, |view, cx| {
+                view.frame = Some(next.clone());
+                cx.notify();
+            });
+            if let Some(old) = self.frame.replace(next) {
+                self.drop_pip_image(&old, cx);
+                let _ = window.drop_image(old);
+            }
         }
         // The first picture replaces "Opening …" at once.
         if self.open_state != player_ui::OpenState::Shown {
@@ -1076,12 +1539,29 @@ impl Flick {
         cx.notify();
     }
 
+    /// File › Open Recent, from the history.
+    fn refresh_recent_menu(&self, cx: &mut App) {
+        let titles: Vec<String> = self
+            .store
+            .data
+            .recent
+            .iter()
+            .take(10)
+            .map(|file| file.title.clone())
+            .collect();
+        crate::menus::set_recent(cx, &titles);
+    }
+
     fn persist(&mut self) {
         if let Some(player) = &self.player {
-            let s = player.snapshot();
+            let mut s = player.snapshot();
             self.store.data.volume = s.volume;
             self.store.data.muted = s.muted;
             self.store.data.speed = s.speed;
+            if let Some(playing) = self.cast.session.state.playback() {
+                s.position = playing.position;
+                s.duration = playing.duration;
+            }
             if self.file_loaded && self.pending_resume == 0. {
                 if let Some(remote) = self.remote_source() {
                     // The listing's duration covers streams libmpv cannot size.
@@ -1103,6 +1583,11 @@ impl Flick {
                     }
                 } else if s.duration > 0.
                     && let Some(path) = &self.path
+                    && !playlist_ui::is_playlist(path)
+                    && self
+                        .queue
+                        .playing()
+                        .is_none_or(|item| item.entry.start.is_none())
                 {
                     self.store.remember(path, s.position, s.duration);
                 }
@@ -1121,8 +1606,7 @@ impl Flick {
         });
     }
 
-    /// What is playing. A local source counts only while `path` still names
-    /// it, because `library_files_ui` clears `path` on its own.
+    /// What is playing. A local source counts while `path` still names it.
     fn source(&self) -> Option<&Source> {
         match &self.source {
             Some(Source::Local(path)) if self.path.as_ref() != Some(path) => None,
@@ -1168,6 +1652,7 @@ impl Flick {
     }
 
     fn library_changed(&mut self, cx: &mut Context<Self>) {
+        self.web_remote_library_dirty = true;
         self.store.data.invalidate();
         self.library_ui_state.invalidate();
         self.posters_dirty = true;
@@ -1175,9 +1660,50 @@ impl Flick {
         cx.notify();
     }
 
+    /// Whether the player shows this load's picture, as an image or on the
+    /// GPU layer.
+    pub(super) fn picture_shown(&self) -> bool {
+        self.frame.is_some() || self.native_picture || self.texture_picture
+    }
+
+    /// Whether the GPU layer shows the picture, so the player paints
+    /// nothing opaque over the video area.
+    pub(super) fn native_picture_shown(&self) -> bool {
+        self.native_picture && self.native_video.is_some() && !self.cast_holds_player()
+    }
+
+    /// Shows or hides the GPU layer to match the player: shown wherever this
+    /// load's picture is on it, in the player or picture in picture.
+    fn sync_native_video(&self) {
+        if let Some(native) = &self.native_video {
+            native.set_visible(
+                !self.quitting
+                    && !self.cast_holds_player()
+                    && self.native_picture
+                    && (self.pip.is_some() || self.view == View::Player),
+            );
+        }
+    }
+
+    pub(super) fn place_native_picture(
+        &self,
+        native: &crate::native_video_ui::NativeVideo,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+    ) {
+        native.place(bounds, window.scale_factor());
+        if let Some(player) = &self.player {
+            player.place_native_picture(window.scale_factor());
+        }
+    }
+
     fn clear_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.native_picture = false;
+        self.texture_picture = false;
+        self.sync_native_video();
         self.video_frame.update(cx, |view, cx| {
             view.frame = None;
+            view.texture = None;
             cx.notify();
         });
         if let Some(old) = self.frame.take() {
@@ -1212,25 +1738,61 @@ impl Flick {
             self.resolve(flick_torrent::TorrentInput::Magnet(value.to_owned()), cx);
             return;
         }
+        if media_open::is_archive(&path) {
+            self.open_archive(path, window, cx);
+            return;
+        }
+        // A stream address or a web link, from the command line or a
+        // playlist.
+        if let Some(url) = path.to_str().and_then(crate::streams::network_stream) {
+            self.open_stream(url.to_owned(), origin, window, cx);
+            return;
+        }
+        if let Some(url) = path
+            .to_str()
+            .filter(|text| matches!(flick_fetch::web_link(text), Some(Ok(_))))
+        {
+            self.open_stream(url.to_owned(), origin, window, cx);
+            return;
+        }
+        self.open_local(
+            playlist_ui::OpenFile { path, queued: None },
+            origin,
+            window,
+            cx,
+        );
+    }
+
+    fn open_local(
+        &mut self,
+        mut file: playlist_ui::OpenFile,
+        origin: player_ui::Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_open = None;
+        self.up_next = None;
         self.open_generation = self.open_generation.wrapping_add(1);
         let generation = self.open_generation;
-        let was_removed = self.store.data.is_removed(&path);
+        let was_removed = self.store.data.is_removed(&file.path);
         cx.spawn_in(window, async move |this, cx| {
             let (path, is_file) = cx
                 .background_executor()
                 .spawn(async move {
-                    let path = path.canonicalize().unwrap_or(path);
+                    let path = file.path.canonicalize().unwrap_or(file.path);
                     let is_file = path.is_file();
                     (path, is_file)
                 })
                 .await;
+            file.path = path;
             let _ = this.update_in(cx, |this, window, cx| {
+                file.path = known_form(&this.store.data, std::mem::take(&mut file.path));
                 if generation != this.open_generation
-                    || (!was_removed && this.store.data.is_removed(&path))
+                    || (!was_removed && this.store.data.is_removed(&file.path))
                 {
                     return;
                 }
-                this.open_prepared(path, is_file, origin, window, cx);
+                this.open_prepared(file, is_file, origin, window, cx);
             });
         })
         .detach();
@@ -1253,31 +1815,34 @@ impl Flick {
 
     fn open_prepared(
         &mut self,
-        path: PathBuf,
+        file: playlist_ui::OpenFile,
         is_file: bool,
         origin: player_ui::Origin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_open_before_transfers(&path) {
+        let path = &file.path;
+        if !self.can_open_before_transfers(path) {
             if self.view == View::Player {
                 self.handle(Control::Library, window, cx);
             }
             // The pending-open notice and the downloads notice say why.
-            self.pending_open = Some(path);
+            self.pending_open = Some(file);
             cx.notify();
             return;
         }
         self.pending_open = None;
-        let stream = self.incomplete_torrent_file(&path);
+        self.srt_relay = None;
+        let stream = self.incomplete_torrent_file(path);
         let requested = Source::Local(path.clone());
-        if stream.is_none()
-            && (self.incomplete_files.contains(&path)
-                || self.store.data.unverified_torrent_file(&path).is_some())
+        let playlist = file.queued.is_none() && playlist_ui::is_playlist(path);
+        if (stream.is_none() || playlist)
+            && (self.incomplete_files.contains(path)
+                || self.store.data.unverified_torrent_file(path).is_some())
         {
             self.open_refused(
                 &requested,
-                "This file needs torrent verification before it can be played. If its transfer is still in Downloads, resume it and wait for file checking to finish.".into(),
+                tr("This file needs torrent verification before it can be played. If its transfer is still in Downloads, resume it and wait for file checking to finish.").into(),
             );
             cx.notify();
             return;
@@ -1285,15 +1850,19 @@ impl Flick {
         if stream.is_none() && !is_file {
             self.open_refused(
                 &requested,
-                format!("This file could not be opened: {}", path.display()),
+                trf("This file could not be opened: {0}", &[&path.display()]),
             );
             cx.notify();
+            return;
+        }
+        if playlist {
+            self.open_playlist(path.clone(), origin, window, cx);
             return;
         }
         let Some(path_str) = path.to_str() else {
             self.open_refused(
                 &requested,
-                "The file path contains unsupported characters. Try renaming the file.".into(),
+                tr("The file path contains unsupported characters. Try renaming the file.").into(),
             );
             cx.notify();
             return;
@@ -1302,27 +1871,78 @@ impl Flick {
             Some((infohash, index)) => crate::services::stream_uri(infohash, *index),
             None => path_str.to_owned(),
         };
+        let queued = file
+            .queued
+            .and_then(|id| self.queue.items().iter().find(|item| item.id == id));
+        if file.queued.is_some() && queued.is_none() {
+            return;
+        }
+        let resume = queued.and_then(|item| item.entry.start).unwrap_or_else(|| {
+            if flick_tags::is_audio(path) {
+                0.
+            } else {
+                self.store.resume_position(path)
+            }
+        });
+        // A hand-over from AVFoundation goes on where it was.
+        if self.force_libmpv.as_deref() != Some(path.as_path()) {
+            self.force_libmpv = None;
+            self.native_resume = None;
+        }
+        let resume = self
+            .native_resume
+            .as_ref()
+            .map_or(resume, |fallback| fallback.position);
         self.persist();
         let Some(player) = &self.player else {
             cx.notify();
             return;
         };
         set_network_profile(player, None);
-        match player.load(&source) {
+        let native = stream.is_none() && self.plays_natively(path);
+        let Some(player) = &self.player else {
+            return;
+        };
+        tracing::info!(
+            engine = if native { "AVFoundation" } else { "libmpv" },
+            "Playing a local file"
+        );
+        let loaded = if native {
+            player
+                .load_native(path, &self.store.data.player)
+                .or_else(|error| {
+                    tracing::warn!(%error, "Retrying local playback with libmpv");
+                    player.load(&source)
+                })
+        } else {
+            player.load(&source)
+        };
+        match loaded {
             Ok(()) => {
-                let resume = self.store.resume_position(&path);
+                let recording =
+                    (stream.is_none() && crate::teletext::is_recording(path)).then(|| path.clone());
                 self.begin_playback(
-                    Source::Local(path),
-                    resume,
-                    stream.is_some(),
+                    Source::Local(file.path),
+                    playlist_ui::PlaybackStart {
+                        resume,
+                        streaming: stream.is_some(),
+                        queued: file.queued,
+                    },
                     origin,
                     window,
                     cx,
                 );
+                if let Some(recording) = recording {
+                    self.load_teletext(recording, cx);
+                }
             }
-            Err(error) => {
-                self.open_refused(&requested, format!("Could not play this file. {error:#}"))
-            }
+            Err(error) => self.open_refused(
+                &requested,
+                trf(
+                    "Could not play this file. {0}",
+                    &[&format_args!("{:#}", error)],
+                ),
+            ),
         }
         cx.notify();
     }
@@ -1337,37 +1957,148 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.quitting {
-            return;
-        }
-        // Opens still on their way, local or remote, must not replace this.
-        self.open_generation = self.open_generation.wrapping_add(1);
         let title = match flick_fetch::web_link(&url) {
             Some(Ok(link)) => format!("{} video", link.site()),
+            _ if crate::streams::network_stream(&url).is_some() => crate::streams::title(&url),
             _ => url.clone(),
         };
+        self.open_titled_stream(url, title, origin, window, cx);
+    }
+
+    /// Plays `url` through libmpv without downloading it, titled `title`.
+    /// Returns whether libmpv took it.
+    fn open_titled_stream(
+        &mut self,
+        url: String,
+        title: String,
+        origin: player_ui::Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.open_stream_with(StreamInput::Url(url), Some(title), None, origin, window, cx)
+    }
+
+    /// Plays a queued playlist entry's stream, from its start time.
+    fn open_stream_entry(
+        &mut self,
+        url: String,
+        item: Option<&crate::queue::Item>,
+        origin: player_ui::Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_stream_with(StreamInput::Url(url), None, item, origin, window, cx);
+    }
+
+    fn open_stream_with(
+        &mut self,
+        input: StreamInput,
+        title: Option<String>,
+        item: Option<&crate::queue::Item>,
+        origin: player_ui::Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.quitting {
+            return false;
+        }
+        let url = input.url();
+        // Opens still on their way, local or remote, must not replace this.
+        self.open_generation = self.open_generation.wrapping_add(1);
+        self.pending_open = None;
+        self.up_next = None;
+        let title = item
+            .and_then(|item| item.entry.title.clone())
+            .or(title)
+            .unwrap_or_else(|| match flick_fetch::web_link(url) {
+                Some(Ok(link)) => format!("{} video", link.site()),
+                _ if crate::streams::network_stream(url).is_some() => crate::streams::title(url),
+                _ => url.clone(),
+            });
         self.persist();
+        // libmpv has no SRT: Flick receives the stream and passes it on.
+        self.srt_relay = None;
+        let load_url = if url.starts_with("srt://") {
+            match crate::srt_relay::SrtRelay::start(url) {
+                Ok(relay) => {
+                    let local = relay.local.clone();
+                    self.srt_relay = Some(relay);
+                    local
+                }
+                Err(error) => {
+                    self.open_refused(
+                        &Source::Stream {
+                            url: url.clone(),
+                            title,
+                        },
+                        trf(
+                            "Could not open this SRT stream. {0}",
+                            &[&format!("{error:#}")],
+                        ),
+                    );
+                    cx.notify();
+                    return false;
+                }
+            }
+        } else {
+            url.clone()
+        };
         let Some(player) = &self.player else {
-            return;
+            return false;
         };
         set_network_profile(player, None);
+        if url.starts_with("av://avfoundation:") {
+            // Screens and most cameras offer NV12, not FFmpeg's default
+            // yuv420p; 30 frames a second suits both.
+            let _ = player.set_optional_property(
+                "demuxer-lavf-o",
+                "pixel_format=nv12,framerate=30,capture_cursor=1",
+            );
+        }
         if let Ok(tools) = flick_fetch::ytdlp::Tools::discover()
             && let Some(path) = tools.ytdlp.to_str()
         {
             let _ =
                 player.set_optional_property("script-opts", &format!("ytdl_hook-ytdl_path={path}"));
         }
-        match player.load(&url) {
+        let url = url.clone();
+        let result = match input {
+            StreamInput::Url(_) => player.load(&load_url),
+            #[cfg(target_os = "macos")]
+            StreamInput::Capture(_, device) => player.load_capture(&load_url, device),
+        };
+        let source = Source::Stream { url, title };
+        let opened = match result {
             Ok(()) => {
-                self.begin_playback(Source::Stream { url, title }, 0., true, origin, window, cx);
-                self.show_status("Streaming; nothing is saved");
+                self.begin_playback(
+                    source,
+                    playlist_ui::PlaybackStart {
+                        resume: item.and_then(|item| item.entry.start).unwrap_or_default(),
+                        streaming: true,
+                        queued: item.map(|item| item.id),
+                    },
+                    origin,
+                    window,
+                    cx,
+                );
+                if item.is_none() {
+                    self.show_status(tr("Streaming; nothing is saved"));
+                }
+                true
             }
-            Err(error) => self.open_refused(
-                &Source::Stream { url, title },
-                format!("Could not play this link. {error:#}"),
-            ),
-        }
+            Err(error) => {
+                self.open_refused(
+                    &source,
+                    trf(
+                        "Could not play this link. {0}",
+                        &[&format_args!("{:#}", error)],
+                    ),
+                );
+                false
+            }
+        };
         cx.notify();
+        opened
     }
 
     /// Plays a video from a paired remote library. Resumes where it was
@@ -1565,7 +2296,10 @@ impl Flick {
         let check = self
             .remote
             .check_playback(&remote.server_id, &remote.video_id, remote.quality);
-        self.show_status(format!("Preparing {}…", remote.quality.label()));
+        self.show_status(trf(
+            "Preparing {0}…",
+            &[&crate::remote_quality::quality_label(remote.quality)],
+        ));
         self.remote_ui.checking = Some(remote_library_ui::PendingPlayback {
             check,
             generation: self.open_generation,
@@ -1603,13 +2337,25 @@ impl Flick {
                     quality = %remote.quality,
                     "Opening remote video"
                 );
-                self.begin_playback(Source::Remote(remote), resume, false, origin, window, cx);
+                self.begin_playback(
+                    Source::Remote(remote),
+                    playlist_ui::PlaybackStart {
+                        resume,
+                        ..Default::default()
+                    },
+                    origin,
+                    window,
+                    cx,
+                );
             }
             Err(error) => {
                 clear_http_headers(player);
                 self.open_refused(
                     &Source::Remote(remote),
-                    format!("Could not play this video. {error:#}"),
+                    trf(
+                        "Could not play this video. {0}",
+                        &[&format_args!("{:#}", error)],
+                    ),
                 );
             }
         }
@@ -1621,12 +2367,13 @@ impl Flick {
     fn begin_playback(
         &mut self,
         source: Source,
-        resume: f64,
-        streaming: bool,
+        start: playlist_ui::PlaybackStart,
         origin: player_ui::Origin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.refresh_recent_menu(cx);
+        self.leave_cast(false);
         self.thumbnails.idle_close();
         self.poster_requests.clear();
         self.poster_queue.clear();
@@ -1634,9 +2381,13 @@ impl Flick {
         if let Some(previews) = &self.previews {
             previews.idle_close();
         }
-        self.pending_resume = resume;
+        self.pending_resume = start.resume;
         self.file_loaded = false;
-        self.streaming = streaming;
+        // Loading replaced libmpv's playlist, or took over the queued song.
+        self.gapless_next = None;
+        self.gapless_adopting = false;
+        self.sdr_video = None;
+        self.streaming = start.streaming;
         self.remote_ui.reset_player();
         if !matches!(source, Source::Remote(_)) {
             self.auto_quality = None;
@@ -1650,17 +2401,23 @@ impl Flick {
         if !same {
             self.reset_video_settings(cx);
         }
-        let title = source.title();
         let local = source.local_path().map(PathBuf::from);
         self.set_source(Some(source));
-        if let Some(path) = &local {
+        if let Some(path) = &local
+            && !flick_tags::is_audio(path)
+            && !playlist_ui::is_playlist(path)
+        {
             self.library_files_restored([path]);
             self.store.data.restore_video(path);
         }
-        match &local {
-            Some(path) => self.follow_queue(path, cx),
-            None => self.queue.clear(),
+        if let Some(id) = start.queued {
+            self.queue.select_id(id);
+        } else if let Some(path) = &local {
+            self.follow_queue(path, cx);
+        } else {
+            self.queue.clear();
         }
+        let title = self.playing_title();
         self.library_changed(cx);
         if self.view != View::Player {
             self.entered_player = Instant::now();
@@ -1671,6 +2428,7 @@ impl Flick {
             self.focus.focus(window);
         }
         self.snapshot = PlaybackSnapshot::default();
+        self.subtitles = Default::default();
         self.error = None;
         self.menu = None;
         self.opened_at = Some(Instant::now());
@@ -1700,16 +2458,71 @@ impl Flick {
         }
     }
 
+    /// Unloads playback and returns the acknowledgement from its owner.
+    fn stop_current_playback(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<tokio::sync::oneshot::Receiver<Result<(), String>>> {
+        let leaving_player = self.view == View::Player;
+        self.open_generation = self.open_generation.wrapping_add(1);
+        let stopped = self.player.as_ref().map(|player| player.stop_and_release());
+        self.set_source(None);
+        self.file_loaded = false;
+        self.pending_resume = 0.;
+        self.opened_at = None;
+        self.up_next = None;
+        self.was_eof = false;
+        self.streaming = false;
+        self.scrubbing = false;
+        self.scrub_target = None;
+        self.timeline_hover.clear();
+        self.open_state = player_ui::OpenState::Idle;
+        self.open_delay.reset();
+        self.buffering_delay.reset();
+        self.buffering_fade = crate::motion::Fade::at(0.);
+        self.preview_requests.reset();
+        if let Some(previews) = &self.previews {
+            previews.idle_close();
+        }
+        if let Some(image) = self.preview_image.take() {
+            let _ = window.drop_image(image);
+        }
+        self.close_pip(false, cx);
+        self.clear_frame(window, cx);
+        self.snapshot = PlaybackSnapshot::default();
+        self.view = View::Library;
+        self.menu = None;
+        window.set_window_title("Flick");
+        // As Back does: focus leaves the player with it, so shortcuts reach
+        // the library.
+        if leaving_player {
+            self.focus.focus(window);
+        }
+        stopped
+    }
+
     /// Turns off repeat, subtitle delay, and picture adjustments for the
     /// next video. mpv keeps them from one file to the next otherwise.
     fn reset_video_settings(&mut self, cx: &mut Context<Self>) {
         self.video_adjust = Default::default();
         self.file_rotation = 0;
+        self.view360_checked = false;
+        self.sub_fps = 0.;
+        self.sub_sync = (None, None);
+        self.stop_recording();
+        // The stream was of the last file.
+        self.stream_out = None;
+        // A visualization drawn for the last file would hide the next
+        // file's own picture.
+        self.visualization_sent.clear();
         if let Some(player) = &self.player {
             for (name, value) in [
                 ("loop-file", "no"),
                 ("sub-delay", "0"),
+                ("sub-fps", "0"),
                 ("secondary-sid", "no"),
+                ("lavfi-complex", ""),
             ] {
                 if let Err(error) = player.set_optional_property(name, value) {
                     tracing::debug!(%error, name, "Could not reset a playback setting");
@@ -1772,6 +2585,11 @@ impl Flick {
     fn follow_media_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::now_playing::RemoteCommand as R;
         let watching = self.file_loaded && (self.view == View::Player || self.pip.is_some());
+        for shortcut in crate::global_keys::take() {
+            if watching {
+                self.shortcut(shortcut, window, cx);
+            }
+        }
         for command in self.now_playing.take() {
             if !watching {
                 break;
@@ -1791,7 +2609,7 @@ impl Flick {
             }
         }
         let info = (watching && self.source().is_some()).then(|| crate::now_playing::Info {
-            title: self.source().map(Source::title).unwrap_or_default(),
+            title: self.playing_title(),
             duration: self.snapshot.duration,
             position: self.snapshot.position,
             speed: self.snapshot.speed,
@@ -1804,7 +2622,7 @@ impl Flick {
     /// screen with 0, as IINA's Half, Actual, and Double Size do.
     fn size_window(&mut self, factor: f32, window: &mut Window, cx: &mut Context<Self>) {
         if window.is_fullscreen() {
-            self.show_status("Leave fullscreen to resize the window");
+            self.show_status(tr("Leave fullscreen to resize the window"));
             cx.notify();
             return;
         }
@@ -1813,7 +2631,7 @@ impl Flick {
             .as_ref()
             .and_then(|player| player.display_size())
         else {
-            self.show_status("Play a video to size the window to it");
+            self.show_status(tr("Play a video to size the window to it"));
             cx.notify();
             return;
         };
@@ -1847,10 +2665,48 @@ impl Flick {
         if self.quitting {
             return;
         }
+        if let Some(index) = crate::menus::recent_index(command) {
+            if let Some(path) = self
+                .store
+                .data
+                .recent
+                .get(index)
+                .map(|file| file.path.clone())
+            {
+                self.persist();
+                self.open(path, player_ui::Origin::Keyboard, window, cx);
+            }
+            return;
+        }
+        match command {
+            M::Messages => return self.show_page(Page::Messages, window, cx),
+            M::OpenDisc => return self.choose_disc(window, cx),
+            M::DvdTitleMenu => return self.dvd_command(crate::dvd_nav::Command::TitleMenu, cx),
+            M::DvdRootMenu => return self.dvd_command(crate::dvd_nav::Command::RootMenu, cx),
+            M::BlurayTopMenu => {
+                return self.bluray_command(crate::bluray_nav::Command::TopMenu, cx);
+            }
+            M::BlurayPopupMenu => {
+                return self.bluray_command(crate::bluray_nav::Command::Popup, cx);
+            }
+            M::OpenCapture => {
+                if self.palette.is_none() {
+                    self.toggle_palette(window, cx);
+                }
+                self.palette_input
+                    .update(cx, |input, cx| input.set_value(tr("Capture from"), cx));
+                self.palette_changed(cx);
+                return;
+            }
+            _ => {}
+        }
         let panel = matches!(
             command,
             M::ShowQueue
                 | M::VideoAdjustments
+                | M::SleepTimer
+                | M::Bookmarks
+                | M::Convert
                 | M::MediaInfo
                 | M::Equalizer
                 | M::AudioTracks
@@ -1886,6 +2742,29 @@ impl Flick {
             M::DoubleSize => Control::WindowSize(2.),
             M::FitToScreen => Control::WindowSize(0.),
             M::VideoAdjustments => Control::Video,
+            M::Record => Control::Record,
+            M::SleepTimer => Control::SleepTimer,
+            M::Bookmarks => Control::Bookmarks,
+            M::AddBookmark => Control::AddBookmark,
+            M::Convert => Control::Convert,
+            // Handled above.
+            M::OpenDisc
+            | M::DvdTitleMenu
+            | M::DvdRootMenu
+            | M::BlurayTopMenu
+            | M::BlurayPopupMenu
+            | M::Messages
+            | M::OpenCapture
+            | M::OpenRecent0
+            | M::OpenRecent1
+            | M::OpenRecent2
+            | M::OpenRecent3
+            | M::OpenRecent4
+            | M::OpenRecent5
+            | M::OpenRecent6
+            | M::OpenRecent7
+            | M::OpenRecent8
+            | M::OpenRecent9 => return,
             M::Screenshot => Control::Shortcut(Shortcut::Screenshot),
             M::CopyFrame => Control::Shortcut(Shortcut::CopyScreenshot),
             M::CopyText => Control::Shortcut(Shortcut::CopyText),
@@ -1915,9 +2794,9 @@ impl Flick {
                     self.toggle_palette(window, cx);
                 }
                 self.show_status(if command == M::GoToTime {
-                    "Type a time, such as 12:34"
+                    tr("Type a time, such as 12:34")
                 } else {
-                    "Paste a video link to play or download it"
+                    tr("Paste a video link to play or download it")
                 });
                 return;
             }
@@ -1935,7 +2814,7 @@ impl Flick {
             Some(folder) => cx.reveal_path(&folder.join("flick.log")),
             None => {
                 self.error = Some(
-                    "Flick could not create its log folder, so messages go only to the terminal."
+                    tr("Flick could not create its log folder, so messages go only to the terminal.")
                         .into(),
                 );
                 cx.notify();
@@ -1984,14 +2863,55 @@ impl Flick {
         self.apply_player_preferences(cx);
     }
 
-    /// The aspect ratio, deinterlacing, and filter chains for the playing
-    /// video: Flick's picture adjustments and the file's own rotation, then
-    /// the equalizer and the filters from Settings.
+    /// The aspect ratio, deinterlacing, and picture filters for the playing
+    /// video, including the file's rotation and the filters from Settings.
     fn picture_properties(&self) -> Vec<(&'static str, String)> {
         let preferences = &self.store.data.player;
+        let gpu = self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.gpu_presentation());
+        let size = self
+            .snapshot
+            .tracks
+            .iter()
+            .find(|track| track.kind == "video" && track.selected)
+            .map(|track| (track.width, track.height))
+            .filter(|(width, height)| *width > 0 && *height > 0);
+        let area = self.video_bounds.get().size;
+        let target = crate::video_adjust::Target {
+            gpu,
+            file_rotation: self.file_rotation,
+            size,
+            // Rounded, so a resize resends it only when the shape changes.
+            area_aspect: (f32::from(area.height) > 0.)
+                .then(|| (f32::from(area.width) / f32::from(area.height) * 100.).round() / 100.),
+        };
+        let shader_list = self.video_adjust.shaders();
+        // libmpv's single-pass renderer draws straight to the screen, with
+        // no intermediate passes: about half the GPU time and less CPU.
+        // It has no tone mapping, gamut mapping, user shaders, or fine
+        // scalers, so HDR, BT.2020, effects, and high quality keep the
+        // full pipeline.
+        let single_pass = !preferences.high_quality_video
+            && self.sdr_video == Some(true)
+            && shader_list.is_empty()
+            && !self
+                .video_adjust
+                .effect(crate::video_adjust::Effect::Deband);
+        let shaders = gpu.then(|| {
+            [
+                ("glsl-shaders", shader_files(&shader_list)),
+                (
+                    "gpu-dumb-mode",
+                    if single_pass { "yes" } else { "auto" }.to_owned(),
+                ),
+            ]
+        });
         self.video_adjust
-            .properties(self.file_rotation)
+            .properties(target)
             .into_iter()
+            .chain(shaders.into_iter().flatten())
             .map(|(name, value)| {
                 if name == "vf" {
                     (name, preferences.video_filter_chain(&value))
@@ -1999,16 +2919,105 @@ impl Flick {
                     (name, value)
                 }
             })
-            .chain([("af", preferences.audio_filter_chain())])
             .collect()
+    }
+
+    /// Learns from libmpv's color facts whether the video is standard
+    /// dynamic range, which lets it draw in one pass; see
+    /// `picture_properties`.
+    fn follow_video_color(&mut self, cx: &mut Context<Self>) {
+        if self.sdr_video.is_some() {
+            return;
+        }
+        let Some(player) = &self.player else {
+            return;
+        };
+        let Some(sdr) = player
+            .media_rows()
+            .into_iter()
+            .find(|(name, _)| *name == "Color")
+            .map(|(_, color)| standard_range(&color))
+        else {
+            return;
+        };
+        self.sdr_video = Some(sdr);
+        self.apply_picture(cx);
+    }
+
+    /// Turns the 360° view on for a video that is a 2:1 panorama named as
+    /// 360°, the way such videos are published; the Video panel turns it
+    /// on or off for any other. libmpv doesn't report spherical metadata.
+    fn detect_view360(&mut self, cx: &mut Context<Self>) {
+        if self.view360_checked {
+            return;
+        }
+        let Some((width, height)) = self
+            .snapshot
+            .tracks
+            .iter()
+            .find(|track| track.kind == "video" && track.selected && !track.albumart)
+            .map(|track| (track.width, track.height))
+            .filter(|(width, height)| *width > 0 && *height > 0)
+        else {
+            return;
+        };
+        self.view360_checked = true;
+        let title = self
+            .source()
+            .map(Source::title)
+            .unwrap_or_default()
+            .to_lowercase();
+        let named = ["360", "vr", "equirect", "spherical"]
+            .iter()
+            .any(|word| title.contains(word));
+        if width == height * 2 && named && self.video_adjust.view360.is_none() {
+            self.adjust_video(|v| v.toggle_view360(), cx);
+            self.show_status(tr("360° video: drag to look around"));
+        }
+    }
+
+    /// Draws the chosen visualization for a file with sound but no
+    /// picture of its own, cover art aside, as VLC does; the cover art
+    /// otherwise. Sent only when it changes, since libmpv rebuilds its
+    /// decoders for a new `lavfi-complex`.
+    fn apply_visualization(&mut self, cx: &mut Context<Self>) {
+        let tracks = &self.snapshot.tracks;
+        let has_audio = tracks.iter().any(|track| track.kind == "audio");
+        let has_picture = tracks
+            .iter()
+            .any(|track| track.kind == "video" && !track.albumart);
+        let wanted = if has_audio && !has_picture {
+            self.store
+                .data
+                .player
+                .visualization
+                .graph()
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if wanted != self.visualization_sent {
+            self.visualization_sent = wanted.clone();
+            self.property("lavfi-complex", &wanted, cx);
+        }
     }
 
     /// Sends mpv the picture and filter properties that changed.
     fn apply_picture(&mut self, cx: &mut Context<Self>) {
+        // Flick lays out AVPlayer's picture and applies Core Image filters.
+        // libmpv gets the same adjustments for a possible handover.
+        if let Some(player) = &self.player {
+            player.set_native_picture(
+                self.video_adjust.geometry(),
+                self.video_adjust
+                    .layer_filters()
+                    .filter(|_| self.store.data.player.video_filters.trim().is_empty()),
+            );
+        }
         let wanted = self.picture_properties();
         for (name, value) in &wanted {
             if !self.picture_sent.contains(&(*name, value.clone())) {
-                self.property(name, value, cx);
+                self.apply_property(name, value, true, cx);
             }
         }
         self.picture_sent = wanted;
@@ -2019,9 +3028,54 @@ impl Flick {
     fn apply_player_preferences(&mut self, cx: &mut Context<Self>) {
         let preferences = self.store.data.player.clone();
         if let Some(player) = &self.player {
+            let audio = (
+                preferences.audio_filter_chain(),
+                preferences.native_audio_effects(),
+            );
+            if self.audio_sent.as_ref() != Some(&audio) {
+                match player.set_audio_filters(&audio.0, audio.1) {
+                    Ok(()) => self.audio_sent = Some(audio),
+                    Err(error) => self.error = Some(error.to_string()),
+                }
+            }
             for (name, value) in preferences.properties() {
                 if let Err(error) = player.set_optional_property(name, &value) {
                     tracing::debug!(%error, name, "Player preference not supported by this libmpv");
+                }
+            }
+            crate::global_keys::set_enabled(preferences.global_keys);
+            // Scripts show their messages through libmpv's on-screen text.
+            let _ = player
+                .set_optional_property("osd-level", if preferences.scripts { "1" } else { "0" });
+            let ipc = if preferences.ipc {
+                crate::scripts::ipc_path()
+            } else {
+                String::new()
+            };
+            let _ = player.set_optional_property("input-ipc-server", &ipc);
+            if preferences.scripts {
+                let folder = preferences
+                    .scripts_folder
+                    .clone()
+                    .unwrap_or_else(crate::scripts::default_folder);
+                for script in crate::scripts::find(&folder) {
+                    if self.scripts_loaded.contains(&script) {
+                        continue;
+                    }
+                    if let Some(path) = script.to_str() {
+                        match player.command(&["load-script", path]) {
+                            Ok(()) => {
+                                tracing::info!(script = %script.display(), "Loaded an mpv script");
+                                self.scripts_loaded.insert(script);
+                            }
+                            Err(error) => {
+                                self.error = Some(trf(
+                                    "Could not load {0}. {1}",
+                                    &[&script.display(), &format_args!("{:#}", error)],
+                                ))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2039,13 +3093,17 @@ impl Flick {
         if let Some(player) = &self.player {
             for (name, value) in &options {
                 if let Err(error) = player.set_property(name, value) {
-                    self.error = Some(format!("Could not set the mpv option {name}: {error:#}"));
+                    self.error = Some(trf(
+                        "Could not set the mpv option {0}: {1}",
+                        &[&name, &format_args!("{:#}", error)],
+                    ));
                 }
             }
         }
         if let Some(line) = errors.first() {
-            self.error = Some(format!(
-                "“{line}” is not an mpv option. Write one name=value a line."
+            self.error = Some(trf(
+                "“{0}” is not an mpv option. Write one name=value a line.",
+                &[&line],
             ));
         }
         cx.notify();
@@ -2095,7 +3153,8 @@ impl Flick {
                 .or_else(crate::screenshot::folder)
         };
         let Some(folder) = folder else {
-            self.error = Some("There is no Pictures or home folder to save screenshots in.".into());
+            self.error =
+                Some(tr("There is no Pictures or home folder to save screenshots in.").into());
             return;
         };
         let extension = if clipboard {
@@ -2124,13 +3183,14 @@ impl Flick {
             let saved = background
                 .spawn(async move {
                     std::fs::create_dir_all(&folder).map_err(|error| {
-                        format!("Could not create {}: {error}", folder.display())
+                        trf("Could not create {0}: {1}", &[&folder.display(), &error])
                     })?;
                     let path = crate::screenshot::path(&folder, &title, position, extension, |p| {
                         p.exists()
                     });
                     path.to_str().map(str::to_owned).ok_or_else(|| {
-                        "The screenshot folder's path contains unsupported characters.".to_owned()
+                        tr("The screenshot folder's path contains unsupported characters.")
+                            .to_owned()
                     })
                 })
                 .await;
@@ -2161,7 +3221,7 @@ impl Flick {
                             .rev()
                             .collect::<PathBuf>();
                         this.show_status_for(
-                            format!("Saved {}", shown.display()),
+                            trf("Saved {0}", &[&shown.display()]),
                             Duration::from_secs(3),
                         );
                     }
@@ -2203,16 +3263,16 @@ impl Flick {
                 .detach();
             let _ = this.update(cx, |this, cx| {
                 match (bytes, text) {
-                    (None, _) => this.error = Some("The frame could not be copied.".into()),
+                    (None, _) => this.error = Some(tr("The frame could not be copied.").into()),
                     (Some(_), Some(Ok(lines))) if lines.is_empty() => {
-                        this.show_status("No text in this frame")
+                        this.show_status(tr("No text in this frame"))
                     }
                     (Some(_), Some(Ok(lines))) => {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(lines.join("\n")));
                         this.show_status(if lines.len() == 1 {
-                            "Copied 1 line of text".to_owned()
+                            tr("Copied 1 line of text").to_owned()
                         } else {
-                            format!("Copied {} lines of text", lines.len())
+                            trf("Copied {0} lines of text", &[&lines.len()])
                         });
                     }
                     (Some(_), Some(Err(error))) => this.error = Some(format!("{error:#}")),
@@ -2220,7 +3280,7 @@ impl Flick {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_image(
                             &gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes),
                         ));
-                        this.show_status("Copied the frame");
+                        this.show_status(tr("Copied the frame"));
                     }
                 }
                 cx.notify();
@@ -2265,10 +3325,10 @@ impl Flick {
                 format_time(self.snapshot.duration)
             ));
         } else {
-            let max = f64::from(self.store.data.player.max_volume);
+            let max = self.playback_volume_limit();
             let volume = (self.snapshot.volume + f64::from(units)).clamp(0., max);
             self.property("volume", &volume.to_string(), cx);
-            self.show_status(format!("Volume {volume:.0}%"));
+            self.show_status(trf("Volume {0}%", &[&format_args!("{:.0}", volume)]));
         }
     }
 
@@ -2328,6 +3388,7 @@ impl Flick {
         ]
         .into_iter()
         .chain(self.preference_fields.all())
+        .chain(self.network_ui.inputs())
         .any(|input| input.read(cx).focused(window))
     }
 
@@ -2350,12 +3411,14 @@ impl Flick {
         self.source().is_some() && !self.snapshot.paused && !self.snapshot.eof
     }
 
-    /// Player controls hide while video plays and the pointer is still.
-    fn controls_wanted(&self) -> bool {
+    /// Player controls hide while video plays and the pointer is still,
+    /// unless a screen reader is on, whose users move among them.
+    fn controls_wanted(&mut self) -> bool {
         self.view != View::Player
             || !self.file_loaded
             || !self.playing()
             || !self.store.data.appearance.autohide_controls
+            || self.announcer.listening()
             || self.menu.is_some()
             || self.scrubbing
             || self.changing_volume
@@ -2393,6 +3456,21 @@ impl Flick {
                     self.poster_requests.remove(&video.path);
                     self.posters_dirty = true;
                 }
+            }
+            let mut covers_evicted = false;
+            for song in &mut self.store.data.music {
+                if song
+                    .poster
+                    .as_ref()
+                    .is_some_and(|poster| evicted.contains(poster))
+                {
+                    song.poster = None;
+                    covers_evicted = true;
+                }
+            }
+            if covers_evicted {
+                self.rebuild_music();
+                self.posters_unsaved = true;
             }
             self.store.data.invalidate_metadata();
             self.library_ui_state.invalidate();
@@ -2492,6 +3570,9 @@ impl Flick {
     /// Asks for the frame at `time` for the timeline preview, unless the
     /// last request was for the same spot (about a pixel's worth of time).
     pub(super) fn request_preview(&mut self, time: f64) {
+        if self.cast_holds_player() {
+            return;
+        }
         let Some(path) = self.path.clone() else {
             return;
         };
@@ -2525,6 +3606,9 @@ impl Flick {
             return Duration::from_millis(500);
         }
         self.poll_library_files(window, cx);
+        self.poll_network(window, cx);
+        let on_network = self.view == View::Library && self.page == Page::Network;
+        let cast_changed = self.follow_cast(cx);
         self.remote.set_local_folder(&self.download_folder);
         self.remote.poll_transfers(
             &self.store.data,
@@ -2582,10 +3666,10 @@ impl Flick {
         if self
             .pending_open
             .as_ref()
-            .is_some_and(|path| self.can_open_before_transfers(path))
-            && let Some(path) = self.pending_open.take()
+            .is_some_and(|file| self.can_open_before_transfers(&file.path))
+            && let Some(file) = self.pending_open.take()
         {
-            self.open(path, player_ui::Origin::Pointer, window, cx);
+            self.open_local(file, player_ui::Origin::Pointer, window, cx);
         }
         self.update_posters(window, cx);
         // A preview for another video, from before it opened, is dropped.
@@ -2638,12 +3722,37 @@ impl Flick {
         {
             self.subtitle_position = subtitle_position;
         }
+        // The wall's windows, at their full detail, draw from the same
+        // frames, even while the library is shown.
+        let wall_target = self.follow_video_wall(cx);
         let Some(player) = &self.player else {
-            return Duration::from_millis(500);
+            return Duration::from_millis(if on_network { 75 } else { 500 });
         };
-        let mut changed = false;
+        let dvd_menu_changed = crate::menus::set_dvd(
+            cx,
+            player.dvd().map(|dvd| {
+                (
+                    dvd.info.titles.len() as i32,
+                    dvd.info.title_info().map_or(0, |title| title.parts),
+                )
+            }),
+        );
+        let bluray_menu_changed = crate::menus::set_bluray(
+            cx,
+            player.bluray().map(|bluray| {
+                let chapters = if bluray.info.interactive() {
+                    0
+                } else {
+                    bluray.info.chapters.len() as u32
+                };
+                (bluray.info.title_count(), chapters)
+            }),
+        );
+        let mut changed = cast_changed || dvd_menu_changed || bluray_menu_changed;
         let mut errors = Vec::new();
         let mut ended = None;
+        let mut advanced = None;
+        let mut loaded_now = false;
         // Once a remote file has loaded or failed, libmpv no longer needs
         // the token for new requests.
         for event in player.poll_events() {
@@ -2661,15 +3770,28 @@ impl Flick {
                         }
                         self.pending_resume = 0.;
                     }
+                    loaded_now = true;
                 }
                 PlayerEvent::EndFile(reason) => ended = Some(reason),
+                PlayerEvent::Advanced(source) => advanced = Some(source),
                 PlayerEvent::OperationCompleted { .. } => {}
                 PlayerEvent::Error(error) => errors.push((error, false)),
-                PlayerEvent::Failed(error) => errors.push((error, true)),
+                PlayerEvent::Failed(error) => {
+                    let error = match error.strip_prefix("Playback failed: ") {
+                        Some(detail) => trf("Playback failed: {0}", &[&detail]),
+                        None => error,
+                    };
+                    errors.push((error, true));
+                }
             }
         }
-        if self.last_snapshot.elapsed() >= Duration::from_millis(200) || changed {
+        let clip_end = self.queue.playing().and_then(|item| item.entry.end);
+        if self.last_snapshot.elapsed() >= Duration::from_millis(200)
+            || changed
+            || clip_end.is_some()
+        {
             let mut next = player.snapshot();
+            self.cast.apply_snapshot(&mut next);
             // The decoder may land on an earlier keyframe during a drag. Keep
             // the thumb at the pointer until release sends the exact seek.
             if self.scrubbing
@@ -2677,8 +3799,13 @@ impl Flick {
             {
                 next.position = target;
             }
-            changed |= (self.view == View::Player
-                && (self.snapshot.position - next.position).abs() > 0.01)
+            // The position is drawn only on the controls and in panels, so
+            // with both hidden a playing video's interface stays as it is:
+            // the video itself is on its own layer (see `gpu_present`), and
+            // GPUI need not lay out and paint the window five times a second.
+            let position_shown = self.view == View::Player
+                && (self.controls_fade.visible() || self.menu.is_some() || self.scrubbing);
+            changed |= (position_shown && (self.snapshot.position - next.position).abs() > 0.01)
                 || self.snapshot.paused != next.paused
                 || self.snapshot.duration != next.duration;
             if (next.position - self.position_moved.0).abs() > 0.01 || next.paused {
@@ -2695,14 +3822,20 @@ impl Flick {
         if self.pip.is_some() && pip_target.is_none() {
             // The window was closed some other way.
             self.pip = None;
+            if let Some(native) = &self.native_video {
+                native.attach(window);
+            }
             changed = true;
         }
         // Frames arrive from the render thread; see `present`.
-        let target = if self.file_loaded && (self.view == View::Player || pip_target.is_some()) {
+        let target = if self.file_loaded
+            && !self.cast_holds_player()
+            && (self.view == View::Player || pip_target.is_some() || wall_target.is_some())
+        {
             let bounds = self.video_bounds.get();
             let width = f32::from(bounds.size.width).max(1.);
             let height = f32::from(bounds.size.height).max(1.);
-            pip_target.unwrap_or_else(|| {
+            wall_target.or(pip_target).unwrap_or_else(|| {
                 flick_core::presentation::target_size(width, height, window.scale_factor())
             })
         } else {
@@ -2721,6 +3854,32 @@ impl Flick {
             self.file_rotation = rotation;
             self.apply_picture(cx);
         }
+        if self.file_loaded && !self.launch_applied {
+            self.launch_applied = true;
+            self.apply_launch(window, cx);
+        }
+        if self.file_loaded {
+            self.follow_video_color(cx);
+            self.follow_overlays_on_video(target, cx);
+            self.apply_visualization(cx);
+            self.detect_view360(cx);
+            if self.video_adjust.view360.is_some() {
+                // The window's shape, after a resize.
+                self.apply_picture(cx);
+            }
+        }
+        self.follow_web_remote(window, cx);
+        if loaded_now {
+            self.finish_native_handover(cx);
+        }
+        self.refresh_subtitles(cx);
+        self.follow_native_engine(window, cx);
+        if let Some(source) = advanced {
+            self.gapless_advanced(source, window, cx);
+        }
+        self.follow_gapless();
+        changed |= self.follow_convert();
+        changed |= self.follow_messages();
         for (reason, fatal) in errors {
             self.playback_error(reason, fatal);
         }
@@ -2731,31 +3890,41 @@ impl Flick {
             self.playback_ended(reason);
         }
         self.follow_media_keys(window, cx);
+        changed |= self.follow_announcements();
         self.float_window(window);
-        let ended = self.snapshot.eof && self.file_loaded;
-        if ended && !self.was_eof {
-            self.up_next = self
-                .store
-                .data
-                .appearance
-                .autoplay_next
-                .then(|| self.adjacent_episode(1))
-                .flatten()
-                .map(|path| (path, Instant::now()));
-            changed |= self.up_next.is_some();
-        } else if !ended && self.up_next.is_some() {
-            // Seeking back or replaying cancels the countdown.
-            self.up_next = None;
+        let at_clip_end = clip_end.is_some_and(|end| self.snapshot.position >= end);
+        let ended = self.file_loaded && (self.snapshot.eof || at_clip_end);
+        let just_ended = ended && !self.was_eof;
+        if self.follow_sleep_timer(just_ended, cx) {
+            self.was_eof |= ended;
             changed = true;
+        } else if just_ended {
+            self.was_eof = true;
+            if self.queue.continuous || self.path.as_deref().is_some_and(flick_tags::is_audio) {
+                if (self.view == View::Player || self.pip.is_some())
+                    && let Some(next) = self.queue.next()
+                {
+                    self.open_queue_item(next, player_ui::Origin::Pointer, window, cx);
+                    return Duration::from_millis(16);
+                }
+                if at_clip_end && !self.snapshot.eof {
+                    self.property("pause", "yes", cx);
+                }
+            } else if self.store.data.appearance.autoplay_next {
+                self.up_next = self.next_video().map(|path| (path, Instant::now()));
+                changed |= self.up_next.is_some();
+            }
+        } else if !ended {
+            self.was_eof = false;
+            if self.up_next.take().is_some() {
+                changed = true;
+            }
         }
-        self.was_eof = ended;
         if let Some((path, started)) = &self.up_next
             && started.elapsed() >= UP_NEXT_DELAY
             && self.view == View::Player
         {
             let path = path.clone();
-            self.persist();
-            // Flick moves on by itself here, as the pointer would.
             self.open(path, player_ui::Origin::Pointer, window, cx);
             return Duration::from_millis(16);
         }
@@ -2774,7 +3943,7 @@ impl Flick {
             self.persist();
         }
         if let Some(error) = self.store.take_save_error() {
-            self.error = Some(format!("Could not save viewing preferences: {error}"));
+            self.error = Some(trf("Could not save viewing preferences: {0}", &[&error]));
             changed = true;
         }
         if self.view == View::Player || self.pip.is_some() {
@@ -2787,6 +3956,8 @@ impl Flick {
         // state, controls, and the timeline.
         if self.playing() || self.open_delay.pending() || self.buffering_delay.pending() {
             Duration::from_millis(50)
+        } else if on_network {
+            Duration::from_millis(75)
         } else if self.view == View::Player {
             Duration::from_millis(150)
         } else {
@@ -2839,28 +4010,43 @@ impl Flick {
     }
 
     fn command(&mut self, args: &[&str], cx: &mut Context<Self>) {
-        if self.quitting {
+        if self.quitting || self.cast_command(args, cx) {
             return;
         }
         if let Some(player) = &self.player {
             if let Err(error) = player.command(args) {
                 self.error = Some(error.to_string());
             }
-            self.snapshot = player.snapshot();
+            if !self.cast_holds_player() {
+                self.snapshot = player.snapshot();
+            }
         }
+        self.refresh_subtitles(cx);
         cx.notify();
     }
 
     fn property(&mut self, name: &str, value: &str, cx: &mut Context<Self>) {
-        if self.quitting {
+        self.apply_property(name, value, false, cx);
+    }
+
+    fn apply_property(&mut self, name: &str, value: &str, picture: bool, cx: &mut Context<Self>) {
+        if self.quitting || self.cast_property(name, value, cx) {
             return;
         }
         if let Some(player) = &self.player {
-            if let Err(error) = player.set_property(name, value) {
+            let result = if picture {
+                player.set_picture_property(name, value)
+            } else {
+                player.set_property(name, value)
+            };
+            if let Err(error) = result {
                 self.error = Some(error.to_string());
             }
-            self.snapshot = player.snapshot();
+            if !self.cast_holds_player() {
+                self.snapshot = player.snapshot();
+            }
         }
+        self.refresh_subtitles(cx);
         cx.notify();
     }
 
@@ -2871,9 +4057,9 @@ impl Flick {
             multiple: false,
             prompt: Some(
                 match kind {
-                    Pick::Video => "Open video",
-                    Pick::Subtitles => "Load subtitles",
-                    Pick::Audio => "Load audio track",
+                    Pick::Video => tr("Open media or playlist"),
+                    Pick::Subtitles => tr("Load subtitles"),
+                    Pick::Audio => tr("Load audio track"),
                 }
                 .into(),
             ),
@@ -2890,13 +4076,14 @@ impl Flick {
                         }
                     },
                     Ok(Ok(None)) => {},
-                    _ => { this.error = Some("The file picker could not open. Drop a file into Flick or launch it with a video path.".into()); cx.notify(); }
+                    _ => { this.error = Some(tr("The file picker could not open. Drop a file into Flick or launch it with a file path.").into()); cx.notify(); }
                 }
             });
         }).detach();
     }
 
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        tracing::debug!(?page, "Showing a library page");
         if self.view == View::Player {
             self.handle(Control::Library, window, cx);
         }
@@ -2913,6 +4100,9 @@ impl Flick {
         if page == Page::Downloads {
             self.send(ServiceCommand::Load, cx);
         }
+        if page == Page::Network {
+            self.open_network_page(window, cx);
+        }
         cx.notify();
     }
 
@@ -2922,11 +4112,11 @@ impl Flick {
         }
         // macOS and Windows show search on every page; GNOME only on these.
         if cx.theme().style == crate::theme::Style::Gnome
-            && !matches!(self.page, Page::Home | Page::Videos)
+            && !matches!(self.page, Page::Home | Page::Videos | Page::Music)
         {
             self.set_page(Page::Home);
         }
-        self.search_menu = !self.query.trim().is_empty();
+        self.search_menu = self.page != Page::Music && !self.query.trim().is_empty();
         self.search_open = true;
         self.search_input.focus_handle(cx).focus(window);
         cx.notify();
@@ -2963,6 +4153,7 @@ impl Flick {
                     let _ = window.drop_image(image);
                 }
                 self.persist();
+                self.leave_cast(true);
                 // Picture in picture keeps playing while the library is used.
                 if self.pip.is_none() {
                     self.property("pause", "yes", cx);
@@ -2986,7 +4177,12 @@ impl Flick {
             Control::Subtitle => self.pick(Pick::Subtitles, window, cx),
             Control::AudioFile => self.pick(Pick::Audio, window, cx),
             Control::Play if self.source().is_some() => {
-                if self.snapshot.eof {
+                if (self.snapshot.eof || self.was_eof)
+                    && let Some(index) = self.queue.current()
+                    && self.queue.items()[index].entry.start.is_some()
+                {
+                    self.open_queue_item(index, player_ui::Origin::Keyboard, window, cx);
+                } else if self.snapshot.eof {
                     self.command(&["seek", "0", "absolute+exact"], cx);
                     self.property("pause", "no", cx);
                 } else {
@@ -2994,12 +4190,12 @@ impl Flick {
                 }
                 self.pointer_moved_at = Instant::now();
             }
-            Control::Back | Control::Forward if self.source().is_some() => {
+            Control::Back | Control::Forward | Control::SeekBy(_) if self.source().is_some() => {
                 let step = f64::from(self.store.data.player.seek_step);
-                let delta = if matches!(control, Control::Back) {
-                    -step
-                } else {
-                    step
+                let delta = match control {
+                    Control::Back => -step,
+                    Control::SeekBy(delta) => delta,
+                    _ => step,
                 };
                 let target = seek_target(self.snapshot.position, delta, self.snapshot.duration);
                 let flags = self.store.data.player.seek_flags();
@@ -3012,11 +4208,11 @@ impl Flick {
                 } else {
                     5.
                 };
-                let max = f64::from(self.store.data.player.max_volume);
+                let max = self.playback_volume_limit();
                 let volume = (self.snapshot.volume + delta).clamp(0., max);
                 self.property("volume", &volume.to_string(), cx);
                 if volume > 100. {
-                    self.show_status(format!("Volume {volume:.0}%"));
+                    self.show_status(trf("Volume {0}%", &[&format_args!("{:.0}", volume)]));
                 }
             }
             Control::SetSpeed(speed) => {
@@ -3029,7 +4225,7 @@ impl Flick {
             Control::FloatOnTop => {
                 if self.float_unsupported {
                     self.error =
-                        Some("This system does not let Flick keep its window on top.".into());
+                        Some(tr("This system does not let Flick keep its window on top.").into());
                     cx.notify();
                     return;
                 }
@@ -3037,15 +4233,16 @@ impl Flick {
                 self.float_window(window);
                 if self.error.is_none() {
                     self.show_status(if self.floating {
-                        "Floating on top"
+                        tr("Floating on top")
                     } else {
-                        "Not floating"
+                        tr("Not floating")
                     });
                 }
                 cx.notify();
             }
             Control::WindowSize(factor) => self.size_window(factor, window, cx),
-            Control::Pip => self.toggle_pip(window, cx),
+            Control::Pip if !self.cast_holds_player() => self.toggle_pip(window, cx),
+            Control::Cast => self.toggle_cast_panel(window, cx),
             Control::DismissError => {
                 self.error = None;
                 cx.notify();
@@ -3056,6 +4253,9 @@ impl Flick {
             | Control::Info
             | Control::Equalizer
             | Control::Queue
+            | Control::SleepTimer
+            | Control::Bookmarks
+            | Control::Convert
             | Control::Keys => {
                 let menu = match control {
                     Control::Tracks => Menu::Tracks,
@@ -3064,6 +4264,9 @@ impl Flick {
                     Control::Info => Menu::Info,
                     Control::Equalizer => Menu::Equalizer,
                     Control::Queue => Menu::Queue,
+                    Control::SleepTimer => Menu::SleepTimer,
+                    Control::Bookmarks => Menu::Bookmarks,
+                    Control::Convert => Menu::Convert,
                     _ => Menu::Keys,
                 };
                 self.menu = if self.menu == Some(menu) {
@@ -3073,6 +4276,8 @@ impl Flick {
                 };
                 cx.notify();
             }
+            Control::Record => self.toggle_record(cx),
+            Control::AddBookmark => self.add_bookmark(),
             Control::SeekFraction(fraction) if self.snapshot.duration > 0. => {
                 let target = fraction * self.snapshot.duration;
                 self.command(&["seek", &target.to_string(), "absolute+exact"], cx);
@@ -3088,19 +4293,12 @@ impl Flick {
         }
     }
 
-    /// The next (`step` 1) or previous (-1) video in the queue, or the
-    /// show's adjacent episode. Local files only.
-    fn adjacent_episode(&self, step: isize) -> Option<PathBuf> {
-        let queued = if step > 0 {
-            self.queue.next()
-        } else {
-            self.queue.previous()
-        };
-        if let Some(path) = queued {
-            return Some(path.clone());
-        }
-        let current = self.path.as_deref()?;
-        self.store.data.adjacent_episode(current, step)
+    /// The next local video for the countdown.
+    fn next_video(&self) -> Option<PathBuf> {
+        self.queue
+            .next()
+            .and_then(|index| self.queue.items()[index].path().map(PathBuf::from))
+            .or_else(|| self.store.data.adjacent_episode(self.path.as_deref()?, 1))
     }
 
     /// Plays `path` from the queue, or starts a queue for it: its show's
@@ -3111,6 +4309,10 @@ impl Flick {
             return;
         }
         let seed = getrandom::u64().unwrap_or(0x9e37_79b9_7f4a_7c15);
+        if flick_tags::is_audio(path) {
+            self.queue.replace(Vec::new(), path, seed);
+            return;
+        }
         let episodes = self.show_episodes(path);
         if episodes.len() > 1 || !self.store.data.player.queue_folder {
             self.queue.replace(episodes, path, seed);
@@ -3182,7 +4384,7 @@ impl Flick {
 
     /// Opens the OpenSubtitles search with the video's title filled in.
     fn find_subtitles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.source().map(Source::title).unwrap_or_default();
+        let title = self.playing_title();
         let query = flick_fetch::subtitles::query_from_title(&title);
         self.subtitle_query
             .update(cx, |field, cx| field.set_value(query, cx));
@@ -3197,9 +4399,10 @@ impl Flick {
     fn search_subtitles(&mut self, cx: &mut Context<Self>) {
         let key = self.store.data.subtitle_key();
         if key.is_empty() {
-            self.subtitle_search.results = Some(Err(
-                "Add an OpenSubtitles API key in Settings › Subtitles to search.".into(),
-            ));
+            self.subtitle_search.results = Some(Err(tr(
+                "Add an OpenSubtitles API key in Settings › Subtitles to search.",
+            )
+            .into()));
             cx.notify();
             return;
         }
@@ -3281,6 +4484,27 @@ impl Flick {
     fn show_status_for(&mut self, text: impl Into<SharedString>, duration: Duration) {
         self.status = Some((text.into(), Instant::now()));
         self.status_for = duration;
+    }
+
+    /// Speaks what changed on screen, while a screen reader listens. True
+    /// when something was said: Windows and Linux say it with the next frame.
+    fn follow_announcements(&mut self) -> bool {
+        if !self.announcer.listening() {
+            return false;
+        }
+        let shown = crate::announce::Shown {
+            page: (self.view == View::Library).then(|| self.page.title().to_owned()),
+            title: self.file_loaded.then(|| self.playing_title().to_string()),
+            paused: self.snapshot.paused,
+            volume: (!self.snapshot.muted).then(|| self.snapshot.volume.round().max(0.) as u32),
+            status: self.status.as_ref().map(|(text, _)| text.to_string()),
+            error: self.error.clone(),
+        };
+        let said = self.announcer.changes(shown);
+        for text in &said {
+            self.a11y.announce(text);
+        }
+        !said.is_empty()
     }
 
     /// Moves the opening and buffering indicators along: "Opening …" once
@@ -3440,10 +4664,32 @@ impl Flick {
         self.error = None;
         cx.notify();
         let origin = self.chosen_by;
+        if self.queue.continuous
+            && let Some(index) = self.queue.current()
+        {
+            self.open_queue_item(index, origin, window, cx);
+            return;
+        }
         match source {
             Source::Local(path) => self.open(path, origin, window, cx),
             Source::Remote(remote) => self.open_remote(remote, origin, window, cx),
-            Source::Stream { url, .. } => self.open_stream(url, origin, window, cx),
+            Source::Stream { url, title } => {
+                #[cfg(target_os = "macos")]
+                if let Some((_, device)) =
+                    self.last_capture.as_ref().filter(|(last, _)| *last == url)
+                {
+                    self.open_capture(device.clone(), origin, window, cx);
+                    return;
+                }
+                if let Some(path) = url
+                    .strip_prefix(dvd_ui::DVD_SOURCE)
+                    .or_else(|| url.strip_prefix(bluray_ui::BLURAY_SOURCE))
+                {
+                    self.open_disc(PathBuf::from(path), window, cx);
+                } else {
+                    self.open_titled_stream(url, title, origin, window, cx);
+                }
+            }
         }
     }
 
@@ -3525,8 +4771,38 @@ impl Flick {
                 self.handle(Control::Play, window, cx);
             }
             Shortcut::PreviousChapter | Shortcut::NextChapter => {
-                if self.snapshot.chapters.is_empty() {
-                    self.show_status("No chapters");
+                if let Some(dvd) = self.dvd_view() {
+                    let step = if shortcut == Shortcut::NextChapter {
+                        1
+                    } else {
+                        -1
+                    };
+                    let chapter = dvd.info.chapter + step;
+                    if dvd
+                        .info
+                        .title_info()
+                        .is_some_and(|title| (1..=title.parts).contains(&chapter))
+                    {
+                        self.dvd_command(crate::dvd_nav::Command::Chapter(chapter), cx);
+                    }
+                } else if let Some(bluray) = self
+                    .bluray_view()
+                    .filter(|bluray| !bluray.info.interactive())
+                {
+                    let step = if shortcut == Shortcut::NextChapter {
+                        1
+                    } else {
+                        -1
+                    };
+                    let chapter = i64::from(bluray.info.chapter(bluray.position)) + step;
+                    if (1..=bluray.info.chapters.len() as i64).contains(&chapter) {
+                        self.bluray_command(
+                            crate::bluray_nav::Command::Chapter(chapter as u32),
+                            cx,
+                        );
+                    }
+                } else if self.snapshot.chapters.is_empty() {
+                    self.show_status(tr("No chapters"));
                 } else {
                     let step = if shortcut == Shortcut::NextChapter {
                         "1"
@@ -3542,16 +4818,25 @@ impl Flick {
                 } else {
                     -1
                 };
-                match self.adjacent_episode(step) {
-                    Some(path) => {
-                        self.persist();
-                        self.open(path, player_ui::Origin::Keyboard, window, cx);
-                    }
-                    None => self.show_status(if step > 0 {
-                        "Nothing up next"
+                let queued = if step > 0 {
+                    self.queue.next()
+                } else {
+                    self.queue.previous()
+                };
+                if let Some(index) = queued {
+                    self.open_queue_item(index, player_ui::Origin::Keyboard, window, cx);
+                } else if !self.queue.continuous
+                    && let Some(path) = self.path.as_deref()
+                    && !flick_tags::is_audio(path)
+                    && let Some(adjacent) = self.store.data.adjacent_episode(path, step)
+                {
+                    self.open(adjacent, player_ui::Origin::Keyboard, window, cx);
+                } else {
+                    self.show_status(if step > 0 {
+                        tr("Nothing up next")
                     } else {
-                        "Nothing before this"
-                    }),
+                        tr("Nothing before this")
+                    });
                 }
             }
             Shortcut::LoopAb => {
@@ -3559,17 +4844,17 @@ impl Flick {
                 let text = match loop_step(s.loop_start, s.loop_end, s.position) {
                     LoopStep::Start(a) => {
                         self.property("ab-loop-a", &a.to_string(), cx);
-                        format!("Loop from {}", format_time(a))
+                        trf("Loop from {0}", &[&format_time(a)])
                     }
                     LoopStep::Span(a, b) => {
                         self.property("ab-loop-a", &a.to_string(), cx);
                         self.property("ab-loop-b", &b.to_string(), cx);
-                        format!("Loop {}–{}", format_time(a), format_time(b))
+                        trf("Loop {0}–{1}", &[&format_time(a), &format_time(b)])
                     }
                     LoopStep::Clear => {
                         self.property("ab-loop-a", "no", cx);
                         self.property("ab-loop-b", "no", cx);
-                        "Loop off".into()
+                        tr("Loop off").into()
                     }
                 };
                 self.show_status(text);
@@ -3581,9 +4866,9 @@ impl Flick {
                     "-0.05"
                 };
                 self.command(&["add", "audio-delay", step], cx);
-                self.show_status(format!(
-                    "Audio delay {:+.0} ms",
-                    self.snapshot.audio_delay * 1000.
+                self.show_status(trf(
+                    "Audio delay {0} ms",
+                    &[&format_args!("{:+.0}", self.snapshot.audio_delay * 1000.)],
                 ));
             }
             Shortcut::SubtitleDelayDown | Shortcut::SubtitleDelayUp => {
@@ -3593,9 +4878,9 @@ impl Flick {
                     "-0.1"
                 };
                 self.command(&["add", "sub-delay", step], cx);
-                self.show_status(format!(
-                    "Subtitle delay {:+.0} ms",
-                    self.snapshot.sub_delay * 1000.
+                self.show_status(trf(
+                    "Subtitle delay {0} ms",
+                    &[&format_args!("{:+.0}", self.snapshot.sub_delay * 1000.)],
                 ));
             }
             Shortcut::LoopFile => {
@@ -3606,9 +4891,9 @@ impl Flick {
                     self.up_next = None;
                 }
                 self.show_status(if repeat {
-                    "Repeating this video"
+                    tr("Repeating this video")
                 } else {
-                    "Repeat off"
+                    tr("Repeat off")
                 });
             }
             Shortcut::Screenshot => self.screenshot(Shot::Save, cx),
@@ -3628,12 +4913,138 @@ impl Flick {
             }
             Shortcut::SpeedReset => self.handle(Control::SetSpeed(1.), window, cx),
             Shortcut::MediaInfo => self.handle(Control::Info, window, cx),
+            Shortcut::JumpBackShort => self.handle(Control::SeekBy(-3.), window, cx),
+            Shortcut::JumpForwardShort => self.handle(Control::SeekBy(3.), window, cx),
+            Shortcut::JumpBackLong => self.handle(Control::SeekBy(-60.), window, cx),
+            Shortcut::JumpForwardLong => self.handle(Control::SeekBy(60.), window, cx),
+            Shortcut::JumpBackHuge => self.handle(Control::SeekBy(-300.), window, cx),
+            Shortcut::JumpForwardHuge => self.handle(Control::SeekBy(300.), window, cx),
+            _ if !loaded => {}
+            // In a 360° video, zoom and pan look around instead.
+            Shortcut::ZoomIn if self.video_adjust.view360.is_some() => {
+                self.adjust_video(|v| v.zoom_view360(10), cx)
+            }
+            Shortcut::ZoomOut if self.video_adjust.view360.is_some() => {
+                self.adjust_video(|v| v.zoom_view360(-10), cx)
+            }
+            Shortcut::PanLeft if self.video_adjust.view360.is_some() => {
+                self.adjust_video(|v| v.look(-15, 0), cx)
+            }
+            Shortcut::PanRight if self.video_adjust.view360.is_some() => {
+                self.adjust_video(|v| v.look(15, 0), cx)
+            }
+            Shortcut::PanUp if self.video_adjust.view360.is_some() => {
+                self.adjust_video(|v| v.look(0, 15), cx)
+            }
+            Shortcut::PanDown if self.video_adjust.view360.is_some() => {
+                self.adjust_video(|v| v.look(0, -15), cx)
+            }
+            Shortcut::ZoomIn => self.adjust_video(|v| v.step_zoom(1), cx),
+            Shortcut::ZoomOut => self.adjust_video(|v| v.step_zoom(-1), cx),
+            Shortcut::ZoomReset => self.adjust_video(|v| v.reset_zoom(), cx),
+            Shortcut::PanLeft => self.adjust_video(|v| v.step_pan(-1, 0), cx),
+            Shortcut::PanRight => self.adjust_video(|v| v.step_pan(1, 0), cx),
+            Shortcut::PanUp => self.adjust_video(|v| v.step_pan(0, -1), cx),
+            Shortcut::PanDown => self.adjust_video(|v| v.step_pan(0, 1), cx),
+            Shortcut::CycleZoom => {
+                use crate::video_adjust::Zoom;
+                let next = Zoom::ALL[(Zoom::ALL
+                    .iter()
+                    .position(|zoom| *zoom == self.video_adjust.zoom)
+                    .unwrap_or(0)
+                    + 1)
+                    % Zoom::ALL.len()];
+                self.adjust_video(
+                    |v| {
+                        v.reset_zoom();
+                        v.zoom = next;
+                    },
+                    cx,
+                );
+                self.show_status(trf("Zoom: {0}", &[&next.label()]));
+            }
+            Shortcut::CycleAspect => {
+                use crate::video_adjust::ASPECTS;
+                let next = (self.video_adjust.aspect + 1) % ASPECTS.len();
+                self.adjust_video(|v| v.aspect = next, cx);
+                self.show_status(trf(
+                    "Aspect ratio: {0}",
+                    &[&crate::video_adjust::aspect_label(next)],
+                ));
+            }
+            Shortcut::CycleCrop => {
+                use crate::video_adjust::CROPS;
+                let next = (self.video_adjust.crop + 1) % CROPS.len();
+                self.adjust_video(|v| v.crop = next, cx);
+                self.show_status(trf("Crop: {0}", &[&crate::video_adjust::crop_label(next)]));
+            }
+            Shortcut::CycleDeinterlace => {
+                use crate::video_adjust::Deinterlace;
+                let gpu = self.player.as_ref().is_some_and(|p| p.gpu_presentation());
+                let modes: Vec<_> = Deinterlace::ALL
+                    .into_iter()
+                    .filter(|mode| gpu || *mode != Deinterlace::Gpu)
+                    .collect();
+                let next = modes[(modes
+                    .iter()
+                    .position(|mode| *mode == self.video_adjust.deinterlace)
+                    .unwrap_or(0)
+                    + 1)
+                    % modes.len()];
+                self.adjust_video(|v| v.deinterlace = next, cx);
+                self.show_status(trf("Deinterlace: {0}", &[&next.label()]));
+            }
+            Shortcut::Rotate => {
+                self.adjust_video(|v| v.rotate(), cx);
+                self.show_status(trf("Rotation: {0}°", &[&self.video_adjust.rotation]));
+            }
+            Shortcut::SubSyncMarkAudio => {
+                self.sub_sync.0 = Some(self.snapshot.position);
+                self.show_status(tr("Heard the line. Now press when it is shown."));
+            }
+            Shortcut::SubSyncMarkSubtitle => {
+                self.sub_sync.1 = Some(self.snapshot.position);
+                self.show_status(tr("Saw the line. Line them up to apply."));
+            }
+            Shortcut::SubSyncApply => match self.sub_sync {
+                (Some(heard), Some(shown)) => {
+                    // A line shown after it was heard needs an earlier delay.
+                    let delay = self.snapshot.sub_delay + heard - shown;
+                    self.property("sub-delay", &format!("{delay:.3}"), cx);
+                    self.sub_sync = (None, None);
+                    self.show_status(trf(
+                        "Subtitle delay {0} ms",
+                        &[&format_args!("{:+.0}", delay * 1000.)],
+                    ));
+                }
+                _ => self.show_status(tr(
+                    "Mark when a line is heard, and when it is shown, first.",
+                )),
+            },
+            Shortcut::SubSyncReset => {
+                self.sub_sync = (None, None);
+                self.property("sub-delay", "0", cx);
+                self.show_status(tr("Subtitle delay reset"));
+            }
+            Shortcut::Record => self.handle(Control::Record, window, cx),
+            Shortcut::AddBookmark => self.handle(Control::AddBookmark, window, cx),
+            Shortcut::PitchDown | Shortcut::PitchUp => {
+                let step = if shortcut == Shortcut::PitchUp { 1 } else { -1 };
+                self.set_player(|p| p.pitch = (p.pitch + step).clamp(-12, 12), cx);
+                self.show_status(trf(
+                    "Pitch {0} semitones",
+                    &[&format_args!("{:+}", self.store.data.player.pitch)],
+                ));
+            }
         }
         cx.notify();
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.quitting {
+            return;
+        }
+        if self.handle_tag_editor_key(event, window, cx) {
             return;
         }
         if self.handle_library_delete_key(event, window, cx)
@@ -3650,11 +5061,13 @@ impl Flick {
             if key != "escape" {
                 match self.store.data.shortcuts.assign(shortcut, &binding) {
                     Ok(Some(displaced)) => {
-                        self.error = Some(format!(
-                            "{} is now unassigned; {} uses {}.",
-                            displaced.label(),
-                            shortcut.label(),
-                            crate::shortcuts::display(&binding)
+                        self.error = Some(trf(
+                            "{0} is now unassigned; {1} uses {2}.",
+                            &[
+                                &displaced.label(),
+                                &shortcut.label(),
+                                &crate::shortcuts::display(&binding),
+                            ],
                         ))
                     }
                     Ok(None) => self.error = None,
@@ -3708,6 +5121,14 @@ impl Flick {
             cx.notify();
             return;
         }
+        if !command
+            && !modifiers.alt
+            && !modifiers.shift
+            && (self.dvd_key(event, window, cx) || self.bluray_key(event, window, cx))
+        {
+            cx.stop_propagation();
+            return;
+        }
         // A focused control activates with Enter or Space on key release.
         if matches!(key, "space" | "enter")
             && !command
@@ -3737,6 +5158,11 @@ impl Flick {
             return;
         }
         if key == "escape" {
+            if self.menu == Some(Menu::Cast) {
+                self.close_cast_panel(window, cx);
+                cx.stop_propagation();
+                return;
+            }
             if window.is_fullscreen() {
                 window.toggle_fullscreen();
             } else if self.menu.is_none() && self.view == View::Library && self.search_open {
@@ -3769,6 +5195,19 @@ impl Flick {
         if let Some(control) = control {
             cx.stop_propagation();
             self.handle(control, window, cx);
+        } else if self.store.data.player.scripts
+            && self.file_loaded
+            && let Some(name) = crate::scripts::mpv_key(
+                key,
+                modifiers.control,
+                modifiers.alt,
+                modifiers.shift,
+                modifiers.platform,
+            )
+        {
+            // A key Flick doesn't use goes to mpv, for scripts' bindings.
+            cx.stop_propagation();
+            self.command(&["keypress", &name], cx);
         }
     }
 
@@ -3778,12 +5217,15 @@ impl Flick {
             let ratio = f32::from(x - bounds.origin.x) / f32::from(bounds.size.width);
             let target = ratio.clamp(0., 1.) as f64 * self.snapshot.duration;
             self.scrub_target = Some(target);
-            if let Some(player) = &self.player {
+            if self.cast_holds_player() {
+                self.snapshot.position = target;
+            } else if let Some(player) = &self.player {
                 if let Err(error) = player.seek(target, false) {
                     self.error = Some(error.to_string());
                 }
                 self.snapshot.position = target;
             }
+            self.refresh_subtitles(cx);
             cx.notify();
         }
     }
@@ -3791,12 +5233,14 @@ impl Flick {
     fn finish_scrub(&mut self, cx: &mut Context<Self>) {
         self.scrubbing = false;
         if let Some(target) = self.scrub_target.take()
+            && !self.control_cast(crate::cast::Control::Seek(target), cx)
             && let Some(player) = &self.player
             && let Err(error) = player.seek(target, true)
         {
             self.error = Some(error.to_string());
         }
         self.cancel_preview();
+        self.refresh_subtitles(cx);
         cx.notify();
     }
 
@@ -3805,7 +5249,7 @@ impl Flick {
         if bounds.size.width > px(0.) {
             let value =
                 (f32::from(x - bounds.origin.x) / f32::from(bounds.size.width)).clamp(0., 1.);
-            let max = self.store.data.player.max_volume as f32;
+            let max = self.playback_volume_limit() as f32;
             self.property("volume", &(value * max).round().to_string(), cx);
         }
     }
@@ -3832,6 +5276,15 @@ fn visible_poster_candidates(
 static OPEN_REQUESTS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 static STREAM_REQUESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Queues paths, links, and stream addresses from another launch of Flick
+/// (see `cli`), as files opened from Finder are.
+pub fn queue_open_paths(paths: Vec<PathBuf>) {
+    OPEN_REQUESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(paths);
+}
 
 /// Queues `file://` URLs (and magnet links) from the platform, and web
 /// links to play from `flick://open?url=` links.
@@ -3981,8 +5434,54 @@ fn hint_box(t: &Theme, text: SharedString) -> Div {
     }
 }
 
+/// Whether the media panel's Color row (pixel format · matrix · transfer)
+/// describes standard dynamic range in BT.601 or BT.709 color.
+fn standard_range(color: &str) -> bool {
+    color.split(" · ").all(|part| {
+        let part = part.to_ascii_lowercase();
+        !(part == "pq"
+            || part == "hlg"
+            || part.contains("bt.2020")
+            || part.contains("bt.2100")
+            || part.contains("log"))
+    })
+}
+
+/// Writes libmpv user shaders where libmpv can read them, named by their
+/// content so a changed shader is a new file, and returns their paths as
+/// libmpv's `glsl-shaders` list. A shader that can't be written is left
+/// out, with a warning.
+fn shader_files(shaders: &[(&'static str, String)]) -> String {
+    use std::hash::{Hash, Hasher};
+    let folder = crate::remote_client::default_data_dir().join("shaders");
+    if !shaders.is_empty()
+        && let Err(error) = std::fs::create_dir_all(&folder)
+    {
+        tracing::warn!(%error, "Could not make the video effects folder");
+        return String::new();
+    }
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    shaders
+        .iter()
+        .filter_map(|(name, source)| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            source.hash(&mut hasher);
+            let path = folder.join(format!("{name}-{:016x}.glsl", hasher.finish()));
+            if !path.exists()
+                && let Err(error) = std::fs::write(&path, source)
+            {
+                tracing::warn!(%error, name, "Could not write a video effect");
+                return None;
+            }
+            path.to_str().map(str::to_owned)
+        })
+        .collect::<Vec<_>>()
+        .join(separator)
+}
+
 impl Render for Flick {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.a11y.begin(window, cx);
         self.fullscreen = window.is_fullscreen();
         if self.quitting {
             let t = cx.theme();
@@ -3994,7 +5493,7 @@ impl Render for Flick {
                     .justify_center()
                     .bg(t.window)
                     .text_color(t.text)
-                    .child("Closing…")
+                    .child(tr("Closing…"))
                     .into_any_element(),
                 window,
                 cx,
@@ -4034,17 +5533,23 @@ impl Render for Flick {
             View::Player => self.player_frame(window, cx),
             View::Onboarding => self.render_onboarding(window, cx),
         };
+        self.sync_native_video();
         let root = div()
             .id("flick")
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(if self.view == View::Player {
-                rgb(0x000000)
-            } else {
-                t.window
-            })
+            .when(
+                !(self.view == View::Player && self.native_picture_shown() && self.pip.is_none()),
+                |d| {
+                    d.bg(if self.view == View::Player {
+                        rgb(0x000000)
+                    } else {
+                        t.window
+                    })
+                },
+            )
             .text_color(t.text)
             .font_family(t.font.clone())
             .text_size(t.font(t.text_size))
@@ -4088,9 +5593,22 @@ impl Render for Flick {
                 }),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let paths = paths.paths();
                 if this.drop_adds_to_library() {
-                    this.import_paths(paths.paths().to_vec(), window, cx);
-                } else if let Some(path) = paths.paths().first() {
+                    if let Some(playlist) = paths.iter().find(|path| playlist_ui::is_playlist(path))
+                    {
+                        this.open(playlist.clone(), player_ui::Origin::Pointer, window, cx);
+                    }
+                    this.import_paths(
+                        paths
+                            .iter()
+                            .filter(|path| !playlist_ui::is_playlist(path))
+                            .cloned()
+                            .collect(),
+                        window,
+                        cx,
+                    );
+                } else if let Some(path) = paths.first() {
                     this.open(path.clone(), player_ui::Origin::Pointer, window, cx);
                 }
             }))
@@ -4103,14 +5621,43 @@ impl Render for Flick {
             .children(self.drop_target(cx))
             .children(self.card_menu_panel(cx))
             .children(self.palette_view(window, cx))
-            .children(self.dialog_layers(cx));
+            .children(self.dialog_layers(cx))
+            .children(self.tag_editor_layer(window, cx));
         self.window_frame(root.into_any_element(), window, cx)
     }
+}
+
+/// The form of a canonical path the library already knows. On Windows,
+/// canonicalize() adds the verbatim prefix (`\\?\D:\…`), which imported
+/// files carry but paths from elsewhere don't, so a file known by its plain
+/// path wasn't found by its canonical one: its title, position, and history
+/// were missed. Elsewhere the two forms are the same.
+fn known_form(store: &crate::store::Settings, canonical: PathBuf) -> PathBuf {
+    let known =
+        |path: &std::path::Path| store.video(path).is_some() || store.recent_file(path).is_some();
+    if known(&canonical) {
+        return canonical;
+    }
+    let plain = dunce::simplified(&canonical);
+    if plain != canonical.as_path() && known(plain) {
+        return plain.to_owned();
+    }
+    canonical
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_standard_range_video_draws_in_one_pass() {
+        assert!(standard_range("videotoolbox[nv12] · bt.709 · bt.1886"));
+        assert!(standard_range("yuv420p · bt.601 · srgb"));
+        assert!(!standard_range("videotoolbox[p010] · bt.2020-ncl · pq"));
+        assert!(!standard_range("yuv420p10 · bt.2020-ncl · hlg"));
+        assert!(!standard_range("yuv420p10 · bt.2020-ncl · bt.1886"));
+        assert!(!standard_range("yuv420p10 · bt.709 · v-log"));
+    }
 
     #[test]
     fn offscreen_quota_eviction_never_requeues_the_library() {

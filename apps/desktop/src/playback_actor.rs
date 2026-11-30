@@ -3,8 +3,10 @@
 
 use crate::playback::{
     OperationId, OperationResult, PlaybackSnapshot, Player, PlayerEvent, RenderedFrames,
-    StreamOpener,
+    StreamOpener, VideoLayer,
 };
+use crate::player_prefs::{AudioEffects, PlayerPreferences};
+use crate::{bluray_nav, bluray_player, dvd_nav, dvd_player};
 use anyhow::{Result, anyhow, ensure};
 use std::{
     collections::VecDeque,
@@ -25,11 +27,28 @@ type StopReply = oneshot::Sender<std::result::Result<(), String>>;
 pub type FramesReady = oneshot::Receiver<std::result::Result<RenderedFrames, String>>;
 
 enum Work {
-    Load(String),
+    Load(
+        String,
+        #[cfg(target_os = "macos")] Option<crate::capture_mac::Device>,
+    ),
+    LoadDvd(Arc<dvd_nav::Navigator>),
+    LoadBluray(Arc<bluray_nav::Navigator>),
+    /// The file to play after the loaded one without a gap, or none.
+    Next(Option<String>),
     Command(Vec<String>),
     Property(String, String, bool),
     Seek(f64, bool),
     Stop(StopReply),
+}
+
+impl Work {
+    fn load(source: String) -> Self {
+        Self::Load(
+            source,
+            #[cfg(target_os = "macos")]
+            None,
+        )
+    }
 }
 
 struct Job {
@@ -51,7 +70,11 @@ impl Queue {
             match (&old.work, &job.work) {
                 // Only adjacent loads may supersede one another. Never remove
                 // a load across a property, command, seek or stop barrier.
-                (Work::Load(_), Work::Load(_)) => true,
+                (
+                    Work::Load(..) | Work::LoadDvd(_) | Work::LoadBluray(_),
+                    Work::Load(..) | Work::LoadDvd(_) | Work::LoadBluray(_),
+                )
+                | (Work::Next(_), Work::Next(_)) => true,
                 (Work::Seek(..), Work::Seek(..)) => old.request == job.request,
                 (
                     Work::Property(old_name, _, old_optional),
@@ -107,10 +130,15 @@ struct State {
     queue: Queue,
     snapshot: PlaybackSnapshot,
     facts: Facts,
+    dvd: Option<dvd_player::View>,
+    bluray: Option<bluray_player::View>,
     events: VecDeque<Event>,
     requested: u64,
     accepted_generation: u64,
     revision: u64,
+    /// Video is presented on the GPU, where libmpv's own rotation and
+    /// picture adjustments work.
+    gpu: bool,
 }
 
 impl Default for State {
@@ -119,10 +147,13 @@ impl Default for State {
             queue: Queue::default(),
             snapshot: PlaybackSnapshot::default(),
             facts: Facts::default(),
+            dvd: None,
+            bluray: None,
             events: VecDeque::new(),
             requested: 0,
             accepted_generation: NO_GENERATION,
             revision: 0,
+            gpu: false,
         }
     }
 }
@@ -141,6 +172,8 @@ impl State {
             ..PlaybackSnapshot::default()
         };
         self.facts = Facts::default();
+        self.dvd = None;
+        self.bluray = None;
         self.accepted_generation = NO_GENERATION;
     }
 
@@ -273,11 +306,19 @@ impl Shared {
 
 pub struct PlayerProxy {
     shared: Arc<Shared>,
+    /// AVFoundation, for videos it plays as they are; see `av_engine`.
+    native: crate::av_engine::Native,
 }
 
 impl PlayerProxy {
-    pub fn start(opener: Arc<StreamOpener>) -> Result<(Self, FramesReady)> {
+    /// Starts the player. With a `layer`, video is presented on it by the
+    /// GPU where the platform allows; see [`Player::render_in_background`].
+    pub fn start(
+        opener: Arc<StreamOpener>,
+        layer: Option<Arc<VideoLayer>>,
+    ) -> Result<(Self, FramesReady)> {
         let shared = Arc::new(Shared::default());
+        let native = crate::av_engine::Native::new(layer.clone());
         let (ready, frames) = oneshot::channel();
         let worker_shared = shared.clone();
         thread::Builder::new()
@@ -286,7 +327,7 @@ impl PlayerProxy {
                 // Unwinding still destroys the native player on this worker and
                 // closes queued deletion acknowledgements with an explicit error.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(worker_shared.clone(), opener, ready)
+                    run(worker_shared.clone(), opener, layer, ready)
                 }));
                 let error = match result {
                     Ok(Ok(())) => None,
@@ -295,7 +336,7 @@ impl PlayerProxy {
                 };
                 worker_shared.finish(error);
             })?;
-        Ok((Self { shared }, frames))
+        Ok((Self { shared, native }, frames))
     }
 
     fn send(&self, work: Work) -> Result<()> {
@@ -309,11 +350,131 @@ impl PlayerProxy {
             !source.is_empty() && !source.contains('\0'),
             "Invalid video source"
         );
+        self.native.close();
         self.shared
             .lock()
-            .transition(Work::Load(source.to_owned()))?;
+            .transition(Work::load(source.to_owned()))?;
         self.shared.wake.notify_one();
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn load_capture(&self, source: &str, device: crate::capture_mac::Device) -> Result<()> {
+        self.native.close();
+        self.shared
+            .lock()
+            .transition(Work::Load(source.to_owned(), Some(device)))?;
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn load_dvd(&self, disc: dvd_nav::Navigator) -> Result<()> {
+        self.native.close();
+        self.shared
+            .lock()
+            .transition(Work::LoadDvd(Arc::new(disc)))?;
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn dvd(&self) -> Option<dvd_player::View> {
+        self.shared.lock().dvd.clone()
+    }
+
+    pub fn load_bluray(&self, disc: bluray_nav::Navigator) -> Result<()> {
+        self.native.close();
+        self.shared
+            .lock()
+            .transition(Work::LoadBluray(Arc::new(disc)))?;
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn bluray(&self) -> Option<bluray_player::View> {
+        self.shared.lock().bluray.clone()
+    }
+
+    /// Whether AVFoundation can play `path` as Flick needs; see `av_engine`.
+    pub fn native_can_play(&self, path: &std::path::Path) -> bool {
+        self.native.can_play(path)
+    }
+
+    /// Plays `path` through AVFoundation, with libmpv's file unloaded and
+    /// its volume, mute, and speed carried over.
+    pub fn load_native(
+        &self,
+        path: &std::path::Path,
+        preferences: &PlayerPreferences,
+    ) -> Result<()> {
+        let from = self.snapshot();
+        {
+            let mut state = self.shared.lock();
+            state.transition(Work::Command(vec!["stop".into()]))?;
+        }
+        self.shared.wake.notify_one();
+        self.native.open(path, &from, preferences)
+    }
+
+    /// Has AVFoundation draw the picture using layer geometry and Core Image.
+    pub fn set_native_picture(
+        &self,
+        geometry: crate::video_geometry::Geometry,
+        filters: Option<Vec<crate::video_adjust::LayerFilter>>,
+    ) {
+        self.native.set_picture(geometry, filters);
+    }
+
+    pub fn place_native_picture(&self, scale: f32) {
+        self.native.place(scale);
+    }
+
+    pub fn native_video_geometry(
+        &self,
+    ) -> Option<(
+        crate::video_geometry::VideoSize,
+        crate::video_geometry::Geometry,
+    )> {
+        self.native.video_geometry()
+    }
+
+    /// Mirrors the full filter chain to libmpv, including when AVPlayer
+    /// can apply the built-in filters itself.
+    pub fn set_audio_filters(&self, chain: &str, effects: Option<AudioEffects>) -> Result<()> {
+        ensure!(!chain.contains('\0'), "Invalid playback property");
+        self.send(Work::Property("af".into(), chain.to_owned(), false))?;
+        self.native.set_audio_effects(effects);
+        Ok(())
+    }
+
+    /// AVFoundation's player object while it plays the file.
+    #[cfg(target_os = "macos")]
+    pub fn native_player_object(&self) -> Option<usize> {
+        self.native.player_object()
+    }
+
+    /// True once, when AVFoundation's first picture is shown.
+    pub fn take_native_picture(&self) -> bool {
+        self.native.take_picture()
+    }
+
+    /// Whether AVFoundation's picture of the loaded file is on its layer.
+    pub fn native_picture_shown(&self) -> bool {
+        self.native.picture_shown()
+    }
+
+    /// Where libmpv must take over from AVFoundation, once.
+    pub fn take_native_fallback(&self) -> Option<crate::av_engine::Fallback> {
+        self.native.take_fallback()
+    }
+
+    /// Queues `source` to follow the loaded file gaplessly, or withdraws
+    /// it; see [`crate::playback::Player::set_next`].
+    pub fn set_next(&self, source: Option<&str>) -> Result<()> {
+        ensure!(
+            source.is_none_or(|source| !source.is_empty() && !source.contains('\0')),
+            "Invalid audio source"
+        );
+        self.send(Work::Next(source.map(str::to_owned)))
     }
 
     pub fn command(&self, args: &[&str]) -> Result<()> {
@@ -321,6 +482,14 @@ impl PlayerProxy {
             !args.is_empty() && !args.iter().any(|value| value.contains('\0')),
             "Invalid playback command"
         );
+        if let ["add", "volume", step] = args
+            && let Some(volume) = self.native.volume_after_step(step)
+        {
+            return self.set_property("volume", &volume.to_string());
+        }
+        if let Some(result) = self.native.command(args) {
+            return result;
+        }
         // absolute-percent and relative seeks must keep their native units.
         // Bare absolute seeks are exact by default in mpv, too.
         if args.len() == 3 && args[0] == "seek" {
@@ -345,39 +514,73 @@ impl PlayerProxy {
     }
 
     pub fn set_property(&self, name: &str, value: &str) -> Result<()> {
-        self.property(name, value, false)
+        self.property(name, value, false, false)
+    }
+
+    pub fn set_picture_property(&self, name: &str, value: &str) -> Result<()> {
+        self.property(name, value, false, true)
     }
 
     /// Best-effort styling/version compatibility. Native failures are logged
     /// with the property name; required user controls still use set_property.
     pub fn set_optional_property(&self, name: &str, value: &str) -> Result<()> {
-        self.property(name, value, true)
+        self.property(name, value, true, false)
     }
 
-    fn property(&self, name: &str, value: &str, optional: bool) -> Result<()> {
+    fn property(&self, name: &str, value: &str, optional: bool, picture: bool) -> Result<()> {
         ensure!(
             !name.is_empty() && !name.contains('\0') && !value.contains('\0'),
             "Invalid playback property"
         );
+        // Mirror shared properties to libmpv so it is ready on handover.
+        if self.native.property(name, value, picture) {
+            return Ok(());
+        }
         self.send(Work::Property(name.to_owned(), value.to_owned(), optional))
     }
 
     pub fn seek(&self, seconds: f64, exact: bool) -> Result<()> {
         ensure!(seconds.is_finite(), "Invalid seek position");
+        if self.native.seek(seconds.max(0.), exact) {
+            return Ok(());
+        }
         self.send(Work::Seek(seconds.max(0.), exact))
     }
 
+    pub fn subtitle_frame(
+        &self,
+        frame: crate::subtitles::Frame,
+    ) -> (crate::subtitles::Display, Option<crate::subtitles::Wake>) {
+        self.native.subtitle_frame(frame)
+    }
+
+    pub fn watch_subtitle_boundary(
+        &self,
+        boundary: Option<f64>,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        self.native.watch_subtitle_boundary(boundary)
+    }
+
     pub fn snapshot(&self) -> PlaybackSnapshot {
+        if let Some(snapshot) = self.native.snapshot() {
+            return snapshot;
+        }
         self.shared.lock().snapshot.clone()
     }
 
     pub fn poll_events(&self) -> Vec<PlayerEvent> {
-        self.shared
+        let events = self
+            .shared
             .lock()
             .events
             .drain(..)
             .map(|event| event.event)
-            .collect()
+            .collect();
+        if self.native.active() {
+            // libmpv's are of the file it unloaded.
+            return self.native.poll_events();
+        }
+        events
     }
 
     pub fn frame_generation(&self) -> u64 {
@@ -394,20 +597,37 @@ impl PlayerProxy {
     }
 
     pub fn hardware_decoder(&self) -> Option<String> {
+        if self.native.active() {
+            return Some("AVFoundation".into());
+        }
         self.shared.lock().facts.hardware_decoder.clone()
     }
 
+    /// Whether video is presented on the GPU; known once frames are ready.
+    pub fn gpu_presentation(&self) -> bool {
+        self.shared.lock().gpu
+    }
+
     pub fn dropped_frames(&self) -> Option<u64> {
+        if let Some(dropped) = self.native.dropped_frames() {
+            return dropped;
+        }
         self.shared.lock().facts.dropped_frames
     }
 
     /// The media information panel's rows, read once a second.
     pub fn media_rows(&self) -> Vec<(&'static str, String)> {
+        if let Some(rows) = self.native.media_rows() {
+            return rows;
+        }
         self.shared.lock().facts.media.clone()
     }
 
     /// The picture's size after filters, read once a second.
     pub fn display_size(&self) -> Option<(u32, u32)> {
+        if let Some(size) = self.native.display_size() {
+            return size;
+        }
         self.shared.lock().facts.display_size
     }
 
@@ -418,7 +638,8 @@ impl PlayerProxy {
 
     /// An ordered barrier: acknowledge only once mpv has unloaded its file.
     /// Waiting and native property reads happen on the worker, never the UI.
-    pub fn stop_for_delete(&self) -> oneshot::Receiver<std::result::Result<(), String>> {
+    pub fn stop_and_release(&self) -> oneshot::Receiver<std::result::Result<(), String>> {
+        self.native.close();
         let (reply, receiver) = oneshot::channel();
         let mut state = self.shared.lock();
         // Keep the sender here until admission succeeds so overload/closure
@@ -604,6 +825,7 @@ fn operation_failed(shared: &Shared, request: u64, optional_property: Option<&st
 fn run(
     shared: Arc<Shared>,
     opener: Arc<StreamOpener>,
+    layer: Option<Arc<VideoLayer>>,
     ready: oneshot::Sender<std::result::Result<RenderedFrames, String>>,
 ) -> Result<()> {
     let mut player = match Player::new() {
@@ -620,13 +842,29 @@ fn run(
     if let Some(error) = &protocol_error {
         tracing::warn!(%error);
     }
-    let frames = match player.render_in_background() {
+    let dvd_protocol = Arc::new(dvd_player::Protocol::default());
+    let dvd_protocol_error = player
+        .register_protocol(dvd_nav::PROTOCOL, dvd_protocol.opener())
+        .err();
+    let bluray_protocol = Arc::new(dvd_player::Protocol::default());
+    let bluray_protocol_error = player
+        .register_protocol(bluray_nav::PROTOCOL, bluray_protocol.opener())
+        .err();
+    #[cfg(target_os = "macos")]
+    let capture_protocol_error = player
+        .register_protocol(crate::capture_mac::PROTOCOL, crate::capture_mac::opener())
+        .err();
+    #[cfg(target_os = "macos")]
+    let mut capture: Option<crate::capture_mac::Session> = None;
+    let mut disc: Option<Disc> = None;
+    let frames = match player.render_in_background(layer) {
         Ok(frames) => frames,
         Err(error) => {
             let _ = ready.send(Err(format!("{error:#}")));
             return Err(error);
         }
     };
+    shared.lock().gpu = player.gpu_presentation();
     if shared.lock().queue.stopped {
         let _ = ready.send(Err("Playback was closed during startup".into()));
         return Ok(());
@@ -690,6 +928,14 @@ fn run(
                     }
                 }
                 PlayerEvent::EndFile(reason) => {
+                    #[cfg(target_os = "macos")]
+                    if let Some(session) = capture.take()
+                        && let Some(error) = session.failure()
+                    {
+                        shared
+                            .lock()
+                            .event(Some(active_request), PlayerEvent::Failed(error));
+                    }
                     seek_fence = None;
                     // Actor-owned stops and replacements already clear
                     // file_loaded; a non-error end of the loaded file is EOF.
@@ -769,23 +1015,76 @@ fn run(
         if let Some(Job { request, work }) = job {
             // A load libmpv refuses never plays; a refused command leaves
             // playback as it was.
-            let load = matches!(work, Work::Load(_));
+            let load = matches!(
+                work,
+                Work::Load(..) | Work::LoadDvd(_) | Work::LoadBluray(_)
+            );
             let result = match work {
-                Work::Load(source) => {
+                work @ (Work::Load(..) | Work::LoadDvd(_) | Work::LoadBluray(_)) => {
+                    #[cfg(target_os = "macos")]
+                    drop(capture.take());
+                    if let Some(mut previous) = disc.take() {
+                        previous.clear(&player);
+                    }
                     seek_fence = None;
                     active_request = request;
                     has_source = false;
                     file_loaded = false;
                     loaded_snapshot = None;
                     final_snapshot = None;
-                    let result = if let Some(error) = &protocol_error
-                        && source.starts_with(&format!("{}://", crate::services::STREAM_PROTOCOL))
-                    {
-                        Err(anyhow!(error.clone()))
-                    } else {
-                        player.load(&source)
+                    let result = match work {
+                        #[cfg(target_os = "macos")]
+                        Work::Load(source, Some(device)) => (|| {
+                            if let Some(error) = &capture_protocol_error {
+                                return Err(anyhow!("{error:#}"));
+                            }
+                            let session = crate::capture_mac::Session::start(&source, device)?;
+                            player.load_capture(&source)?;
+                            capture = Some(session);
+                            Ok(())
+                        })(),
+                        Work::Load(source, ..) => {
+                            if let Some(error) = &protocol_error
+                                && source.starts_with(&format!(
+                                    "{}://",
+                                    crate::services::STREAM_PROTOCOL
+                                ))
+                            {
+                                Err(anyhow!(error.clone()))
+                            } else {
+                                player.load(&source)
+                            }
+                        }
+                        Work::LoadDvd(navigator) => {
+                            if let Some(error) = &dvd_protocol_error {
+                                Err(anyhow!(crate::i18n::trf("DVD navigation: {0}", &[error])))
+                            } else {
+                                let _ = player.command(&["stop"]);
+                                disc = Some(Disc::Dvd(Box::new(dvd_player::Playback::new(
+                                    navigator,
+                                    dvd_protocol.clone(),
+                                ))));
+                                Ok(())
+                            }
+                        }
+                        Work::LoadBluray(navigator) => {
+                            if let Some(error) = &bluray_protocol_error {
+                                Err(anyhow!(crate::i18n::trf(
+                                    "Blu-ray navigation: {0}",
+                                    &[error]
+                                )))
+                            } else {
+                                let _ = player.command(&["stop"]);
+                                disc = Some(Disc::Bluray(Box::new(bluray_player::Playback::new(
+                                    navigator,
+                                    bluray_protocol.clone(),
+                                ))));
+                                Ok(())
+                            }
+                        }
+                        _ => unreachable!(),
                     };
-                    if result.is_ok() {
+                    if result.is_ok() && disc.is_none() {
                         has_source = true;
                         let mut state = shared.lock();
                         if !state.queue.stopped && state.requested == request {
@@ -797,11 +1096,22 @@ fn run(
                     }
                     result
                 }
+                Work::Next(_) if disc.is_some() => Ok(()),
+                Work::Next(source) => player.set_next(source.as_deref()),
+                Work::Command(args)
+                    if args == ["cycle", "pause"]
+                        && disc.as_ref().is_some_and(Disc::resume_still) =>
+                {
+                    Ok(())
+                }
                 Work::Command(args) => {
                     if command_changes_position(&args) {
                         seek_fence = None;
                     }
                     if args.first().is_some_and(|name| name == "stop") {
+                        if let Some(mut previous) = disc.take() {
+                            previous.clear(&player);
+                        }
                         has_source = false;
                         file_loaded = false;
                         loaded_snapshot = None;
@@ -825,6 +1135,10 @@ fn run(
                     if position_property(&name) {
                         seek_fence = None;
                     }
+                    let value = match &disc {
+                        Some(disc) => disc.choose_track(&player, &name, &value),
+                        None => value,
+                    };
                     let optional_property = optional.then_some(name.as_str());
                     match player.set_property_async(&name, &value) {
                         Ok(id) => {
@@ -840,6 +1154,12 @@ fn run(
                             optional_property,
                             format!("{error:#}"),
                         ),
+                    }
+                    Ok(())
+                }
+                Work::Seek(seconds, _) if disc.is_some() => {
+                    if let Some(disc) = &disc {
+                        disc.seek(seconds);
                     }
                     Ok(())
                 }
@@ -902,6 +1222,11 @@ fn run(
                     })
                 }
                 Work::Stop(reply) => {
+                    #[cfg(target_os = "macos")]
+                    drop(capture.take());
+                    if let Some(mut previous) = disc.take() {
+                        previous.clear(&player);
+                    }
                     seek_fence = None;
                     active_request = request;
                     has_source = false;
@@ -935,6 +1260,61 @@ fn run(
                         PlayerEvent::Error(error)
                     },
                 );
+            }
+        }
+        let current_request = shared.lock().requested;
+        if let Some(active) = &mut disc
+            && active_request == current_request
+        {
+            let next = active.next_segment(&player);
+            let failure = match next {
+                Ok(true) => {
+                    has_source = true;
+                    file_loaded = false;
+                    loaded_snapshot = None;
+                    final_snapshot = None;
+                    let mut state = shared.lock();
+                    if active_request == state.requested {
+                        // A Blu-ray's commands go to its navigator whatever
+                        // the segment, so its view stays until the next one.
+                        state.dvd = None;
+                        state.accepted_generation = player.frame_generation();
+                    }
+                    None
+                }
+                Ok(false) => {
+                    if file_loaded {
+                        let snapshot = player.cached_snapshot();
+                        let views = match active {
+                            Disc::Dvd(dvd) => (dvd.present(&player, &snapshot), None),
+                            Disc::Bluray(bluray) => (None, bluray.present(&player, &snapshot)),
+                        };
+                        let mut state = shared.lock();
+                        if active_request == state.requested {
+                            (state.dvd, state.bluray) = views;
+                        }
+                    }
+                    active.error()
+                }
+                Err(error) => Some((true, format!("{error:#}"))),
+            };
+            if let Some((failed, error)) = failure {
+                let message = active.message(&error);
+                shared.lock().event(
+                    Some(active_request),
+                    if failed {
+                        PlayerEvent::Failed(message)
+                    } else {
+                        PlayerEvent::Error(message)
+                    },
+                );
+                if failed {
+                    active.clear(&player);
+                    disc = None;
+                    let mut state = shared.lock();
+                    state.dvd = None;
+                    state.bluray = None;
+                }
             }
         }
         let (request, revision, target, publish) = {
@@ -980,6 +1360,9 @@ fn run(
                 // still describes the state before the accepted exact seek.
                 snapshot.position = fence.target;
             }
+            if let Some(disc) = &disc {
+                disc.augment(&mut snapshot);
+            }
             shared.lock().publish(request, revision, snapshot);
         }
         if facts_at.elapsed() >= Duration::from_secs(1) && has_source && active_request == request {
@@ -1000,7 +1383,7 @@ fn run(
         let pending = player.operations_pending() || stopping.is_some();
         let delay = if pending {
             Duration::from_millis(2)
-        } else if has_source && !state.snapshot.paused {
+        } else if disc.is_some() || (has_source && !state.snapshot.paused) {
             Duration::from_millis(10)
         } else {
             Duration::from_millis(100)
@@ -1016,6 +1399,72 @@ fn run(
         }
     }
     Ok(())
+}
+
+/// The disc navigation that is playing: a DVD or a Blu-ray.
+enum Disc {
+    Dvd(Box<dvd_player::Playback>),
+    Bluray(Box<bluray_player::Playback>),
+}
+
+impl Disc {
+    fn clear(&mut self, player: &Player) {
+        match self {
+            Self::Dvd(dvd) => dvd.clear(player),
+            Self::Bluray(bluray) => bluray.clear(player),
+        }
+    }
+
+    fn error(&self) -> Option<(bool, String)> {
+        match self {
+            Self::Dvd(dvd) => dvd.error(),
+            Self::Bluray(bluray) => bluray.error(),
+        }
+    }
+
+    fn message(&self, error: &str) -> String {
+        match self {
+            Self::Dvd(_) => crate::i18n::trf("DVD navigation: {0}", &[&error]),
+            Self::Bluray(_) => crate::i18n::trf("Blu-ray navigation: {0}", &[&error]),
+        }
+    }
+
+    fn next_segment(&mut self, player: &Player) -> Result<bool> {
+        match self {
+            Self::Dvd(dvd) => dvd.next_segment(player),
+            Self::Bluray(bluray) => bluray.next_segment(player),
+        }
+    }
+
+    fn augment(&self, snapshot: &mut PlaybackSnapshot) {
+        match self {
+            Self::Dvd(dvd) => dvd.augment(snapshot),
+            Self::Bluray(bluray) => bluray.augment(snapshot),
+        }
+    }
+
+    /// Passes a track the viewer chose to the disc. Returns the value for
+    /// libmpv's property.
+    fn choose_track(&self, player: &Player, name: &str, value: &str) -> String {
+        match self {
+            Self::Dvd(dvd) => dvd.choose_track(player, name, value),
+            Self::Bluray(bluray) => bluray.choose_track(player, name, value),
+        }
+    }
+
+    fn seek(&self, seconds: f64) {
+        match self {
+            Self::Dvd(dvd) => dvd.seek(seconds),
+            Self::Bluray(bluray) => bluray.seek(seconds),
+        }
+    }
+
+    fn resume_still(&self) -> bool {
+        match self {
+            Self::Dvd(dvd) => dvd.resume_still(),
+            Self::Bluray(bluray) => bluray.resume_still(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1114,33 +1563,33 @@ mod tests {
     fn latest_adjacent_load_wins_without_crossing_controls_or_stop() {
         let mut state = State::default();
         for n in 0..10_000 {
-            state.transition(Work::Load(n.to_string())).unwrap();
+            state.transition(Work::load(n.to_string())).unwrap();
         }
         assert_eq!(state.queue.work.len(), 1);
         assert_eq!(state.requested, 10_000);
         state
             .send(Work::Property("pause".into(), "yes".into(), false))
             .unwrap();
-        state.transition(Work::Load("next".into())).unwrap();
+        state.transition(Work::load("next".into())).unwrap();
         let (sender, mut receiver) = oneshot::channel();
         state.transition(Work::Stop(sender)).unwrap();
-        state.transition(Work::Load("last".into())).unwrap();
+        state.transition(Work::load("last".into())).unwrap();
         assert_eq!(state.queue.work.len(), 5);
         assert_eq!(
             receiver.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         );
-        assert!(matches!(&state.queue.work[0].work, Work::Load(source) if source == "9999"));
+        assert!(matches!(&state.queue.work[0].work, Work::Load(source, ..) if source == "9999"));
         assert!(matches!(&state.queue.work[1].work, Work::Property(..)));
-        assert!(matches!(&state.queue.work[2].work, Work::Load(source) if source == "next"));
+        assert!(matches!(&state.queue.work[2].work, Work::Load(source, ..) if source == "next"));
         assert!(matches!(&state.queue.work[3].work, Work::Stop(_)));
-        assert!(matches!(&state.queue.work[4].work, Work::Load(source) if source == "last"));
+        assert!(matches!(&state.queue.work[4].work, Work::Load(source, ..) if source == "last"));
     }
 
     #[test]
     fn replacement_rejects_stale_cache_events_and_native_publications() {
         let mut state = State::default();
-        state.transition(Work::Load("old".into())).unwrap();
+        state.transition(Work::load("old".into())).unwrap();
         state.queue.work.clear();
         let old_request = state.requested;
         let old_revision = state.revision;
@@ -1149,7 +1598,7 @@ mod tests {
         state.snapshot.tracks.push(Default::default());
         state.facts.hardware_decoder = Some("old".into());
         state.event(Some(old_request), PlayerEvent::FileLoaded);
-        state.transition(Work::Load("latest".into())).unwrap();
+        state.transition(Work::load("latest".into())).unwrap();
         assert_eq!(state.accepted_generation, NO_GENERATION);
         assert_eq!(state.snapshot.duration, 0.);
         assert!(state.snapshot.tracks.is_empty());
@@ -1212,18 +1661,19 @@ mod tests {
     fn stop_replies_are_ordered_bounded_and_explicit_on_overload_and_drop() {
         let proxy = PlayerProxy {
             shared: Arc::new(Shared::default()),
+            native: crate::av_engine::Native::new(None),
         };
         proxy.load("one").unwrap();
         proxy.set_property("volume", "37").unwrap();
-        let mut first = proxy.stop_for_delete();
+        let mut first = proxy.stop_and_release();
         proxy.load("two").unwrap();
-        let mut second = proxy.stop_for_delete();
+        let mut second = proxy.stop_and_release();
         assert_eq!(proxy.shared.lock().queue.work.len(), 5);
         assert_eq!(first.try_recv(), Err(oneshot::error::TryRecvError::Empty));
         assert_eq!(second.try_recv(), Err(oneshot::error::TryRecvError::Empty));
         assert_eq!(proxy.snapshot().volume, 37.);
         let mut replies: Vec<_> = (0..COMMAND_LIMIT)
-            .map(|_| proxy.stop_for_delete())
+            .map(|_| proxy.stop_and_release())
             .collect();
         assert_eq!(proxy.shared.lock().queue.work.len(), COMMAND_LIMIT + 1);
         assert!(replies.last_mut().unwrap().try_recv().unwrap().is_err());
@@ -1239,6 +1689,7 @@ mod tests {
     fn absolute_seek_defaults_exact_and_preserves_other_native_units() {
         let proxy = PlayerProxy {
             shared: Arc::new(Shared::default()),
+            native: crate::av_engine::Native::new(None),
         };
         proxy.command(&["seek", "3", "absolute"]).unwrap();
         assert!(matches!(
@@ -1267,6 +1718,7 @@ mod tests {
         let shared = Arc::new(Shared::default());
         let proxy = PlayerProxy {
             shared: shared.clone(),
+            native: crate::av_engine::Native::new(None),
         };
         for n in 0..10_000 {
             shared
@@ -1274,7 +1726,7 @@ mod tests {
                 .event(Some(0), PlayerEvent::Error(n.to_string()));
         }
         assert_eq!(shared.lock().events.len(), COMMAND_LIMIT);
-        let mut stopped = proxy.stop_for_delete();
+        let mut stopped = proxy.stop_and_release();
         shared.finish(Some("startup failed".into()));
         assert_eq!(stopped.try_recv().unwrap(), Err("startup failed".into()));
         assert!(proxy.load("x").is_err());
@@ -1288,6 +1740,7 @@ mod tests {
     fn optional_property_failures_are_quiet_without_suppressing_required_controls() {
         let proxy = PlayerProxy {
             shared: Arc::new(Shared::default()),
+            native: crate::av_engine::Native::new(None),
         };
         proxy
             .set_optional_property("sub-border-style", "3")

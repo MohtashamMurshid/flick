@@ -3,6 +3,7 @@
 //! A latest-model mailbox and bounded, coalesced event/result mailboxes keep a
 //! busy directory from growing queues. Native watches are nonrecursive. Only
 //! failed/unavailable watches get periodic polling; startup/focus are explicit.
+use crate::i18n::{tr, trf};
 use flick_core::library::FileLocation;
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::{
@@ -236,7 +237,7 @@ impl LibraryFiles {
         thread::Builder::new()
             .name("flick-library-files".into())
             .spawn(move || run(worker))
-            .map_err(|error| format!("Could not start library file monitoring. {error}"))?;
+            .map_err(|error| trf("Could not start library file monitoring. {0}", &[&error]))?;
         Ok(Self { shared })
     }
 
@@ -355,9 +356,10 @@ impl LibraryFiles {
         let (sender, receiver) = oneshot::channel();
         let mut inbox = self.shared.inbox.lock().unwrap_or_else(|e| e.into_inner());
         if inbox.stopped || inbox.trash.is_some() {
-            let _ = sender.send(Err(
-                "Another file operation is still finishing. Please retry.".into(),
-            ));
+            let _ = sender.send(Err(tr(
+                "Another file operation is still finishing. Please retry.",
+            )
+            .into()));
         } else {
             inbox.trash = Some((ticket, sender));
             self.shared.wake.notify_one();
@@ -484,6 +486,9 @@ struct Work {
     due: HashMap<PathBuf, Instant>,
     order: Vec<PathBuf>,
     cursor: Option<usize>,
+    /// The sweep in progress was restarted by a reconcile, so it runs to
+    /// its end before another restart.
+    restarted: bool,
 }
 
 #[derive(Default)]
@@ -579,7 +584,27 @@ impl ReadyResults {
 impl Work {
     fn full(&mut self) {
         // Repeated focus/errors must not restart a sweep before its tail runs.
-        self.cursor.get_or_insert(0);
+        if self.cursor.is_none() {
+            self.cursor = Some(0);
+            self.restarted = false;
+        }
+    }
+
+    /// An explicit reconcile, after something outside changed (a volume
+    /// came back, the watcher lost events): it restarts a sweep in progress
+    /// once, so paths that sweep already passed, such as a file recovered
+    /// since, are seen again rather than after the whole sweep. A restarted
+    /// sweep then runs to its end, so repeated reconciles can't starve its
+    /// tail.
+    fn restart(&mut self) {
+        match self.cursor {
+            Some(_) if self.restarted => {}
+            Some(_) => {
+                self.cursor = Some(0);
+                self.restarted = true;
+            }
+            None => self.full(),
+        }
     }
     fn queue(&mut self, path: PathBuf, when: Instant) {
         if let Some(existing) = self.due.get_mut(&path) {
@@ -611,6 +636,7 @@ impl Work {
             }
             if *cursor == self.order.len() {
                 self.cursor = None;
+                self.restarted = false;
             }
         }
         batch
@@ -855,7 +881,9 @@ fn run(shared: Arc<Shared>) {
             }
         }
         let focused = focus && focus_sweeps.accept(now);
-        if full || focused {
+        if full {
+            work.restart();
+        } else if focused {
             work.full();
         }
         if watch_error {
@@ -890,7 +918,7 @@ fn run(shared: Arc<Shared>) {
             let result = if is_current(&shared, &path, generation) {
                 prepare_trash(&path, generation)
             } else {
-                Err("This library item changed. Open Delete again.".into())
+                Err(tr("This library item changed. Open Delete again.").into())
             };
             let mut inbox = shared.inbox.lock().unwrap_or_else(|e| e.into_inner());
             if inbox.prepared.len() == 8 {
@@ -906,7 +934,10 @@ fn run(shared: Arc<Shared>) {
             let result = if is_current(&shared, &ticket.path, ticket.generation) {
                 trash_checked(&ticket)
             } else {
-                Err("This library item was removed or imported again. Nothing was moved.".into())
+                Err(
+                    tr("This library item was removed or imported again. Nothing was moved.")
+                        .into(),
+                )
             };
             let _ = sender.send(result);
         }
@@ -1035,7 +1066,7 @@ fn inspect(entry: &mut Entry, mounts: &Mounts, now: Instant) -> Inspection {
     let Some(parent) = path.parent() else {
         return (
             Some(Change::Unavailable(
-                "The file has no local parent folder.".into(),
+                tr("The file has no local parent folder.").into(),
             )),
             None,
             None,
@@ -1072,7 +1103,7 @@ fn inspect(entry: &mut Entry, mounts: &Mounts, now: Instant) -> Inspection {
         Ok(_) => {
             return (
                 Some(Change::Unavailable(
-                    "The file or its volume has changed or is not a regular file.".into(),
+                    tr("The file or its volume has changed or is not a regular file.").into(),
                 )),
                 None,
                 None,
@@ -1103,8 +1134,9 @@ fn inspect(entry: &mut Entry, mounts: &Mounts, now: Instant) -> Inspection {
             }
             entry.missing_since = None;
             return (
-                Some(Change::Unavailable(format!(
-                    "The file is unavailable; its library record is kept. {error}"
+                Some(Change::Unavailable(trf(
+                    "The file is unavailable; its library record is kept. {0}",
+                    &[&error],
                 ))),
                 None,
                 None,
@@ -1185,14 +1217,14 @@ fn readable_absence(path: &Path, parent: &Path, before: Option<&Identity>) -> bo
 }
 
 fn prepare_trash(path: &Path, generation: u64) -> Result<TrashTicket, String> {
-    let metadata =
-        fs::symlink_metadata(path).map_err(|e| format!("This file could not be checked. {e}"))?;
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|e| trf("This file could not be checked. {0}", &[&e]))?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err("Only the selected regular video file can be moved to Trash. Folders and symbolic links are kept.".into());
+        return Err(tr("Only the selected regular video file can be moved to Trash. Folders and symbolic links are kept.").into());
     }
-    let parent = path.parent().ok_or("The file has no parent folder.")?;
+    let parent = path.parent().ok_or(tr("The file has no parent folder."))?;
     let parent =
-        fs::metadata(parent).map_err(|e| format!("The parent folder is unavailable. {e}"))?;
+        fs::metadata(parent).map_err(|e| trf("The parent folder is unavailable. {0}", &[&e]))?;
     Ok(TrashTicket {
         path: path.to_path_buf(),
         generation,
@@ -1204,11 +1236,15 @@ fn prepare_trash(path: &Path, generation: u64) -> Result<TrashTicket, String> {
 fn trash_checked(ticket: &TrashTicket) -> Result<(), String> {
     let fresh = prepare_trash(&ticket.path, ticket.generation)?;
     if fresh.stamp != ticket.stamp || fresh.parent != ticket.parent {
-        return Err("The file changed after Delete was opened. Nothing was moved; open Delete again to check the new file.".into());
+        return Err(tr("The file changed after Delete was opened. Nothing was moved; open Delete again to check the new file.").into());
     }
     // There is intentionally no permanent-delete or cross-volume copy fallback.
-    native_trash(&ticket.path)
-        .map_err(|e| format!("Could not confirm that this file was moved to Trash. {e}"))
+    native_trash(&ticket.path).map_err(|e| {
+        trf(
+            "Could not confirm that this file was moved to Trash. {0}",
+            &[&e],
+        )
+    })
 }
 
 fn native_trash(path: &Path) -> Result<(), String> {
@@ -1221,9 +1257,7 @@ fn native_trash(path: &Path) -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     {
-        linux_trash(path).map_err(|error| format!(
-            "A writable Trash on the same volume is required; no file was copied or permanently deleted. {error}"
-        ))
+        linux_trash(path).map_err(|error| trf("A writable Trash on the same volume is required; no file was copied or permanently deleted. {0}", &[&error]))
     }
     #[cfg(target_os = "windows")]
     {
@@ -1257,7 +1291,7 @@ fn linux_trash(path: &Path) -> io::Result<()> {
                             Ok(()) => candidates.push(data_home.join("Trash")),
                             Err(error) => errors.push(io::Error::new(
                                 error.kind(),
-                                format!("Could not create {}: {error}", data_home.display()),
+                                trf("Could not create {0}: {1}", &[&data_home.display(), &error]),
                             )),
                         }
                     }
@@ -1272,7 +1306,7 @@ fn linux_trash(path: &Path) -> io::Result<()> {
                 Err(error) => {
                     errors.push(io::Error::new(
                         error.kind(),
-                        format!("Could not check {}: {error}", ancestor.display()),
+                        trf("Could not check {0}: {1}", &[&ancestor.display(), &error]),
                     ));
                     break;
                 }
@@ -1307,7 +1341,7 @@ fn linux_trash(path: &Path) -> io::Result<()> {
             .first()
             .map_or(io::ErrorKind::PermissionDenied, io::Error::kind),
         if errors.is_empty() {
-            "No same-volume Trash is available.".into()
+            tr("No same-volume Trash is available.").into()
         } else {
             errors
                 .iter()
@@ -1330,9 +1364,9 @@ fn linux_shared_trash(path: &Path, device: u64, uid: u32) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!(
-                "Shared Trash {} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.",
-                path.display()
+            trf(
+                "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.",
+                &[&path.display()],
             ),
         ));
     }
@@ -1349,9 +1383,9 @@ fn linux_trash_directories(root: &Path, device: u64, uid: u32) -> io::Result<()>
             Err(error) => {
                 return Err(io::Error::new(
                     error.kind(),
-                    format!(
-                        "Could not create Trash directory {}: {error}",
-                        directory.display()
+                    trf(
+                        "Could not create Trash directory {0}: {1}",
+                        &[&directory.display(), &error],
                     ),
                 ));
             }
@@ -1359,18 +1393,18 @@ fn linux_trash_directories(root: &Path, device: u64, uid: u32) -> io::Result<()>
         let metadata = fs::symlink_metadata(&directory).map_err(|error| {
             io::Error::new(
                 error.kind(),
-                format!(
-                    "Could not check Trash directory {}: {error}",
-                    directory.display()
+                trf(
+                    "Could not check Trash directory {0}: {1}",
+                    &[&directory.display(), &error],
                 ),
             )
         })?;
         let reason = if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            Some("must be a directory and cannot be a symbolic link")
+            Some(tr("must be a directory and cannot be a symbolic link"))
         } else if metadata.dev() != device {
-            Some("must be on the video's volume")
+            Some(tr("must be on the video's volume"))
         } else if metadata.uid() != uid {
-            Some("must be owned by you")
+            Some(tr("must be owned by you"))
         } else {
             None
         };
@@ -1380,7 +1414,7 @@ fn linux_trash_directories(root: &Path, device: u64, uid: u32) -> io::Result<()>
         if let Some(reason) = reason {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("Trash directory {} {reason}.", directory.display()),
+                trf("Trash directory {0} {1}.", &[&directory.display(), &reason]),
             ));
         }
     }
@@ -1403,13 +1437,13 @@ fn linux_trash_move(path: &Path, root: &Path, device: u64) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::CrossesDevices,
-            "Trash is on another volume.",
+            tr("Trash is on another volume."),
         ));
     }
     let source = CString::new(path.as_os_str().as_bytes())?;
     let filename = path
         .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "No file name."))?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, tr("No file name.")))?
         .as_bytes();
     // Leave space for a collision suffix and the .trashinfo extension.
     let filename = &filename[..filename.len().min(200)];
@@ -1428,7 +1462,7 @@ fn linux_trash_move(path: &Path, root: &Path, device: u64) -> io::Result<()> {
         .as_secs() as libc::time_t;
     let mut date = std::mem::MaybeUninit::<libc::tm>::uninit();
     if unsafe { libc::localtime_r(&seconds, date.as_mut_ptr()) }.is_null() {
-        return Err(io::Error::other("Could not determine Trash date."));
+        return Err(io::Error::other(tr("Could not determine Trash date.")));
     }
     let date = unsafe { date.assume_init() };
     let info = format!(
@@ -1493,7 +1527,7 @@ fn linux_trash_move(path: &Path, root: &Path, device: u64) -> io::Result<()> {
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "Trash has too many name collisions.",
+        tr("Trash has too many name collisions."),
     ))
 }
 
@@ -2182,24 +2216,40 @@ mod tests {
         fs::write(&recovering, b"generated returned fixture").unwrap();
         worker.reconcile();
         let started = Instant::now();
+        // Starvation is an order: recovery waiting behind the flood of
+        // offline (Unavailable) results. Count those delivered before it,
+        // which doesn't depend on how fast a loaded runner is; the time limit
+        // only stops a hang. The other 9,999 files become Missing once their
+        // folder exists, which is urgent too and shares recovery's lane; on
+        // Windows, whose watcher doesn't see a file made in a new folder,
+        // recovery comes from the reconcile scan among them, in any order.
+        let mut before = 0;
         loop {
             thread::sleep(Duration::from_millis(500));
             let mut recovered = false;
             for result in worker.drain().0 {
-                recovered |= result.path == recovering && result.change == Change::Available;
+                if result.path == recovering && result.change == Change::Available {
+                    recovered = true;
+                } else if !recovered && matches!(result.change, Change::Unavailable(_)) {
+                    before += 1;
+                }
                 seen.insert(result.path.clone());
                 worker.acknowledge(result);
             }
-            assert!(
-                started.elapsed() < Duration::from_secs(3),
-                "recovery starved behind offline startup results"
-            );
             if recovered {
                 break;
             }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "recovery never arrived"
+            );
         }
+        assert!(
+            before < count / 4,
+            "recovery starved behind {before} Unavailable results"
+        );
         eprintln!(
-            "10k offline recovery at 500ms tick: Available delivered in {:?}",
+            "10k offline recovery at 500ms tick: Available delivered in {:?}, after {before} Unavailable results",
             started.elapsed()
         );
         // Finish draining faster to prove the segregated background lane has
@@ -2319,6 +2369,30 @@ mod tests {
         };
         work.full();
         assert_eq!(work.cursor, Some(4321));
+    }
+
+    #[test]
+    fn a_reconcile_restarts_the_active_sweep_once() {
+        let mut work = Work {
+            cursor: Some(4321),
+            ..Work::default()
+        };
+        work.restart();
+        assert_eq!(work.cursor, Some(0));
+        work.cursor = Some(17);
+        work.restart();
+        assert_eq!(work.cursor, Some(17), "a restarted sweep runs to its end");
+        // Once that sweep ends, the next reconcile starts a sweep, which
+        // may be restarted again.
+        work.order = vec![PathBuf::from("/a")];
+        work.cursor = Some(0);
+        assert_eq!(work.batch(Instant::now()), [PathBuf::from("/a")]);
+        assert_eq!(work.cursor, None);
+        work.restart();
+        assert_eq!(work.cursor, Some(0));
+        work.cursor = Some(1);
+        work.restart();
+        assert_eq!(work.cursor, Some(0));
     }
 
     #[test]

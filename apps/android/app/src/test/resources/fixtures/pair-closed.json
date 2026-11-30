@@ -1,0 +1,3 @@
+{
+  "message": "No pairing code is open on that Flick. Open one from its Settings → Remote Libraries, or run `flick-serve pair-code` on that machine."
+}

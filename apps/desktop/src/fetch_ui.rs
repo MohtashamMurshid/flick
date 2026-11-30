@@ -6,9 +6,12 @@ use super::{
     library_ui::{RING_INSET, Wait, checkbox, redraw_when_due},
     *,
 };
+use crate::i18n::{tr, trf};
+use crate::services::{Tool, ToolInstall};
 use flick_core::library::format_bytes;
 use flick_fetch::{
     FetchProgress, FetchSource, FetchStage, FetchUpdate, WebLink, archive::ArchiveItem,
+    ffmpeg::MissingFfmpeg, ytdlp::MissingYtdlp,
 };
 use flick_remote::protocol::{FetchPhase, FetchRow};
 use gpui::{
@@ -25,6 +28,27 @@ pub(super) struct Fetches {
     listing: Option<String>,
     item: Option<ArchiveItem>,
     chosen: HashSet<usize>,
+    /// Installing yt-dlp or FFmpeg for the downloads that need them.
+    tools: ToolsState,
+}
+
+#[derive(Default)]
+enum ToolsState {
+    #[default]
+    Idle,
+    Installing {
+        /// Started from Install yt-dlp, which installs FFmpeg after it
+        /// when needed; otherwise only FFmpeg.
+        ytdlp: bool,
+        /// What is downloading now.
+        tool: Tool,
+        done: u64,
+        total: Option<u64>,
+    },
+    Failed {
+        tool: Tool,
+        error: String,
+    },
 }
 
 impl Fetches {
@@ -92,6 +116,80 @@ enum JobState {
     Failed(String),
 }
 
+impl Job {
+    /// Failed only for want of a program Flick can install: yt-dlp, or
+    /// FFmpeg where yt-dlp's FFmpeg builds have one for this computer.
+    fn needs(&self) -> Option<Tool> {
+        let JobState::Failed(error) = &self.state else {
+            return None;
+        };
+        if MissingYtdlp::matches(error) {
+            Some(Tool::Ytdlp)
+        } else if MissingFfmpeg::matches(error) && flick_fetch::ffmpeg::release_asset().is_some() {
+            Some(Tool::Ffmpeg)
+        } else {
+            None
+        }
+    }
+}
+
+impl Fetches {
+    /// Takes in an install's update. Returns the programs now in place whose
+    /// waiting rows should start again: those this install was for.
+    fn apply_install(&mut self, update: ToolInstall) -> &'static [Tool] {
+        let ytdlp = match self.tools {
+            ToolsState::Installing { ytdlp, .. } => ytdlp,
+            _ => false,
+        };
+        match update {
+            ToolInstall::Progress { tool, done, total } => {
+                self.tools = ToolsState::Installing {
+                    ytdlp: ytdlp || tool == Tool::Ytdlp,
+                    tool,
+                    done,
+                    total,
+                };
+                &[]
+            }
+            ToolInstall::Done => {
+                self.tools = ToolsState::Idle;
+                if ytdlp {
+                    &[Tool::Ytdlp, Tool::Ffmpeg]
+                } else {
+                    &[Tool::Ffmpeg]
+                }
+            }
+            ToolInstall::Failed { tool, error } => {
+                self.tools = ToolsState::Failed { tool, error };
+                // yt-dlp is in place even though FFmpeg isn't: downloads
+                // that need only yt-dlp can go ahead.
+                if ytdlp && tool == Tool::Ffmpeg {
+                    &[Tool::Ytdlp]
+                } else {
+                    &[]
+                }
+            }
+        }
+    }
+
+    /// What installs now for a row that needs `needs`: the program being
+    /// downloaded, its bytes, and its size. Install yt-dlp brings FFmpeg too.
+    fn installing_for(&self, needs: Option<Tool>) -> Option<(Tool, u64, Option<u64>)> {
+        match (&self.tools, needs?) {
+            (
+                &ToolsState::Installing {
+                    ytdlp,
+                    tool,
+                    done,
+                    total,
+                },
+                needs,
+            ) if ytdlp || needs == Tool::Ffmpeg => Some((tool, done, total)),
+            _ => None,
+        }
+    }
+}
+
 impl Flick {
     /// Starts downloading an http(s) link typed into search, then clears the
     /// field. Returns false for any other text.
@@ -130,7 +228,7 @@ impl Flick {
             Some(Ok(link)) => self.download_link(link, cx),
             Some(Err(error)) => self.error = Some(format!("{error:#}")),
             None => self.error = Some(
-                "Copy a magnet link or a video page address first, then choose Paste Link again."
+                tr("Copy a magnet link or a video page address first, then choose Paste Link again.")
                     .into(),
             ),
         }
@@ -189,6 +287,23 @@ impl Flick {
         cx: &mut Context<Self>,
     ) {
         self.show_downloads(cx);
+        // The same link to the same folder again: a failed row tries again
+        // and a running one carries on, rather than a second row.
+        if let Some(job) =
+            self.fetches.jobs.iter().find(|job| {
+                job.source == source && job.folder == folder && job.state != JobState::Done
+            })
+        {
+            let key = job.key;
+            if matches!(job.state, JobState::Failed(_)) {
+                match job.needs() {
+                    Some(tool) => self.install_tool(tool, cx),
+                    None => self.retry_fetch(key, cx),
+                }
+            }
+            cx.notify();
+            return;
+        }
         let (id, state) = self.send_fetch(&source, &folder);
         self.fetches.jobs.insert(
             0,
@@ -252,6 +367,44 @@ impl Flick {
         cx.notify();
     }
 
+    /// Installs yt-dlp, and FFmpeg with it where needed, or only FFmpeg,
+    /// for the downloads that failed without them; they start again once
+    /// the programs are in place.
+    pub(super) fn install_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        if matches!(self.fetches.tools, ToolsState::Installing { .. }) {
+            return;
+        }
+        self.fetches.tools = ToolsState::Installing {
+            ytdlp: tool == Tool::Ytdlp,
+            tool,
+            done: 0,
+            total: None,
+        };
+        let command = match tool {
+            Tool::Ytdlp => ServiceCommand::InstallYtdlp,
+            Tool::Ffmpeg => ServiceCommand::InstallFfmpeg,
+        };
+        if let Err(error) = self.services.send(command) {
+            self.fetches.tools = ToolsState::Failed { tool, error };
+        }
+        cx.notify();
+    }
+
+    pub(super) fn tool_install_event(&mut self, update: ToolInstall, cx: &mut Context<Self>) {
+        let ready = self.fetches.apply_install(update);
+        let waiting: Vec<u64> = self
+            .fetches
+            .jobs
+            .iter()
+            .filter(|job| job.needs().is_some_and(|tool| ready.contains(&tool)))
+            .map(|job| job.key)
+            .collect();
+        for key in waiting {
+            self.retry_fetch(key, cx);
+        }
+        cx.notify();
+    }
+
     fn list_archive(&mut self, identifier: String, cx: &mut Context<Self>) {
         self.show_downloads(cx);
         self.fetches.item = None;
@@ -289,7 +442,7 @@ impl Flick {
                     self.store.data.restore_video(&path);
                     self.library_changed(cx);
                     if let Err(error) = self.store.queue_save() {
-                        self.error = Some(format!("Could not save downloaded video: {error}"));
+                        self.error = Some(trf("Could not save downloaded video: {0}", &[&error]));
                     }
                 }
             }
@@ -344,7 +497,8 @@ impl Flick {
         let t = cx.theme().clone();
         let mut section = v_flex().w_full();
         if self.fetches.listing.is_some() {
-            section = section.child(notice(&t, false, "Reading the Internet Archive item…").mb_4());
+            section =
+                section.child(notice(&t, false, tr("Reading the Internet Archive item…")).mb_4());
         }
         if let Some(item) = &self.fetches.item {
             section = section
@@ -359,7 +513,7 @@ impl Flick {
                 .map(|job| self.fetch_row(job, cx))
                 .collect();
             section = section
-                .child(section_title(&t, "Link Downloads"))
+                .child(section_title(&t, tr("Link Downloads")))
                 .child(group(&t, rows))
                 .child(div().h(px(28.)));
         }
@@ -371,12 +525,33 @@ impl Flick {
         let key = job.key;
         let p = job.progress;
         let waiting = job.wait_shown(cx);
+        let needs = job.needs();
+        let installing = self.fetches.installing_for(needs);
         let (color, bar, detail) = match &job.state {
+            JobState::Failed(_) if let Some((tool, done, total)) = installing => {
+                let mut detail = match tool {
+                    Tool::Ytdlp => tr("Installing yt-dlp…"),
+                    Tool::Ffmpeg => tr("Installing FFmpeg…"),
+                }
+                .to_owned();
+                let bar = match total.filter(|total| *total > 0) {
+                    Some(total) => {
+                        detail.push_str(&format!(
+                            " · {} of {}",
+                            format_bytes(done),
+                            format_bytes(total)
+                        ));
+                        Bar::Fraction((done as f32 / total as f32).min(1.))
+                    }
+                    None => Bar::Waiting,
+                };
+                (t.accent, bar, detail)
+            }
             JobState::Running | JobState::Cancelling => {
                 let detail = if job.state == JobState::Cancelling {
-                    "Cancelling…".to_owned()
+                    tr("Cancelling…").to_owned()
                 } else if job.retrying && p.stage == FetchStage::Starting {
-                    "Retrying…".to_owned()
+                    tr("Retrying…").to_owned()
                 } else {
                     progress_detail(&p, matches!(job.source, FetchSource::Page(_)))
                 };
@@ -387,19 +562,25 @@ impl Flick {
                 rgb(0x30b158),
                 Bar::Fraction(1.),
                 match job.saved.as_slice() {
-                    [path] => format!("Saved to {}", path.display()),
-                    saved => format!(
-                        "Saved {} files to {}",
-                        saved.len(),
-                        saved
-                            .first()
-                            .and_then(|path| path.parent())
-                            .unwrap_or(&job.folder)
-                            .display()
+                    [path] => trf("Saved to {0}", &[&path.display()]),
+                    saved => trf(
+                        "Saved {0} files to {1}",
+                        &[
+                            &saved.len(),
+                            &saved
+                                .first()
+                                .and_then(|path| path.parent())
+                                .unwrap_or(&job.folder)
+                                .display(),
+                        ],
                     ),
                 },
             ),
-            JobState::Failed(_) => (t.danger, Bar::Fraction(0.), "Download failed".to_owned()),
+            JobState::Failed(_) => (
+                t.danger,
+                Bar::Fraction(0.),
+                tr("Download failed").to_owned(),
+            ),
         };
         let playable = job
             .saved
@@ -413,7 +594,8 @@ impl Flick {
             .gap_3()
             .px_3()
             .py_2p5()
-            .child(fetch_icon(&t, failed, color))
+            // While its program installs, the row is working again, not failed.
+            .child(fetch_icon(&t, failed && installing.is_none(), color))
             .child(
                 v_flex()
                     .flex_1()
@@ -437,6 +619,25 @@ impl Flick {
                     )
                     .when_some(
                         match &job.state {
+                            _ if installing.is_some() => None,
+                            JobState::Failed(_) if let Some(needs) = needs => {
+                                Some(match (&self.fetches.tools, needs) {
+                                    (ToolsState::Failed { tool, error }, Tool::Ytdlp)
+                                        if *tool == needs =>
+                                    {
+                                        trf("Could not install yt-dlp: {0}", &[error])
+                                    }
+                                    (ToolsState::Failed { tool, error }, Tool::Ffmpeg)
+                                        if *tool == needs =>
+                                    {
+                                        trf("Could not install FFmpeg: {0}", &[error])
+                                    }
+                                    (_, Tool::Ytdlp) => tr("Video sites need yt-dlp, a free downloader. Flick can install it for you.")
+                                        .to_owned(),
+                                    (_, Tool::Ffmpeg) => tr("This video needs FFmpeg, a free tool, to join its video and audio. Flick can install it for you.")
+                                        .to_owned(),
+                                })
+                            }
                             JobState::Failed(error) => Some(error.clone()),
                             _ => None,
                         },
@@ -454,17 +655,31 @@ impl Flick {
                 d.child(self.button(
                     ("fetch-play", row_key),
                     Some("play"),
-                    "Play",
+                    tr("Play"),
                     false,
                     cx,
                     move |this, w, cx| this.open(path.clone(), this.chosen_by, w, cx),
                 ))
             })
-            .when(failed, |d| {
+            .when_some(needs.filter(|_| installing.is_none()), |d, tool| {
+                let (id, label) = match tool {
+                    Tool::Ytdlp => ("fetch-install-ytdlp", tr("Install yt-dlp")),
+                    Tool::Ffmpeg => ("fetch-install-ffmpeg", tr("Install FFmpeg")),
+                };
+                d.child(self.button(
+                    (id, row_key),
+                    Some("download"),
+                    label,
+                    true,
+                    cx,
+                    move |this, _, cx| this.install_tool(tool, cx),
+                ))
+            })
+            .when(failed && needs.is_none(), |d| {
                 d.child(self.button(
                     ("fetch-retry", row_key),
                     None,
-                    "Try Again",
+                    tr("Try Again"),
                     false,
                     cx,
                     move |this, _, cx| this.retry_fetch(key, cx),
@@ -474,9 +689,9 @@ impl Flick {
                 ("fetch-remove", row_key),
                 "x",
                 if running {
-                    "Cancel download"
+                    tr("Cancel download")
                 } else {
-                    "Remove from list · keep files"
+                    tr("Remove from list · keep files")
                 },
                 cx,
                 move |this, _, cx| {
@@ -577,7 +792,7 @@ impl Flick {
                 d.child(self.button(
                     ElementId::NamedChild(Box::new(key.clone()), "play".into()),
                     Some("play"),
-                    "Play",
+                    tr("Play"),
                     false,
                     cx,
                     move |this, w, cx| {
@@ -590,7 +805,7 @@ impl Flick {
                 d.child(self.icon_button(
                     ElementId::NamedChild(Box::new(key.clone()), "cancel".into()),
                     "x",
-                    "Cancel download",
+                    tr("Cancel download"),
                     cx,
                     move |this, _, cx| {
                         this.remote.fetch_cancel(&this.store.data, &server, id);
@@ -616,10 +831,9 @@ impl Flick {
                 Some("download"),
                 item.title.clone(),
                 Some(
-                    format!(
-                        "{} videos · {} selected · downloads over HTTPS from archive.org",
-                        item.files.len(),
-                        format_bytes(chosen_size)
+                    trf(
+                        "{0} videos · {1} selected · downloads over HTTPS from archive.org",
+                        &[&(item.files.len()), &(format_bytes(chosen_size))],
                     )
                     .into(),
                 ),
@@ -657,9 +871,9 @@ impl Flick {
                                 .child(format!(
                                     "{} · {}",
                                     if file.original {
-                                        "Original"
+                                        tr("Original")
                                     } else {
-                                        "Converted by archive.org"
+                                        tr("Converted by archive.org")
                                     },
                                     file.format
                                 )),
@@ -670,12 +884,17 @@ impl Flick {
                         .text_color(t.muted)
                         .child(file.size.map(format_bytes).unwrap_or_default()),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.fetches.chosen.remove(&index) {
-                        this.fetches.chosen.insert(index);
-                    }
-                    cx.notify();
-                }));
+                .a11y_click(
+                    A11y::new(id.clone(), A11yRole::Toggle, &file.name)
+                        .checked(self.fetches.chosen.contains(&index))
+                        .focus(self.control_handle(&id, cx)),
+                    cx.listener(move |this, _, _, cx| {
+                        if !this.fetches.chosen.remove(&index) {
+                            this.fetches.chosen.insert(index);
+                        }
+                        cx.notify();
+                    }),
+                );
             rows.push(
                 self.focusable(el, &id, None, t.radius, (-RING_INSET, -RING_INSET), cx)
                     .into_any_element(),
@@ -696,12 +915,12 @@ impl Flick {
                 .child(row(
                     &t,
                     Some("folder-open"),
-                    "Save to",
+                    tr("Save to"),
                     None,
                     self.button(
                         "archive-destination",
                         None,
-                        "Choose…",
+                        tr("Choose…"),
                         false,
                         cx,
                         |this, w, cx| this.choose_download_folder(w, cx),
@@ -711,7 +930,7 @@ impl Flick {
                 .into_any_element(),
         );
         v_flex()
-            .child(section_title(&t, "New Download"))
+            .child(section_title(&t, tr("New Download")))
             .child(group(&t, rows))
             .child(
                 h_flex()
@@ -721,7 +940,7 @@ impl Flick {
                     .child(self.button(
                         "archive-cancel",
                         None,
-                        "Cancel",
+                        tr("Cancel"),
                         false,
                         cx,
                         |this, _, cx| {
@@ -732,7 +951,7 @@ impl Flick {
                     .child(self.button(
                         "archive-confirm",
                         Some("download"),
-                        "Download Selected",
+                        tr("Download Selected"),
                         true,
                         cx,
                         |this, _, cx| this.download_archive(cx),
@@ -855,13 +1074,13 @@ const DASH_GAP: f32 = 4.;
 fn progress_detail(p: &FetchProgress, page: bool) -> String {
     let mut parts = Vec::new();
     if p.file_count > 1 {
-        parts.push(format!("File {} of {}", p.file_index, p.file_count));
+        parts.push(trf("File {0} of {1}", &[&p.file_index, &p.file_count]));
     }
     match p.stage {
-        FetchStage::Starting if page => parts.push("Starting yt-dlp…".into()),
-        FetchStage::Starting => parts.push("Connecting…".into()),
-        FetchStage::Processing => parts.push("Processing…".into()),
-        FetchStage::Verifying => parts.push("Verifying…".into()),
+        FetchStage::Starting if page => parts.push(tr("Starting yt-dlp…").into()),
+        FetchStage::Starting => parts.push(tr("Connecting…").into()),
+        FetchStage::Processing => parts.push(tr("Processing…").into()),
+        FetchStage::Verifying => parts.push(tr("Verifying…").into()),
         FetchStage::Downloading => {
             parts.push(match p.total_bytes {
                 Some(total) => format!(
@@ -875,7 +1094,7 @@ fn progress_detail(p: &FetchProgress, page: bool) -> String {
                 parts.push(format!("{}/s", format_bytes(speed)));
             }
             if let Some(eta) = p.eta_seconds {
-                parts.push(format!("{} left", format_time(eta as f64)));
+                parts.push(trf("{0} left", &[&format_time(eta as f64)]));
             }
         }
     }
@@ -895,8 +1114,8 @@ enum FetchTone {
 /// no percentage), and detail line.
 fn remote_fetch_detail(fetch: &FetchRow, machine: &str) -> (FetchTone, Option<f32>, String) {
     match fetch.phase {
-        FetchPhase::Resolving => (FetchTone::Active, None, "Starting…".into()),
-        FetchPhase::Merging => (FetchTone::Active, None, "Processing…".into()),
+        FetchPhase::Resolving => (FetchTone::Active, None, tr("Starting…").into()),
+        FetchPhase::Merging => (FetchTone::Active, None, tr("Processing…").into()),
         FetchPhase::Downloading => {
             let fraction = fetch
                 .total_bytes
@@ -919,18 +1138,109 @@ fn remote_fetch_detail(fetch: &FetchRow, machine: &str) -> (FetchTone, Option<f3
             FetchTone::Done,
             Some(1.),
             match fetch.saved.len() {
-                0 | 1 => format!("Saved on {machine}"),
-                count => format!("Saved {count} files on {machine}"),
+                0 | 1 => trf("Saved on {0}", &[&machine]),
+                count => trf("Saved {0} files on {1}", &[&count, &machine]),
             },
         ),
-        FetchPhase::Failed => (FetchTone::Failed, Some(0.), "Download failed".into()),
-        FetchPhase::Cancelled => (FetchTone::Quiet, Some(0.), "Cancelled".into()),
+        FetchPhase::Failed => (FetchTone::Failed, Some(0.), tr("Download failed").into()),
+        FetchPhase::Cancelled => (FetchTone::Quiet, Some(0.), tr("Cancelled").into()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows that failed for want of yt-dlp or FFmpeg show the install that
+    /// serves them, by the program being fetched, and start again once their
+    /// program is in place.
+    #[test]
+    fn rows_waiting_for_a_program_follow_its_install() {
+        let job = |error: String| Job {
+            id: 1,
+            key: 1,
+            title: "clip".into(),
+            source: FetchSource::Page("https://www.youtube.com/watch?v=x".into()),
+            folder: PathBuf::from("/downloads"),
+            progress: FetchProgress::default(),
+            saved: Vec::new(),
+            state: JobState::Failed(error),
+            removal_epoch: 0,
+            retrying: false,
+            waiting: Default::default(),
+            last_fraction: None,
+        };
+        assert_eq!(job(MissingYtdlp.to_string()).needs(), Some(Tool::Ytdlp));
+        // Only where Flick can install FFmpeg; the macOS app carries it.
+        assert_eq!(
+            job(MissingFfmpeg.to_string()).needs(),
+            flick_fetch::ffmpeg::release_asset().map(|_| Tool::Ffmpeg)
+        );
+        assert_eq!(
+            job("yt-dlp: Requested format is not available".into()).needs(),
+            None
+        );
+
+        let mut fetches = Fetches::default();
+        let installing = |ytdlp, tool| ToolsState::Installing {
+            ytdlp,
+            tool,
+            done: 0,
+            total: None,
+        };
+        // Install yt-dlp serves both kinds of row, and names FFmpeg while
+        // fetching it.
+        fetches.tools = installing(true, Tool::Ytdlp);
+        assert_eq!(
+            fetches.installing_for(Some(Tool::Ytdlp)),
+            Some((Tool::Ytdlp, 0, None))
+        );
+        assert_eq!(fetches.installing_for(None), None);
+        let progress = ToolInstall::Progress {
+            tool: Tool::Ffmpeg,
+            done: 5,
+            total: Some(10),
+        };
+        assert!(fetches.apply_install(progress).is_empty());
+        for needs in [Tool::Ytdlp, Tool::Ffmpeg] {
+            assert_eq!(
+                fetches.installing_for(Some(needs)),
+                Some((Tool::Ffmpeg, 5, Some(10)))
+            );
+        }
+        assert_eq!(
+            fetches.apply_install(ToolInstall::Done),
+            [Tool::Ytdlp, Tool::Ffmpeg]
+        );
+        assert!(matches!(fetches.tools, ToolsState::Idle));
+
+        // Install FFmpeg alone leaves rows waiting for yt-dlp as they are.
+        fetches.tools = installing(false, Tool::Ffmpeg);
+        assert_eq!(fetches.installing_for(Some(Tool::Ytdlp)), None);
+        assert!(fetches.installing_for(Some(Tool::Ffmpeg)).is_some());
+        assert_eq!(fetches.apply_install(ToolInstall::Done), [Tool::Ffmpeg]);
+
+        // FFmpeg failing after yt-dlp: rows that need only yt-dlp go ahead.
+        fetches.tools = installing(true, Tool::Ffmpeg);
+        let failed = ToolInstall::Failed {
+            tool: Tool::Ffmpeg,
+            error: "checksum".into(),
+        };
+        assert_eq!(fetches.apply_install(failed), [Tool::Ytdlp]);
+        assert!(matches!(
+            fetches.tools,
+            ToolsState::Failed {
+                tool: Tool::Ffmpeg,
+                ..
+            }
+        ));
+        fetches.tools = installing(true, Tool::Ytdlp);
+        let failed = ToolInstall::Failed {
+            tool: Tool::Ytdlp,
+            error: "offline".into(),
+        };
+        assert!(fetches.apply_install(failed).is_empty());
+    }
 
     #[test]
     fn remote_fetch_rows_describe_each_phase() {

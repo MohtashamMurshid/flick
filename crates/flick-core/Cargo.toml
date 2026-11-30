@@ -10,6 +10,10 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+encoding_rs.workspace = true
+pathdiff.workspace = true
+percent-encoding.workspace = true
+roxmltree.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

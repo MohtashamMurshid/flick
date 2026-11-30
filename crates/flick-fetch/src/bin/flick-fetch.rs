@@ -2,7 +2,7 @@
 //! files over HTTPS, using the same adapter as the desktop. No GUI or libmpv.
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use flick_fetch::{self as fetch, FetchUpdate, WebLink, archive, ytdlp::Tools};
 use serde::Serialize;
 use std::{io::Write, path::PathBuf};
@@ -23,6 +23,9 @@ struct Args {
 enum Command {
     /// Show the yt-dlp and FFmpeg that page downloads would use.
     Tools,
+    /// Install yt-dlp or FFmpeg into Flick's tools folder as the desktop app
+    /// does (`FLICK_DATA_DIR` picks the data folder), printing the path.
+    Install { program: Program },
     /// List an Internet Archive item's video files and default selection.
     Archive { identifier: String },
     /// Download a link into a folder, printing one JSON update per line.
@@ -33,6 +36,14 @@ enum Command {
         #[arg(long)]
         dest: PathBuf,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Program {
+    #[value(name = "yt-dlp")]
+    Ytdlp,
+    #[value(name = "ffmpeg")]
+    Ffmpeg,
 }
 
 #[tokio::main(worker_threads = 2)]
@@ -49,6 +60,25 @@ async fn main() -> Result<()> {
         Command::Tools => {
             let tools = Tools::discover()?;
             print(&serde_json::json!({"yt_dlp": tools.ytdlp, "ffmpeg": tools.ffmpeg}))
+        }
+        Command::Install { program } => {
+            let cancel = CancellationToken::new();
+            // A line per tenth downloaded, on stderr.
+            let mut tenth = None;
+            let progress = |done: u64, total: Option<u64>| {
+                let now = total
+                    .filter(|total| *total > 0)
+                    .map(|total| done * 10 / total);
+                if now.is_some() && now != tenth {
+                    tenth = now;
+                    eprintln!("{done} of {} bytes", total.unwrap_or_default());
+                }
+            };
+            let path = match program {
+                Program::Ytdlp => fetch::ytdlp::install(&cancel, progress).await?,
+                Program::Ffmpeg => fetch::ffmpeg::install(&cancel, progress).await?,
+            };
+            print(&serde_json::json!({ "installed": path }))
         }
         Command::Archive { identifier } => print(&archive::resolve(&identifier).await?),
         Command::Get { link, dest } => {

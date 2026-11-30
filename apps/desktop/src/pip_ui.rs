@@ -9,16 +9,18 @@
 //! its frames and asks it to render at this window's size.
 
 use super::*;
+use crate::i18n::{tr, trf};
 use crate::motion::{self, Fade};
 use gpui::{
-    App, WeakEntity, WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
-    point, size,
+    App, WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowHandle,
+    WindowKind, WindowOptions, point, size,
 };
 
 const PIP_SIZE: (f32, f32) = (480., 270.);
 const PIP_MARGIN: f32 = 24.;
 
 pub(super) struct PipView {
+    a11y: crate::a11y::Tree,
     flick: WeakEntity<Flick>,
     focus: FocusHandle,
     /// The hover controls and their dimmer; reverses from where it is when
@@ -60,7 +62,18 @@ impl Flick {
             display_id: display.as_ref().map(|display| display.id()),
             window_min_size: Some(size(px(240.), px(135.))),
             window_decorations: Some(WindowDecorations::Client),
+            // On Wayland the video is a sub-surface beneath this window
+            // (see `wayland_video`), which shows through only where a
+            // transparent window paints nothing, even with server-side
+            // decorations.
+            window_background: if cfg!(target_os = "linux") {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
             app_id: Some("flick".into()),
+            #[cfg(windows)]
+            show: false,
             ..Default::default()
         };
         let flick = cx.entity().downgrade();
@@ -75,9 +88,22 @@ impl Flick {
                 match opened {
                     // The main window's placeholder already says where
                     // the video went.
-                    Ok(handle) => this.pip = Some(handle),
+                    Ok(handle) => {
+                        this.pip = Some(handle);
+                        let native = this.native_video.clone();
+                        let _ = handle.update(cx, |_, window, _| {
+                            if let Some(native) = native {
+                                native.attach(window);
+                            }
+                            #[cfg(windows)]
+                            window.activate_window();
+                        });
+                    }
                     Err(error) => {
-                        this.error = Some(format!("Picture in picture could not open. {error:#}"));
+                        this.error = Some(trf(
+                            "Picture in picture could not open. {0}",
+                            &[&format_args!("{:#}", error)],
+                        ));
                     }
                 }
                 cx.notify();
@@ -94,7 +120,13 @@ impl Flick {
         // updating that window, when it cannot be updated again, so remove
         // it once the event is handled. Frames shared with the window leave
         // its sprite atlas with it.
+        // The video goes back to the main window before its window closes.
+        let native = self.native_video.clone();
+        let main = self.main_window;
         App::defer(cx, move |cx| {
+            if let (Some(native), Some(main)) = (native, main) {
+                let _ = main.update(cx, |_, window, _| native.attach(window));
+            }
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         });
         if restore && self.source().is_some() {
@@ -137,9 +169,27 @@ impl PipView {
             cx.observe(&flick, |_, _, cx| cx.notify()).detach();
         }
         window.set_window_title("Picture in Picture — Flick");
+        // Windows destroys a window's child windows with it, the video's
+        // and libmpv's among them, so the video goes back to the main
+        // window first, however this one is closed.
+        #[cfg(target_os = "windows")]
+        {
+            let flick = flick.clone();
+            window.on_window_should_close(cx, move |_, cx| {
+                let held = flick.upgrade().map(|flick| {
+                    let flick = flick.read(cx);
+                    (flick.native_video.clone(), flick.main_window)
+                });
+                if let Some((Some(native), Some(main))) = held {
+                    let _ = main.update(cx, |_, window, _| native.attach(window));
+                }
+                true
+            });
+        }
         let focus = cx.focus_handle();
         focus.focus(window);
         Self {
+            a11y: Default::default(),
             flick,
             focus,
             chrome: Fade::at(0.),
@@ -155,7 +205,9 @@ impl PipView {
 
 impl Render for PipView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (frame, playing, title, mut buffering) = self
+        self.a11y.begin(window, cx);
+        let covered = if self.chrome.visible() { 48. } else { 0. };
+        let (frame, playing, title, mut buffering, native, subtitles) = self
             .flick
             .upgrade()
             .map(|flick| {
@@ -165,9 +217,14 @@ impl Render for PipView {
                     flick.playing(),
                     flick.source().map(Source::title).unwrap_or_default(),
                     flick.buffering_fade.clone(),
+                    flick
+                        .native_video
+                        .clone()
+                        .filter(|_| flick.native_picture_shown()),
+                    flick.subtitle_overlay(covered),
                 )
             })
-            .unwrap_or_else(|| (None, false, String::new(), Fade::at(0.)));
+            .unwrap_or_else(|| (None, false, String::new(), Fade::at(0.), None, None));
         let t = cx.theme().clone();
         // Reduce motion turned on mid-fade lands both fades where they are
         // heading, on this render.
@@ -181,7 +238,8 @@ impl Render for PipView {
         let buffering = buffering.frame(window);
         // On their way out the controls are inert: no clicks, hovers, or
         // tooltips. A press then moves the window, as it does elsewhere.
-        let live = self.chrome.target() > 0.;
+        let accessible = crate::announce::screen_reader_active();
+        let live = accessible || self.chrome.target() > 0.;
         let control = |id: &'static str, name: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -203,7 +261,23 @@ impl Render for PipView {
             .id("pip")
             .relative()
             .size_full()
-            .bg(rgb(0x000000))
+            // Over a picture on the GPU layer, nothing opaque is painted.
+            .when(native.is_none(), |d| d.bg(rgb(0x000000)))
+            .when_some(native, |d, native| {
+                let flick = self.flick.clone();
+                d.child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            if let Some(flick) = flick.upgrade() {
+                                flick.read(cx).place_native_picture(&native, bounds, window);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
             .font_family(t.font.clone())
             .text_color(rgb(0xffffff))
             .track_focus(&self.focus)
@@ -241,12 +315,13 @@ impl Render for PipView {
                 cx.stop_propagation();
             }))
             .when_some(frame, |d, frame| d.child(frame))
+            .children(subtitles)
             .when(buffering > 0., |d| {
                 d.child(h_flex().absolute().inset_0().justify_center().child(
                     player_ui::buffering_pill(&t, "pip-buffering-spinner", 12.).opacity(buffering),
                 ))
             })
-            .when(self.chrome.visible(), |d| {
+            .when(accessible || self.chrome.visible(), |d| {
                 d.child(
                     v_flex()
                         .absolute()
@@ -254,7 +329,7 @@ impl Render for PipView {
                         .justify_between()
                         .p_2()
                         .bg(rgba(0x00000040))
-                        .opacity(chrome)
+                        .opacity(if accessible { 1. } else { chrome })
                         .child(
                             h_flex()
                                 .gap_2()
@@ -268,16 +343,20 @@ impl Render for PipView {
                                         .child(title),
                                 )
                                 .child(
-                                    control("pip-return", "maximize", "Back to Flick (Esc)").when(
-                                        live,
-                                        |d| {
-                                            d.on_click(cx.listener(|this, _, _, cx| {
-                                                this.flick(cx, |flick, cx| {
-                                                    flick.close_pip(true, cx)
-                                                })
-                                            }))
-                                        },
-                                    ),
+                                    control("pip-return", "maximize", tr("Back to Flick (Esc)"))
+                                        .when(live, |d| {
+                                            d.a11y_click(
+                                                A11y::button(
+                                                    "pip-return",
+                                                    tr("Back to Flick (Esc)"),
+                                                ),
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.flick(cx, |flick, cx| {
+                                                        flick.close_pip(true, cx)
+                                                    })
+                                                }),
+                                            )
+                                        }),
                                 ),
                         )
                         .child(
@@ -286,17 +365,29 @@ impl Render for PipView {
                                     "pip-play",
                                     if playing { "pause" } else { "play" },
                                     if playing {
-                                        "Pause (Space)"
+                                        tr("Pause (Space)")
                                     } else {
-                                        "Play (Space)"
+                                        tr("Play (Space)")
                                     },
                                 )
                                 .when(live, |d| {
-                                    d.on_click(cx.listener(|this, _, _, cx| {
-                                        this.flick(cx, |flick, cx| {
-                                            flick.command(&["cycle", "pause"], cx);
-                                        })
-                                    }))
+                                    // A button named for what it does, as
+                                    // in the player's controls.
+                                    d.a11y_click(
+                                        A11y::button(
+                                            "pip-play",
+                                            if playing {
+                                                tr("Pause (Space)")
+                                            } else {
+                                                tr("Play (Space)")
+                                            },
+                                        ),
+                                        cx.listener(|this, _, _, cx| {
+                                            this.flick(cx, |flick, cx| {
+                                                flick.command(&["cycle", "pause"], cx);
+                                            })
+                                        }),
+                                    )
                                 }),
                             ),
                         ),

@@ -1,0 +1,245 @@
+name: iOS and tvOS simulators
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/ios/**'
+      - 'crates/flick-remote/src/protocol.rs'
+      - 'crates/flick-remote/src/server.rs'
+      - 'crates/flick-remote/src/hls.rs'
+      - 'apps/serve/**'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'apps/ios/**'
+      - 'crates/flick-remote/src/protocol.rs'
+      - 'crates/flick-remote/src/server.rs'
+      - 'crates/flick-remote/src/hls.rs'
+      - 'apps/serve/**'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    name: Build and test Flick for iOS
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build for the simulator
+        run: |
+          xcodebuild -version
+          xcodebuild -project apps/ios/Flick.xcodeproj -scheme Flick \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData build
+
+      - name: Run unit tests on an iPhone simulator
+        run: |
+          device=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime, group in reversed(list(devices.items())):
+              if ".iOS-" in runtime:
+                  for device in group:
+                      if device["name"].startswith("iPhone") and device["isAvailable"]:
+                          print(device["udid"])
+                          sys.exit()
+          sys.exit("No available iPhone simulator")
+          ')
+          xcodebuild -project apps/ios/Flick.xcodeproj -scheme Flick \
+            -destination "platform=iOS Simulator,id=$device" \
+            -derivedDataPath build/DerivedData -parallel-testing-enabled NO test
+
+  tvos:
+    name: Build and test Flick for Apple TV
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build for the tvOS simulator
+        run: |
+          xcodebuild -version
+          xcodebuild -project apps/ios/Flick.xcodeproj -scheme FlickTV \
+            -destination 'generic/platform=tvOS Simulator' \
+            -derivedDataPath build/DerivedData build
+
+      - name: Run unit tests on an Apple TV simulator
+        run: |
+          apple_tv() {
+            xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime, group in reversed(list(devices.items())):
+              if ".tvOS-" in runtime:
+                  for device in group:
+                      if device["name"].startswith("Apple TV") and device["isAvailable"]:
+                          print(device["udid"])
+                          sys.exit()
+          '
+          }
+          device=$(apple_tv)
+          if [ -z "$device" ]; then
+            # Some runner images ship without a tvOS simulator runtime.
+            xcodebuild -downloadPlatform tvOS
+            device=$(apple_tv)
+          fi
+          if [ -z "$device" ]; then
+            runtime=$(xcrun simctl list runtimes available --json | python3 -c '
+          import json, sys
+          runtimes = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "tvOS"]
+          print(runtimes[-1]["identifier"] if runtimes else "")
+          ')
+            type=$(xcrun simctl list devicetypes --json | python3 -c '
+          import json, sys
+          types = [t for t in json.load(sys.stdin)["devicetypes"]
+                   if t["name"].startswith("Apple TV 4K") and "1080p" not in t["name"]]
+          print(types[0]["identifier"] if types else "")
+          ')
+            test -n "$runtime" && test -n "$type" || { echo "No tvOS simulator runtime"; exit 1; }
+            device=$(xcrun simctl create "Apple TV" "$type" "$runtime")
+          fi
+          xcodebuild -project apps/ios/Flick.xcodeproj -scheme FlickTV \
+            -destination "platform=tvOS Simulator,id=$device" \
+            -derivedDataPath build/DerivedData -parallel-testing-enabled NO test
+
+  # Drives the real apps through pairing with a loopback flick-serve,
+  # browsing its library, and playing a generated video: the iPhone app with
+  # touches, the Apple TV app with the Siri Remote. Both play muted
+  # (FLICK_AUDIO=null). Screenshots from each step are uploaded.
+  playback:
+    name: Play from a local server on iPhone and Apple TV simulators
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install FFmpeg
+        run: brew install ffmpeg
+
+      - name: Generate the library and start flick-serve
+        run: |
+          media="$RUNNER_TEMP/media"
+          mkdir -p "$media"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=640x360:rate=30' \
+            -f lavfi -i 'anullsrc=channel_layout=mono:sample_rate=48000' -t 24 \
+            -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart "$media/Flick Test S01E02.mp4"
+          cp "$media/Flick Test S01E02.mp4" "$media/Generated Film.mp4"
+          # The iPhone test leaves S01E02 watched to its end on the server;
+          # the Apple TV test plays this one from the start.
+          cp "$media/Flick Test S01E02.mp4" "$media/Flick Test S01E03.mp4"
+          printf '1\n00:00:00,500 --> 00:00:20,000\nFlick sidecar subtitle\n' \
+            > "$media/Flick Test S01E02.en.srt"
+          CARGO_INCREMENTAL=0 cargo build -p flick-serve
+          state="$RUNNER_TEMP/serve-state"
+          target/debug/flick-serve --bind 127.0.0.1:0 --folder "$media" --name 'Flick Simulator Check' \
+            --no-wake-info --state-dir "$state" --pair-code > "$RUNNER_TEMP/serve.json" 2> "$RUNNER_TEMP/serve.log" &
+          for _ in $(seq 100); do
+            [ -s "$RUNNER_TEMP/serve.json" ] && break
+            sleep 0.2
+          done
+          address=$(head -n 1 "$RUNNER_TEMP/serve.json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["listen"])')
+          echo "FLICK_SERVE_STATE=$state" >> "$GITHUB_ENV"
+          echo "FLICK_UI_ADDRESS=$address" >> "$GITHUB_ENV"
+          echo "Serving on $address"
+
+      - name: Play on an iPhone simulator
+        run: |
+          device=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime, group in reversed(list(devices.items())):
+              if ".iOS-" in runtime:
+                  for device in group:
+                      if device["name"].startswith("iPhone") and device["isAvailable"]:
+                          print(device["udid"])
+                          sys.exit()
+          sys.exit("No available iPhone simulator")
+          ')
+          xcodebuild -project apps/ios/Flick.xcodeproj -scheme FlickPlayback \
+            -destination "platform=iOS Simulator,id=$device" \
+            -derivedDataPath build/DerivedData build-for-testing
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/DerivedData/Build/Products/Debug-iphonesimulator/Flick.app
+          container=$(xcrun simctl get_app_container "$device" org.flickplayer.ios data)
+          mkdir -p "$container/Documents/Videos"
+          cp "$RUNNER_TEMP/media/Generated Film.mp4" "$container/Documents/Videos/Local Test.mp4"
+          code=$(target/debug/flick-serve --state-dir "$FLICK_SERVE_STATE" pair-code | python3 -c 'import json, sys; print(json.load(sys.stdin)["pair_code"])')
+          TEST_RUNNER_FLICK_UI_ADDRESS="$FLICK_UI_ADDRESS" TEST_RUNNER_FLICK_UI_CODE="$code" \
+            xcodebuild -project apps/ios/Flick.xcodeproj -scheme FlickPlayback \
+              -destination "platform=iOS Simulator,id=$device" \
+              -derivedDataPath build/DerivedData -parallel-testing-enabled NO \
+              -resultBundlePath "$RUNNER_TEMP/results/iphone.xcresult" test-without-building
+
+      - name: Play on an Apple TV simulator
+        if: ${{ !cancelled() }}
+        run: |
+          apple_tv() {
+            xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime, group in reversed(list(devices.items())):
+              if ".tvOS-" in runtime:
+                  for device in group:
+                      if device["name"].startswith("Apple TV") and device["isAvailable"]:
+                          print(device["udid"])
+                          sys.exit()
+          '
+          }
+          device=$(apple_tv)
+          if [ -z "$device" ]; then
+            # Some runner images ship without a tvOS simulator runtime.
+            xcodebuild -downloadPlatform tvOS
+            device=$(apple_tv)
+          fi
+          test -n "$device" || { echo "No Apple TV simulator"; exit 1; }
+          code=$(target/debug/flick-serve --state-dir "$FLICK_SERVE_STATE" pair-code | python3 -c 'import json, sys; print(json.load(sys.stdin)["pair_code"])')
+          TEST_RUNNER_FLICK_UI_ADDRESS="$FLICK_UI_ADDRESS" TEST_RUNNER_FLICK_UI_CODE="$code" \
+            xcodebuild -project apps/ios/Flick.xcodeproj -scheme FlickTVPlayback \
+              -destination "platform=tvOS Simulator,id=$device" \
+              -derivedDataPath build/DerivedData -parallel-testing-enabled NO \
+              -resultBundlePath "$RUNNER_TEMP/results/apple-tv.xcresult" test
+
+      - name: Export screenshots
+        if: ${{ !cancelled() }}
+        run: |
+          for result in "$RUNNER_TEMP"/results/*.xcresult; do
+            [ -e "$result" ] || continue
+            name=$(basename "$result" .xcresult)
+            mkdir -p "$RUNNER_TEMP/screenshots/$name"
+            xcrun xcresulttool export attachments --path "$result" \
+              --output-path "$RUNNER_TEMP/screenshots/$name" || true
+          done
+          cp "$RUNNER_TEMP/serve.log" "$RUNNER_TEMP/screenshots/" 2> /dev/null || true
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: simulator-playback
+          path: |
+            ${{ runner.temp }}/screenshots
+            ${{ runner.temp }}/results
+          if-no-files-found: warn
+          retention-days: 14

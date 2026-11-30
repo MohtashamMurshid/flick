@@ -15,11 +15,15 @@ To run it again, open **Settings**, find **Setup**, and choose **Set Up Again…
 
 A Flick that already had a library or a paired server before setup existed opens to its library as before.
 
+## Languages
+
+Flick follows your system's preferred language and uses English when no translation is available. To choose a language yourself, go to **Settings → Appearance → Language** and restart Flick. Flick has 86 languages: English, Spanish (Spain and Latin America), French, German, Portuguese (Brazil and Portugal), Italian, Dutch, Catalan, Valencian, Basque, Galician, Asturian, Aragonese, Occitan, Corsican, Friulian, Walloon, Swedish, Danish, Norwegian (Bokmål and Nynorsk), Icelandic, Finnish, Estonian, Latvian, Lithuanian, West Frisian, Irish, Welsh, Polish, Czech, Slovak, Slovenian, Croatian, Bosnian, Serbian, Macedonian, Bulgarian, Romanian, Hungarian, Albanian, Greek, Turkish, Russian, Ukrainian, Belarusian, Kazakh, Uzbek, Azerbaijani, Georgian, Armenian, Arabic, Hebrew, Persian, Urdu, Kashmiri, Uyghur, Hindi, Bengali, Marathi, Maithili, Bodo, Gujarati, Punjabi, Assamese, Nepali, Kannada, Malayalam, Tamil, Telugu, Sinhala, Thai, Khmer, Vietnamese, Malay, Indonesian, Filipino, Simplified and Traditional Chinese, Japanese, Korean, Swahili, Afrikaans, and Amharic. Beyond the first eleven, the translations were drafted by machine translation and reviewed by sampling, so some wording may read oddly; corrections are welcome. In Arabic, Hebrew, Persian, Urdu, Kashmiri, and Uyghur, the window is mirrored: the sidebar, toolbars, panels, and window buttons read from the right, while the player's controls and timeline stay left to right, as time runs.
+
 ## The library
 
-Flick opens to your library, with Continue Watching, All Videos, Shows, History, and Downloads. An empty library shows a welcome page with **Open Video…**, **Add Folder…**, and **Paste Link**. Afterward, Flick opens to **Home**, with Continue Watching and Recently Added.
+Flick opens to your library, with Continue Watching, All Videos, Shows, Music, History, and Downloads. An empty library shows a welcome page with **Open File…**, **Add Folder…**, and **Paste Link**. Afterward, Flick opens to **Home**, with Continue Watching and Recently Added.
 
-Use **Add Videos…** or **Add Folder…** to build the library, or drop files and folders into it. Media files are read in place. Click a video to play or continue it. The back arrow returns to the library and pauses playback. Passing a local path on the command line opens that video directly.
+Use **Add Files…** or **Add Folder…** to build the library, or drop files and folders into it. Media files are read in place. Click a video to play or continue it. The back arrow returns to the library and pauses playback. Passing a local path on the command line opens that file directly.
 
 **Shows** groups episodes named like `Show S01E02`, `Show 1x02`, or `Show/Season 1/02`, and the next episode starts after a short countdown.
 
@@ -27,11 +31,38 @@ Type in the search field to filter local videos. Press Enter for download result
 
 The Linux file picker uses the desktop portal. Drag and drop and command-line paths still work when no portal service is running.
 
+## Network
+
+Open **Network** under **Library** in the sidebar.
+
+- **Media Servers** finds UPnP and DLNA servers on your local network. Choose a server, browse its folders, then choose a video or song to stream. **Search Again** looks for servers that have joined the network.
+- **Shared Folders** finds hosts that advertise SMB, AFP, NFS, WebDAV, or SFTP. **Connect** hands the address to your system. After the share mounts, add it to your library like any other folder.
+- **Internet Radio** shows popular stations from Radio Browser. Search by station name or choose a station to listen. Use **Favorite** to save a station and keep it at the top of the list.
+- **Podcasts** searches the iTunes directory. Choose **Subscribe** to save a feed. Clear the search to see your subscriptions, choose a podcast to open its episodes, then choose an episode to stream.
+
+### Music and tags
+
+Choose **Add Files…** or **Add Folder…**, or drop audio files into the library. Flick reads embedded tags and uses JPEG and PNG covers when available. Songs appear under **Music** and stay out of All Videos, Shows, and Continue Watching.
+
+- **Albums** shows covers with album and artist names. Choose a cover to start from the first track.
+- **Artists** lists credited album artists. Choose one to see their albums.
+- **Songs** lists title, artist, album, and duration. Click a column heading to sort by it, and click it again to reverse the order. Choose a song to start there in its album queue.
+
+Search on the Music page by title, artist, or album. Albums play in disc and track order without a gap: the next song in the queue, when it is a song on this computer, opens before the current one ends, and the sound plays straight on from one to the other, as live albums and DJ mixes need. Repeat one, an A–B loop, recording, and a sleep timer set for the end of the song keep the gap, since playback stops or turns back there.
+
+Right-click a song or a video and choose **Edit Tags…**. Edit the title, artist, album, album artist, year, genre, track number, or comment and choose **Save**. Clear a field to remove its tag. Tag writing depends on the format and the file's permissions. Copy a torrent file outside its download folder before editing its tags.
+
+### Playlists
+
+Open a local M3U, M3U8, PLS, XSPF, ASX, WPL, or CUE file through **Open File…**, drop it into Flick, or pass its path on the command line. The playlist fills the queue and starts at its first entry. Relative paths are based on the playlist's folder, and supported network URLs play as streams.
+
+In the player, open **Queue → Save Playlist…** to export the current order as M3U8. CUE playback seeks to each entry's start and advances when the player observes its end. The timeline shows the position in the underlying file, and a cut can land slightly after the cue point. M3U8 stores file and stream locations, titles, and durations. CUE start and end times are lost on export.
+
 ## Playback
 
-Flick plays video inside its window with libmpv: play and pause, seeking, volume and mute, playback speed, frame stepping, chapters, an A–B loop, repeat, a queue, screenshots, fullscreen, picture in picture, audio and subtitle tracks with their delays, external subtitle and audio files, and resume positions. Playback controls appear after media loads. While a video plays, its controls hide after 2.5 seconds without pointer movement, and subtitles move above the controls whenever they show. Turn hiding off in **Settings → Playback**. [IINA parity](IINA_PARITY.md) compares the player with IINA's.
+Flick’s player supports play and pause, seeking, volume and mute, playback speed, frame stepping, chapters, an A–B loop, repeat, a queue, screenshots, fullscreen, picture in picture, audio and subtitle tracks with their delays, external subtitle and audio files, and resume positions. Playback controls appear after media loads. While a video plays, its controls hide after 2.5 seconds without pointer movement, and subtitles move above the controls whenever they show. Turn hiding off in **Settings → Playback**. [IINA parity](IINA_PARITY.md) and [VLC parity](VLC_PARITY.md) compare the player with IINA's and VLC's.
 
-libmpv uses the platform's hardware decoder when available (`hwdec=auto-copy`). Set `FLICK_HWDEC=no` to compare against software decoding. libmpv renders into the frame GPUI uploads. This frame transfer follows the display's physical video bounds with no fixed resolution or pixel-budget cap, and native dimension or allocation failures are reported instead of silently lowering resolution. Efficient native GPU video presentation is a separate milestone; this version makes no claim of being faster than VLC.
+On macOS, a compatible local MP4, MOV, or MKV can play through AVFoundation, macOS's own video engine. Flick draws MP4/MOV text tracks, compatible MKV text tracks, and SRT and WebVTT files over AVFoundation's picture. It also draws Blu-ray PGS (`.sup`), DVD VobSub (`.idx` with its matching `.sub`), and styled SSA/ASS, as MKV tracks or sidecar files. These appear where libmpv would put them, with their authored colors, positions, animations, and fonts, including fonts attached to an MKV, and follow the subtitle size and position settings as libmpv does. Use **Audio & subtitles** to select primary and secondary tracks, switch them off, or load a subtitle file. The main player and Picture in Picture show these subtitles. As in libmpv, a second bitmap track keeps its authored position, so it can overlap the first, and a second SSA/ASS track shows as plain text. An IDX file with several languages shows the one its `langidx` line selects. Video wall windows show the picture alone. Screenshots written by AVFoundation omit subtitles. DVB subtitles, VobSub with custom colors, styled SSA/ASS while **Settings → Subtitles → Restyle styled subtitles** is on, other subtitle formats, effects that need libmpv, and volume over 100% move playback to libmpv at its current position. **Settings → Playback → Play with macOS's video engine when possible** turns this off, as does `FLICK_ENGINE=mpv`. Everything else plays through libmpv, where video stays on the GPU from the hardware decoder to the screen: libmpv's OpenGL renderer draws into IOSurfaces that a Core Animation layer shows beneath the controls, and VideoToolbox frames are never copied to memory. **Settings → Playback → High-quality scaling** uses libmpv's sharper scalers, at about twice the GPU time; off, the picture is scaled in one bilinear pass, as other players do. Set `FLICK_PRESENTATION=software` to draw in software instead. On Linux under Wayland, video stays on the GPU too: libmpv's OpenGL renderer draws through EGL into a Wayland sub-surface beneath the controls, and VAAPI frames reach it without a copy (`hwdec=auto-safe`); `FLICK_PRESENTATION=software` works there as well. On Windows, libmpv draws video with Direct3D 11 into a child window beneath the controls, decoding with D3D11VA (`hwdec=d3d11va`) so frames stay on the GPU; `FLICK_PRESENTATION=software` works there as well. On Linux under X11, and wherever the Wayland or Direct3D 11 path can't start (no EGL, a compositor without sub-surfaces or viewports, or no Direct3D 11 device), libmpv decodes with the platform's hardware decoder when available (`hwdec=auto-copy`), renders into the frame GPUI uploads, and scales on the CPU. Set `FLICK_HWDEC=no` to compare against software decoding.
 
 The display stays awake while a video plays, and may sleep once it pauses or ends. Media keys, headphone buttons, and the system's Now Playing controls play, pause, seek, and move through the queue: Control Center on macOS, the media overlay on Windows, and MPRIS on Linux desktops. On macOS the menu bar has Playback, Video, Audio, and Subtitles menus with the player's commands.
 
@@ -39,13 +70,65 @@ The display stays awake while a video plays, and may sleep once it pauses or end
 
 The buttons above and beside the timeline open panels:
 
-- **Audio & subtitles** (captions icon) selects audio and subtitle tracks, a second subtitle track shown with the first, and the audio output; adjusts the audio and subtitle delays; loads subtitle and audio files; finds subtitles on OpenSubtitles.com; and opens the **Equalizer**, ten bands with presets, which stays set from one video to the next. Subtitle files named like the video, such as `Film.en.srt` beside `Film.mkv`, load on their own, as do those in a `Subs` or `Subtitles` folder beside it.
-- **Video** (sliders icon) sets the aspect ratio, a crop, a quarter turn, flip upside down, mirror, deinterlace, and brightness, contrast, saturation, gamma, and hue, with **Reset All**. Crop, flip, mirror, rotation, and the color settings are FFmpeg filters, which use more CPU on large videos while they are on.
-- **Speed** (the speed button) chooses from 0.25× to 16×.
+- **Audio & subtitles** (captions icon) selects audio and subtitle tracks, a second subtitle track shown with the first, and the audio output; adjusts the audio and subtitle delays and the subtitle file's frame rate; loads subtitle and audio files; finds subtitles on OpenSubtitles.com; and opens the **Equalizer**, ten bands with presets, a preamp, and presets you save, which stays set from one video to the next, and **Effects** (see below). Subtitle files named like the video, such as `Film.en.srt` beside `Film.mkv`, load on their own, as do those in a `Subs` or `Subtitles` folder beside it.
+- **Video** (sliders icon) sets the aspect ratio, a crop, zoom (fit, fill, 1:2, 1:1, 2:1, and steps), the 360° view, a quarter turn, flip upside down, mirror, deinterlacing (Auto, VideoToolbox's on the GPU, Yadif, Yadif 2×, Bwdif, W3FDIF, Edge, Kernel, Film inverse telecine, or Discard), effects (sharpen, denoise, deband, film grain, blur, grayscale, sepia, invert, posterize, edges, vignette, psychedelic, wave, ripple), and brightness, contrast, saturation, gamma, and hue, with **Reset All**. On macOS these run on the GPU; deinterlacing other than VideoToolbox's, and on Windows and Linux most of the others, are FFmpeg filters, which use more CPU on large videos while they are on.
+- **Speed** (the speed button) chooses from 0.25× to 16×, changes the pitch in semitones, and keeps the pitch at other speeds or not.
 - **Queue** (list icon, in the title bar) lists the video's chapters and the queue. Opening a video queues its show's episodes, or else the rest of its folder; turn that off in **Settings → Playback**. Choose a video to play it, move it up or down, or remove it, and turn on **Shuffle** or **Repeat all**. While a video plays, a library video's menu has **Play Next** and **Add to Queue**.
 - **Media information** (info icon, in the title bar, or I) shows the container, codecs, size, frame rate, bitrates, decoder, dropped frames, buffered time, and A/V sync.
 
 Repeat, the subtitle delays, the second subtitle track, and the Video panel last until another video opens; reopening the same video, or a quality switch on a remote video, keeps them. Videos with rotation metadata, such as phone recordings, play upright.
+
+### Audio effects
+
+**Audio & subtitles → Effects** has a compressor, a volume normalizer, a stereo widener, headphone crossfeed, and a spatializer; the stereo mode (stereo, mono, left, right, reverse, or karaoke, which removes the center where vocals usually are); and what a file with sound but no picture shows: its cover art, or a spectrum, waveform, frequencies, vectorscope, level meter, glowing trails, histogram, or stereo field. They stay set from one file to the next. **Settings → Audio** sets the output channels (Auto, Stereo, 5.1, 7.1, Mono) and passes Dolby and DTS through to a receiver over HDMI or optical.
+
+### 360° video
+
+A video that is a 2:1 panorama with 360, VR, or spherical in its name opens in the 360° view; **Video → 360° view** turns it on or off for any video. Drag on the video, or press the pan keys (Ctrl+Alt with the arrows), to look around, and the zoom keys (Alt with = and -) to change the field of view.
+
+### Video wall
+
+On macOS, **Video → Video wall** splits the picture across a grid of windows, 2 × 1, 2 × 2, 3 × 2, or 3 × 3, as VLC's wall filter does. Each window shows its part, so you can move the windows to separate displays, or make each one full screen on its own display, to show one large picture. The player keeps the whole picture, and its controls still work. All the windows draw the same frames, without decoding the video again. Choose **Off** or close any wall window to end the wall. Stopping playback also ends it.
+
+### Bookmarks, recording, and the sleep timer
+
+**Shift+B** adds a bookmark at the current time, named after the chapter; **Playback → Bookmarks…** lists a video's bookmarks to jump to or remove. **Shift+R** records the playing stream into **Movies/Flick Recordings**, as it plays and without re-encoding, until pressed again; REC shows in the title bar. **Playback → Sleep Timer…** pauses playback, or quits Flick, after 15 to 120 minutes, at the end of this video, or at the end of the queue.
+
+### Convert / Save and streaming to the network
+
+**File → Convert / Save…** converts the playing video or stream to H.264, HEVC, VP9, or ProRes video, or to AAC, MP3, or FLAC sound, and saves it where you choose. On macOS the video formats use the hardware encoder, many times faster than playback. It runs while you watch and can be cancelled. **Stream on this network**, in the same panel, serves the playing file at a link that VLC, a browser, a TV, or another Flick on the network can open, with seeking, until **Stop** or another video. **Stream Converted** converts it to H.264 and AAC as it streams, from the current moment, for devices that can't play the original; it works for network streams too.
+
+### Discs, archives, and capture devices
+
+**File → Open Disc…** opens a DVD's `VIDEO_TS` folder, its parent folder, or a DVD ISO image. Use the arrow keys and Enter to operate DVD menu buttons, or move the pointer over a button and click it. On macOS, **Playback → DVD Title Menu** and **DVD Root Menu** call the disc's authored menus, and the Playback menu lists the available titles and chapters. These commands are also searchable in the command center. The current title's chapters also appear under **Queue and Chapters**.
+
+DVD navigation uses libdvdnav, which ships in the macOS app and the Windows package and is a dependency of the Linux Debian package. The Linux portable download uses the system's `libdvdnav4`. A folder falls back to the main title whenever libdvdnav is unavailable.
+
+Open Disc also opens a Blu-ray: a folder holding `BDMV`, the `BDMV` folder itself, or an ISO image. Flick runs the disc's menus, as VLC does: First Play, the Top Menu, and pop-up menus drawn over the video. While a menu shows, use the arrow keys and Enter, or move the pointer over a button and click it. **Playback → Blu-ray Top Menu** and **Blu-ray Pop-up Menu** call the disc's menus, and the Playback menu lists its titles and the playing title's chapters. The command center has the same commands, and the chapters appear under **Queue and Chapters**. Flick follows the audio and subtitle tracks the disc's menus choose, and **Audio & subtitles** lists the disc's tracks with their languages. A disc's text subtitles appear there as, for example, **eng (text)**; Flick draws them with the disc's own fonts.
+
+Menus written in Java (BD-J) need a Java runtime, as in VLC. Flick includes libbluray's Java classes, but not Java itself. Without Java, such a disc plays its main title, and Flick says its menus need Java. To use them, install a Java runtime, version 8 or later:
+
+- **macOS:** install a JDK or JRE that macOS lists, such as Eclipse Temurin's installer, which puts it in `/Library/Java/JavaVirtualMachines`. Flick finds it through `/usr/libexec/java_home`. Homebrew's `openjdk` is found only once linked there as Homebrew's notes describe, or when Flick starts with `JAVA_HOME` set.
+- **Windows:** install Java with an installer that registers it (Oracle's, or Temurin's with its JavaSoft registry keys option), or set `JAVA_HOME`.
+- **Linux:** install `libbluray-bdj`, libbluray's Java classes, which brings a Java runtime; the Debian package recommends it.
+
+Any disc plays its main title when libbluray is missing. Encrypted Blu-rays need libaacs and a key for the disc, which Flick doesn't include; without them Flick says the disc is encrypted. libbluray ships in the macOS app and the Windows package and is a dependency of the Linux Debian package (`libbluray3`, or `libbluray2` on older releases).
+
+Open Disc also opens an audio CD's mounted folder. Opening a ZIP, RAR, 7z, or tar archive plays the first video or song in it and queues the rest.
+
+On macOS, open **File → Open Capture Device…** or search the command center for **Capture from**. Choose a screen, camera, or microphone. Screens have an entry with and without the cursor. If a default microphone is available, choose a screen or camera entry with its name appended to capture both together. If macOS asks for permission, allow Screen Recording, Camera, or Microphone access in **System Settings → Privacy & Security**.
+
+Press **Shift+R** to start or stop recording the live capture. The MKV recording copies the capture and can be large, especially for a high-resolution screen. **File → Convert / Save…** can save the live capture into a compressed format such as H.264 MP4 while you watch. Choose **Stop** in the conversion panel to finish and save it. Choose **Stop Capture** in the command center to release the device. Opening another source or quitting Flick also releases it.
+
+### Play on a TV
+
+Open a video, then choose **Play on** (monitor icon in the title bar). Flick looks for Google Cast and DLNA TVs on the local network. Choose a TV to start from the current position, or choose **Search Again** to scan again.
+
+The timeline and the play, pause, seek, and volume controls follow the TV. Choose **This Mac** or **This PC** to stop casting and continue on the computer. Going back to the library stops casting and saves the last reported position.
+
+For Google Cast, an MP4 with H.264 video and AAC audio works on most receivers. Flick can send an external SRT or WebVTT subtitle file when you load it before casting or put it beside the video. DLNA format support varies by TV.
+
+The TV can also open direct HTTP or HTTPS media links it can reach. For a video on a paired Flick library or a web page such as YouTube, keep a local copy and play that file on the TV.
 
 ### Screenshots, repeat, and going to a time
 
@@ -53,9 +136,35 @@ Repeat, the subtitle delays, the second subtitle track, and the Video panel last
 
 **Shift+L** repeats the video until pressed again. To go to a time, open the command center and type it, such as `12:34` or `1:02:03`.
 
+### Text and a logo over the video
+
+**Settings → Overlays** puts text over every video, as VLC's Marquee, and an image, as its Logo. The text can include `$t` for the title, `$T` for the time, `$D` for the duration, and `$H` for the clock, such as `$t · $H`, and changes as you type. Each sits in a corner or the center; the logo has an opacity from 30% to 100%.
+
+### Teletext subtitles
+
+Recordings from European TV (`.ts`, `.m2ts`, `.mts`, `.rec`) often carry subtitles as teletext pages, such as page 888 or 777. Flick reads them when the recording opens and adds each page with subtitles to **Audio & subtitles** as a track named by its page and language, such as **Teletext 691 (nor)**. **Audio & subtitles → Teletext…** shows the recording's teletext pages as they were at the playing moment; **Previous page** and **Next page** go through the pages it carries.
+
 ### Streaming links
 
 Paste a YouTube, X, or other video link into the command center and choose **Play without downloading** to stream it; pages need [yt-dlp](https://github.com/yt-dlp/yt-dlp), found as link downloads find it. A `flick://open?url=` link does the same from a browser bookmarklet or another app, for `http` and `https` links only.
+
+Stream addresses play the same way, as VLC's Open Network Stream: `rtsp://` cameras, `rtmp://`, `rtp://`, and `udp://` feeds, `srt://` streams, `mms://`, `ftp://`, WebDAV, and IPFS. An SRT address calls the sender by default; `srt://:9000` or `?mode=listener` waits for it, and `streamid=`, `passphrase=`, and `latency=` (in milliseconds) work as in VLC and ffmpeg. **File → Open URL…** opens the command center for one.
+
+### Control from a phone
+
+**Settings → Remote Control → Control from a phone** serves a remote on port 8080 with a generated password. Open the address it shows in a browser on the same network, or add it to a VLC remote app, which works through VLC's own HTTP interface (any user name, the password). The remote plays, pauses, seeks, changes the volume, speed, tracks, and chapters, and plays from the queue and the library.
+
+### Scripts and other programs
+
+**Settings → Advanced → mpv scripts** runs the Lua and JavaScript mpv scripts in its folder (**Show Folder**), as VLC's extensions; their on-screen messages show, and keys Flick doesn't use go to them. **Control by other programs** opens mpv's JSON IPC socket, which programs such as `socat` and remote tools use to send mpv commands.
+
+### Messages
+
+**Help → Messages** shows what Flick and libmpv report, filtered by errors, warnings, info, or debug, and by which of the two; **Copy** copies what is shown.
+
+### Command line
+
+`flick [OPTIONS] [MEDIA...]` plays the first file, folder, playlist, link, or stream and queues the rest. The options are VLC's: `--fullscreen`, `--start 1:30`, `--volume 150`, `--speed 1.5`, `--mute`, `--sub-file FILE`, `--audio-file FILE`, `--repeat`, `--pip`, and `--play-and-exit`. A second `flick` hands its media to the one already running, unless given `--new-instance`. `flick --help` lists them.
 
 ### Window
 
@@ -83,8 +192,11 @@ Paste an `http` or `https` address into the command center or the search field. 
 
 Files are saved to the current download folder: `FLICK_DOWNLOAD_DIR` if set, otherwise `Downloads/Flick` in your home folder. Download only videos you have the right to save.
 
-- **Video pages** such as YouTube or X posts need [yt-dlp](https://github.com/yt-dlp/yt-dlp#installation), an optional program that Flick runs separately. Keep it current; sites change often, and outdated releases fail. Flick uses `FLICK_YTDLP` if it is set to the program's full path, then `yt-dlp` (`yt-dlp.exe` on Windows) on `PATH`, then common install folders that apps opened from the desktop may not have on `PATH`: `/opt/homebrew/bin`, `/usr/local/bin`, and `/opt/local/bin` on macOS; `/usr/local/bin`, `/usr/bin`, `/snap/bin`, and `~/.local/bin` on Linux; and `%LOCALAPPDATA%\Microsoft\WinGet\Links` on Windows. Install it with `brew install yt-dlp`, `winget install yt-dlp.yt-dlp`, `pipx install yt-dlp`, or the official standalone release. Distribution packages are often too old. A whole-playlist address downloads every entry.
-- **FFmpeg** is optional. Flick looks for it on `PATH`, beside yt-dlp, and in the same install folders, and passes its location to yt-dlp. With FFmpeg, yt-dlp merges the best video and audio; without it, Flick asks for the best single file that has both.
+- **Video pages** such as YouTube or X posts need [yt-dlp](https://github.com/yt-dlp/yt-dlp#installation), an optional program that Flick runs separately. Keep it current; sites change often, and outdated releases fail. Flick uses `FLICK_YTDLP` if it is set to the program's full path, then `yt-dlp` (`yt-dlp.exe` on Windows) on `PATH`, then common install folders that apps opened from the desktop may not have on `PATH`: `/opt/homebrew/bin`, `/usr/local/bin`, and `/opt/local/bin` on macOS; `/usr/local/bin`, `/usr/bin`, `/snap/bin`, and `~/.local/bin` on Linux; and `%LOCALAPPDATA%\Microsoft\WinGet\Links` on Windows. When a link needs yt-dlp and Flick can't find it, the failed download offers **Install yt-dlp**: Flick downloads yt-dlp's official standalone build from its GitHub releases, checks it against the release's SHA-256 checksums, puts it in the `tools` folder of Flick's data folder, and starts the waiting downloads again. Flick looks there last, so a yt-dlp you installed and keep updated yourself comes first. You can also install it with `brew install yt-dlp`, `winget install yt-dlp.yt-dlp`, or `pipx install yt-dlp`. Distribution packages are often too old. A whole-playlist address downloads every entry.
+- **FFmpeg** lets yt-dlp join the separate video and audio that sites such as YouTube offer for their best quality. Without it, Flick asks for the best single file that has both, which on YouTube is 360p at most, and often there is none, so the download fails.
+  - **macOS:** the app carries its own `ffmpeg` and `ffprobe`, so nothing needs installing.
+  - **Windows and Linux:** **Install yt-dlp** also installs FFmpeg when Flick finds none, and a video that fails for want of FFmpeg offers **Install FFmpeg**. Flick downloads `ffmpeg` and `ffprobe` from yt-dlp's [FFmpeg builds](https://github.com/yt-dlp/FFmpeg-Builds) (about 65 MB on Linux and 200 MB on Windows), checks the archive against the release's SHA-256 checksums, unpacks it with the system's `tar`, starts each program once, and puts them in the `tools` folder. Then it starts the waiting downloads again. Those builds exist for 64-bit x86 and Arm Linux, and for 64-bit, Arm, and 32-bit Windows. Elsewhere, install FFmpeg yourself. The Linux `.deb` recommends the distribution's `ffmpeg` package, which Flick finds on `PATH`.
+  - Flick looks for FFmpeg on `PATH`, then beside Flick itself, then beside yt-dlp, then in the install folders above, and last in its `tools` folder, and passes the one it finds to yt-dlp.
 - **Direct HTTPS video links**, whose address ends in a video file name, download without yt-dlp. If the address turns out to be a web page, yt-dlp handles it instead.
 - **Internet Archive** search results and `archive.org/details/…` links list the item's video files first, preselecting one copy of each video and preferring the uploaded original. Downloads go over HTTPS from archive.org into a folder named after the item and are checked against the published size and SHA-1.
 
@@ -198,6 +310,8 @@ Press ⌘K on macOS or Ctrl+K elsewhere, from the library or the player. One lar
 
 Player keys can be changed on the **Keyboard Shortcuts** page, which also lists them. **Keys like** there switches every player key to mpv's and IINA's, or VLC's, as a starting point. Press `?` to show them in the player, or open the page from the library. Tab, Escape, Enter, number keys, and Ctrl or ⌘ with O, K, comma, L, or Q keep their fixed jobs and can't be reassigned.
 
+On macOS, **Settings → Playback → Control playback from any app** makes ⌃⌥⌘ with a key work while another app is in front: Space plays or pauses, ← and → seek, [ and ] go to the previous and next video, ↑ and ↓ change the volume, and M mutes. They need no accessibility permission. Media keys work everywhere without it.
+
 | Key | Action |
 | --- | --- |
 | Space | Play or pause |
@@ -239,9 +353,13 @@ Flick draws its interface in a macOS, Windows 11, or GNOME style and matches the
 
 **Settings** also sets text size, contrast, and button labels under **Accessibility**, and subtitle size, color, background, and position under **Subtitles**. Auto contrast follows the system's increased-contrast setting on macOS, Windows, and GNOME. Colors meet WCAG AA contrast in every style, scheme, and accent.
 
+On macOS, VoiceOver can browse the Flick window, including the library sidebar, search, video and song rows, player controls, Settings, dialogs, and picture in picture. Use **VO–Space** to activate a button or open a library item. Interact with the position or volume slider to adjust it. Position uses the seek step from **Settings → Playback**, and volume changes by five percentage points. Flick keeps the player controls visible while VoiceOver is running.
+
+Flick also announces when a video or song starts, pauses, or resumes. It speaks volume changes once they settle, along with status messages and errors. Player commands are also available in the native menu bar.
+
 ## Updates
 
-When a newer Flick is out, the library shows **Flick X is available** above the page. **Download** opens the new version's DMG in your browser on a Mac with Apple silicon; on other computers there's no download to offer, so use **What's New** for the release page and build from source. Closing the notice hides it until a later version comes out. A downloaded DMG needs **Open Anyway** again, as described in [Install on macOS](../README.md#install-on-macos); the `curl` install command avoids that.
+When a newer Flick is out, the library shows **Flick X is available** above the page. **Download** opens the new version's file for this computer in your browser: the DMG for Apple silicon or Intel Macs, the zip for Windows, or the tarball for Linux. Where a release has no file for this computer, use **What's New** for the release page. Closing the notice hides it until a later version comes out. A downloaded DMG needs **Open Anyway** again, as described in [Install on macOS](../README.md#install-on-macos); the `curl` install command avoids that.
 
 To find out, Flick asks GitHub for the latest release when it opens and every 12 hours while it stays open. That is one request to `api.github.com`, which sees your IP address and Flick's version. Nothing is downloaded or installed on its own. Turn it off in **Settings → Updates → Check for updates**, which also shows the version you have. `flick --version` prints it too.
 

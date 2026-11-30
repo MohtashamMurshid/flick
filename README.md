@@ -23,7 +23,8 @@
 - **Library.** Continue Watching, shows grouped by episode, history, and your place in every video.
 - **Torrents.** Watch while it downloads, pick files, limit bandwidth, share a folder as a magnet link.
 - **Links.** Save videos from YouTube, X, and other sites with [yt-dlp](https://github.com/yt-dlp/yt-dlp), or any direct link.
-- **Player.** Everything [mpv](https://mpv.io) plays, with subtitles, chapters, speed, A–B loops, picture in picture, and media keys. [How it compares with IINA](docs/IINA_PARITY.md).
+- **Player.** Everything [mpv](https://mpv.io) plays, drawn on the GPU: subtitles, chapters, speed, A–B loops, video and audio effects, 360° video, network streams, recording, bookmarks, Convert / Save, discs, and picture in picture. [How it compares with VLC](docs/VLC_PARITY.md) and [with IINA](docs/IINA_PARITY.md).
+- **Network.** Media servers, shared folders, internet radio, podcasts, Chromecast and DLNA TVs, and a phone remote that VLC remote apps can use too.
 - **Other machines.** Share a library over Tailscale, then watch it or start downloads on it from another Mac.
 - **Looks native.** macOS, Windows 11, and GNOME styles, plus Cloudflare, Vercel, Linear, and PostHog themes, in light and dark.
 
@@ -31,15 +32,15 @@ Built in Rust with [GPUI](https://crates.io/crates/gpui) and libmpv. Flick is ea
 
 ## Install
 
-On a Mac with Apple silicon:
+On a Mac:
 
 ```sh
 curl -fsSL https://flick.mohtasham.dev/install.sh | bash
 ```
 
-Or download the [DMG](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-arm64.dmg). Flick isn't notarized, so the first launch needs **System Settings → Privacy & Security → Open Anyway**. The script skips that and checks the download's checksum; [read it](scripts/install-macos.sh) first. [Why it isn't notarized](docs/PACKAGING.md#distributing-without-a-developer-id).
+Or download the DMG for [Apple silicon](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-arm64.dmg) or [Intel](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-x86_64.dmg). Flick isn't notarized, so the first launch needs **System Settings → Privacy & Security → Open Anyway**. The script skips that and checks the download's checksum; [read it](scripts/install-macos.sh) first. [Why it isn't notarized](docs/PACKAGING.md#distributing-without-a-developer-id).
 
-Intel Macs, Windows, and Linux build from source.
+On Windows, download the [zip](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Windows-x86_64.zip), unzip it, and run `flick.exe`; libmpv is inside. On Debian or Ubuntu, install the [.deb](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Linux-amd64.deb) (`sudo apt install ./Flick-Linux-amd64.deb`); elsewhere, the [tarball](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Linux-x86_64.tar.gz) runs with the system's libmpv. Intel, Windows, and Linux builds are published from release 0.2 on; on Windows and on Linux under X11, video is drawn in software, which costs more power than on a Mac. On Wayland, Flick draws it on the GPU, a new path so far checked only in CI.
 
 ## Build from source
 
@@ -52,7 +53,7 @@ Intel Macs, Windows, and Linux build from source.
    cargo run --locked --package flick
    ```
 
-Optional: yt-dlp and FFmpeg for downloads from video pages, and a free [OpenSubtitles](https://www.opensubtitles.com) key for subtitle search.
+Optional: yt-dlp and FFmpeg for downloads from video pages (Flick can install yt-dlp, and FFmpeg on Windows and Linux; the macOS app carries FFmpeg), and a free [OpenSubtitles](https://www.opensubtitles.com) key for subtitle search.
 
 ## Docs
 

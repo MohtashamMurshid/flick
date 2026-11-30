@@ -37,6 +37,8 @@ pub struct Settings {
     pub speed: f64,
     pub recent: Vec<RecentFile>,
     pub library: Vec<LibraryVideo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub music: Vec<crate::music::Song>,
     pub appearance: crate::theme::Appearance,
     /// Seeking, volume, the equalizer, screenshots, and other player choices.
     pub player: crate::player_prefs::PlayerPreferences,
@@ -53,7 +55,14 @@ pub struct Settings {
     /// Paired remote libraries and progress on their videos.
     #[serde(skip_serializing_if = "remote::RemoteSettings::is_empty")]
     pub remote: remote::RemoteSettings,
+    #[serde(skip_serializing_if = "NetworkSettings::is_empty")]
+    pub network: NetworkSettings,
     pub torrent_history: Vec<TorrentResume>,
+    /// Control from a browser or a VLC remote app on the network.
+    pub web_remote: crate::web_remote::WebRemoteSettings,
+    /// Named times in videos, by the video's path, remote id, or address.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub bookmarks: std::collections::BTreeMap<String, Vec<Bookmark>>,
     /// Durable removal markers. Automatic history/transfer updates respect these.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub removed_videos: Vec<RemovedVideo>,
@@ -62,6 +71,44 @@ pub struct Settings {
     pub unverified_torrent_files: Vec<UnverifiedTorrentFile>,
     #[serde(skip)]
     cache: index::Cache,
+}
+
+/// A named time in a video, as VLC's bookmarks.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Bookmark {
+    pub time: f64,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct NetworkSettings {
+    pub favorite_stations: Vec<RadioStation>,
+    pub podcasts: Vec<PodcastSubscription>,
+}
+
+impl NetworkSettings {
+    fn is_empty(&self) -> bool {
+        self.favorite_stations.is_empty() && self.podcasts.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct RadioStation {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub country: Option<String>,
+    pub codec: Option<String>,
+    pub bitrate: u32,
+    pub favicon: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct PodcastSubscription {
+    pub name: String,
+    pub author: Option<String>,
+    pub feed_url: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -150,6 +197,7 @@ impl Default for Settings {
             speed: 1.0,
             recent: Vec::new(),
             library: Vec::new(),
+            music: Vec::new(),
             appearance: crate::theme::Appearance::default(),
             player: crate::player_prefs::PlayerPreferences::default(),
             shortcuts: crate::shortcuts::Bindings::default(),
@@ -159,7 +207,10 @@ impl Default for Settings {
             transfers: TransferPreferences::default(),
             updates: UpdatePreferences::default(),
             remote: remote::RemoteSettings::default(),
+            network: NetworkSettings::default(),
             torrent_history: Vec::new(),
+            web_remote: Default::default(),
+            bookmarks: Default::default(),
             removed_videos: Vec::new(),
             unverified_torrent_files: Vec::new(),
             cache: index::Cache::default(),
@@ -267,6 +318,34 @@ impl Settings {
             .unwrap_or_else(|| self.opensubtitles_key.trim().to_owned())
     }
 
+    pub fn import_music(&mut self, songs: Vec<crate::music::Song>) {
+        let mut known: std::collections::HashMap<_, _> = self
+            .music
+            .iter()
+            .enumerate()
+            .map(|(index, song)| (song.path.clone(), index))
+            .collect();
+        for song in songs {
+            let index = *known.entry(song.path.clone()).or_insert(self.music.len());
+            if index == self.music.len() {
+                self.music.push(song);
+            } else {
+                self.music[index] = song;
+            }
+        }
+    }
+
+    pub fn update_video_title(&mut self, path: &Path, title: Option<String>) {
+        let Some(index) = self.index().library.get(path).copied() else {
+            return;
+        };
+        let title = title.unwrap_or_else(|| file_title(path));
+        self.library[index].title.clone_from(&title);
+        for recent in self.recent.iter_mut().filter(|recent| recent.path == path) {
+            recent.title.clone_from(&title);
+        }
+    }
+
     pub fn add_video(&mut self, path: &Path) {
         if !path.as_os_str().is_empty()
             && !self.is_removed(path)
@@ -298,15 +377,18 @@ impl Settings {
     }
     /// Exact paths are deduplicated without accessing or canonicalizing media files.
     pub fn remember(&mut self, path: &Path, position: f64, duration: f64) {
-        if path.as_os_str().is_empty() || self.is_removed(path) {
+        if path.as_os_str().is_empty() || flick_tags::is_audio(path) || self.is_removed(path) {
             return;
         }
         self.add_video(path);
         let finished = self.watched(path);
+        let title = self
+            .video(path)
+            .map_or_else(|| file_title(path), |video| video.title.clone());
         self.recent.retain(|file| file.path != path);
         let mut file = RecentFile {
             path: path.to_owned(),
-            title: file_title(path),
+            title,
             position,
             duration,
             dismissed: false,
@@ -913,10 +995,32 @@ impl Settings {
         self.player.sanitize();
         self.volume = finite_or(self.volume, 80.0).clamp(0.0, f64::from(self.player.max_volume));
         self.speed = finite_or(self.speed, 1.0).clamp(MIN_SPEED, MAX_SPEED);
+        let mut seen_music = std::collections::HashSet::new();
+        self.music.retain(|song| {
+            flick_tags::is_audio(&song.path) && seen_music.insert(song.path.clone())
+        });
+        for (path, title) in self
+            .library
+            .iter()
+            .map(|video| (&video.path, &video.title))
+            .chain(self.recent.iter().map(|file| (&file.path, &file.title)))
+        {
+            if flick_tags::is_audio(path)
+                && !removed_paths.contains(path)
+                && seen_music.insert(path.clone())
+            {
+                self.music.push(crate::music::Song {
+                    path: path.clone(),
+                    title: (!title.trim().is_empty()).then(|| title.clone()),
+                    ..Default::default()
+                });
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         self.recent.retain_mut(|file| {
             file.sanitize();
             !file.path.as_os_str().is_empty()
+                && !flick_tags::is_audio(&file.path)
                 && !removed_paths.contains(&file.path)
                 && seen.insert(file.path.clone())
         });
@@ -926,6 +1030,7 @@ impl Settings {
                 video.title = file_title(&video.path);
             }
             !video.path.as_os_str().is_empty()
+                && !flick_tags::is_audio(&video.path)
                 && !removed_paths.contains(&video.path)
                 && seen_library.insert(video.path.clone())
         });
@@ -1829,6 +1934,30 @@ mod tests {
     }
 
     #[test]
+    fn old_settings_load_with_empty_music_and_keep_audio_out_of_video_history() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("settings.json");
+        fs::write(&path, r#"{"volume":42,"library":[{"path":"film.mp4"}]}"#)?;
+        let old = Store::load_from(&path);
+        assert!(old.data.music.is_empty());
+        assert_eq!(old.data.volume, 42.);
+        assert_eq!(old.data.library[0].path, Path::new("film.mp4"));
+        fs::write(
+            &path,
+            r#"{"recent":[{"path":"album/song.flac"},{"path":"film.mp4"}]}"#,
+        )?;
+        let old = Store::load_from(&path);
+        assert_eq!(old.data.music[0].path, Path::new("album/song.flac"));
+        assert_eq!(old.data.recent.len(), 1);
+        assert_eq!(old.data.library.len(), 1);
+        let mut data = old.data.clone();
+        data.remember(Path::new("album/next.mp3"), 10., 90.);
+        assert_eq!(data.recent.len(), 1);
+        assert_eq!(data.library.len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn old_settings_migrate_history_into_library_and_keep_unwatched_videos() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
@@ -2145,6 +2274,38 @@ mod tests {
             settings.remember(path, position, duration);
             assert_eq!(settings.resume_position(path), expected);
         }
+    }
+
+    #[test]
+    fn network_settings_default_and_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"volume":60}"#).unwrap();
+        let mut store = Store::load_from(&path);
+        assert!(store.data.network.is_empty());
+
+        let station = RadioStation {
+            id: "local-radio".into(),
+            name: "Tiếng Việt Radio".into(),
+            url: "http://127.0.0.1:8000/radio".into(),
+            country: Some("MY".into()),
+            codec: Some("AAC".into()),
+            bitrate: 192,
+            favicon: None,
+        };
+        let podcast = PodcastSubscription {
+            name: "الرجل الذي باع ظهره".into(),
+            author: None,
+            feed_url: "http://127.0.0.1:8000/feed.xml".into(),
+        };
+        store.data.network.favorite_stations.push(station.clone());
+        store.data.network.podcasts.push(podcast.clone());
+        store.save().unwrap();
+
+        let loaded = Store::load_from(&path);
+        assert_eq!(loaded.data.network.favorite_stations, vec![station]);
+        assert_eq!(loaded.data.network.podcasts, vec![podcast]);
+        assert_eq!(loaded.data.volume, 60.);
     }
 
     #[test]

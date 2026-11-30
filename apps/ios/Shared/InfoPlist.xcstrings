@@ -1,0 +1,12 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "CFBundleDisplayName": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Flick" } } }
+    },
+    "NSLocalNetworkUsageDescription": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Flick connects to the remote video libraries you add." } } }
+    }
+  },
+  "version": "1.0"
+}

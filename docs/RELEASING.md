@@ -85,8 +85,19 @@ The macOS job first checks that no tag exists for the version in `Cargo.toml` an
 
 Releases are signed ad hoc, so macOS blocks their first launch. [Distributing without a Developer ID](PACKAGING.md#distributing-without-a-developer-id) explains what users see, the ways around it, and what changes with an Apple Developer account. When the `MACOS_*` secrets in [Packaging](PACKAGING.md#continuous-integration) are set, `release.yml` signs with the Developer ID and notarizes instead, with no other change.
 
+## Android APK
+
+The Android workflow (`.github/workflows/android.yml`) builds a debug APK for each change to `apps/android` and keeps it as a workflow artifact for testing. A throwaway debug key signs it, so it can't update an installed release build. The release workflow's Android job builds the release APK and attaches it as `Flick-Android.apk`, with its `.sha256`, once a signing key is set up; until then it warns and the release has no APK. To set up the key:
+
+1. **Make the signing key once**, outside the repository: `keytool -genkeypair -v -keystore flick-release.jks -alias flick -keyalg RSA -keysize 4096 -validity 10000`. Android installs an update only when the same key signed it, so keep a backup. If the key is lost, people must uninstall Flick before installing a newer one.
+2. **Store it as repository secrets**: `ANDROID_KEYSTORE_BASE64` (from `base64 -i flick-release.jks`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`.
+3. **That's all.** The Android job decodes the keystore to a temporary file and runs `./gradlew :app:assembleRelease -PflickVersionName=X.Y.Z -PflickVersionCode=N` in `apps/android`, with the version from `Cargo.toml` and the code 10000 × major + 100 × minor + patch, so it grows with every release. Gradle's `signingConfigs.release` reads the key from `FLICK_ANDROID_KEYSTORE`, `FLICK_ANDROID_KEYSTORE_PASSWORD`, `FLICK_ANDROID_KEY_ALIAS`, and `FLICK_ANDROID_KEY_PASSWORD`, then aligns and signs the minified APK. The job checks it with `apksigner verify --print-certs` and stages it for Publish. A version-free name keeps `releases/latest/download/Flick-Android.apk` stable, as for the DMG.
+
+People installing the APK directly must allow installs from that source on their device. A Play Store listing would need an app bundle (`:app:bundleRelease`) and Play App Signing, which this flow doesn't cover.
+
 ## What is not released yet
 
 - **Intel Macs.** Only `macos-latest` (Apple silicon) builds a DMG. An Intel build would need a second job on an Intel runner.
-- **Windows and Linux.** CI builds and tests them, but there is no installer or bundled libmpv for either yet, so releases carry no files for them.
+- **Windows and Linux installers.** Releases attach a Windows zip with libmpv inside and a Linux tarball and `.deb` on the system's libmpv, each played headless in CI before publishing; there is no Windows installer or Linux repository.
+- **Android.** CI builds a debug APK and runs the unit tests. Releases attach a signed APK once the signing key's secrets are set, as in [Android APK](#android-apk); the job has not run with a key yet.
 - **Installing updates from the app.** Flick says when a newer version is out and opens its download, but it doesn't replace itself. Users install the new DMG themselves.

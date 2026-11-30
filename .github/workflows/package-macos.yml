@@ -1,7 +1,8 @@
 name: macOS package
 
 # Builds Flick.app and the DMG with scripts/package-macos.sh and plays a test
-# video from them with Homebrew's libraries hidden. A release-profile build,
+# video from them, and joins video and audio with the bundled ffmpeg, with
+# Homebrew's libraries hidden. A release-profile build,
 # Homebrew's mpv, and packaging take about 11 minutes on a macOS runner, so
 # this runs only when the packaging itself changes, or by hand
 # (Actions -> macOS package -> Run workflow). Every release does the same in
@@ -12,6 +13,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/package-macos.sh'
+      - 'scripts/build-libbluray-jar.sh'
       - 'scripts/make-test-video.sh'
       - 'packaging/macos/**'
       - 'apps/desktop/src/playback.rs' # where Flick looks for the bundled libmpv
@@ -20,6 +22,7 @@ on:
   pull_request:
     paths:
       - 'scripts/package-macos.sh'
+      - 'scripts/build-libbluray-jar.sh'
       - 'scripts/make-test-video.sh'
       - 'packaging/macos/**'
       - 'apps/desktop/src/playback.rs' # where Flick looks for the bundled libmpv
@@ -39,8 +42,17 @@ env:
 
 jobs:
   macos-package:
-    name: Package / macOS app and DMG
-    runs-on: macos-latest
+    name: Package / macOS app and DMG (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          # Intel Macs, from Homebrew's /usr/local.
+          - runner: macos-15-intel
+            arch: x86_64
     timeout-minutes: 75
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -60,12 +72,12 @@ jobs:
           xcrun --find metal
           xcrun --find metallib
 
-      - name: Install mpv, FFmpeg, and ShellCheck
-        run: brew install mpv ffmpeg shellcheck
+      - name: Install mpv, libdvdnav, FFmpeg, and ShellCheck
+        run: brew install mpv libdvdnav ffmpeg shellcheck
 
       - name: Check the packaging scripts
         run: |
-          shellcheck scripts/package-macos.sh scripts/install-macos.sh packaging/macos/test-package-script.sh
+          shellcheck scripts/package-macos.sh scripts/build-libbluray-jar.sh scripts/install-macos.sh packaging/macos/test-package-script.sh
           /bin/bash -n scripts/package-macos.sh
           /bin/bash -n scripts/install-macos.sh
           /bin/bash scripts/package-macos.sh --dry-run
@@ -77,6 +89,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # libbluray's Java classes for BD-J menus, built once from its source
+      # and copied into each package beside libbluray.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build libbluray's Java classes
+        run: |
+          bash scripts/build-libbluray-jar.sh "$RUNNER_TEMP/bdj"
+          echo "FLICK_BDJ_CLASSES=$RUNNER_TEMP/bdj" >> "$GITHUB_ENV"
 
       # /bin/bash is the 3.2 release that ships with macOS, which most users run.
       - name: Package an ad-hoc signed app and DMG
@@ -138,17 +162,26 @@ jobs:
         run: |
           prefix=$(brew --prefix)
           echo "FLICK_HIDDEN_HOMEBREW=$prefix" >> "$GITHUB_ENV"
-          mv "$prefix/Cellar" "$prefix/Cellar.hidden"
-          mv "$prefix/opt" "$prefix/opt.hidden"
+          sudo mv "$prefix/Cellar" "$prefix/Cellar.hidden" # /usr/local is root-owned on Intel
+          sudo mv "$prefix/opt" "$prefix/opt.hidden"
           test ! -e "$prefix/lib/libmpv.2.dylib"
 
       - name: Play the test video with the bundled libmpv
         run: |
           test -z "${FLICK_MPV_LIBRARY:-}"
           # A clean environment: no FLICK_MPV_LIBRARY and no DYLD_* variables.
+          clean() { env -i HOME="$HOME" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin:/usr/sbin:/sbin FLICK_AUDIO=null "$@"; }
           smoke() {
-            env -i HOME="$HOME" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin:/usr/sbin:/sbin FLICK_AUDIO=null \
-              "$1/Contents/MacOS/flick" --smoke-test "$RUNNER_TEMP/flick-test.mp4"
+            clean "$1/Contents/MacOS/flick" --smoke-test "$RUNNER_TEMP/flick-test.mp4" || return
+            # yt-dlp joins a site's separate video and audio with the bundled
+            # ffmpeg, as here, and inspects files with ffprobe.
+            joined="$RUNNER_TEMP/joined.mp4"
+            clean "$1/Contents/MacOS/ffmpeg" -hide_banner -loglevel error -nostdin -y \
+              -i "$RUNNER_TEMP/flick-test.mp4" -i "$RUNNER_TEMP/flick-test.mp4" \
+              -map 0:v:0 -map 1:a:0 -c copy "$joined" || return
+            streams=$(clean "$1/Contents/MacOS/ffprobe" -v error -show_entries stream=codec_type -of csv=p=0 "$joined" | sort | tr '\n' ' ')
+            echo "Joined with the bundled ffmpeg: $streams"
+            [ "$streams" = 'audio video ' ]
           }
           smoke "$RUNNER_TEMP/adhoc/Flick.app"
           mount="$RUNNER_TEMP/flick-dmg"
@@ -166,8 +199,8 @@ jobs:
         if: always() && env.FLICK_HIDDEN_HOMEBREW != ''
         run: |
           prefix="$FLICK_HIDDEN_HOMEBREW"
-          if [ -d "$prefix/Cellar.hidden" ]; then mv "$prefix/Cellar.hidden" "$prefix/Cellar"; fi
-          if [ -d "$prefix/opt.hidden" ]; then mv "$prefix/opt.hidden" "$prefix/opt"; fi
+          if [ -d "$prefix/Cellar.hidden" ]; then sudo mv "$prefix/Cellar.hidden" "$prefix/Cellar"; fi
+          if [ -d "$prefix/opt.hidden" ]; then sudo mv "$prefix/opt.hidden" "$prefix/opt"; fi
 
       - name: Remove the signing keychain
         if: always() && env.FLICK_CODESIGN_KEYCHAIN != ''
@@ -177,7 +210,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: flick-macos-adhoc
+          name: flick-macos-adhoc-${{ matrix.arch }}
           path: |
             ${{ runner.temp }}/adhoc/*.dmg
             ${{ runner.temp }}/adhoc/Flick.app/Contents/Resources/Licenses/bundled-libraries/MANIFEST.tsv
@@ -188,7 +221,7 @@ jobs:
         if: ${{ !cancelled() && env.HAS_DEVELOPER_ID == 'true' }}
         uses: actions/upload-artifact@v7
         with:
-          name: flick-macos-signed
+          name: flick-macos-signed-${{ matrix.arch }}
           path: ${{ runner.temp }}/signed/*.dmg
           if-no-files-found: error
           retention-days: 14

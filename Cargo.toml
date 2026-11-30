@@ -4,6 +4,7 @@
 [workspace]
 resolver = "3"
 members = ["apps/desktop", "apps/serve", "crates/*"]
+exclude = ["vendor/gpui", "vendor/blade-graphics"]
 
 [workspace.package]
 version = "0.1.2"
@@ -15,28 +16,50 @@ repository = "https://github.com/MohtashamMurshid/flick"
 # One version of each dependency for every member; members opt in with
 # `name.workspace = true`.
 [workspace.dependencies]
+flick-cast = { path = "crates/flick-cast" }
+flick-control = { path = "crates/flick-control" }
 flick-core = { path = "crates/flick-core" }
 flick-fetch = { path = "crates/flick-fetch" }
+flick-network = { path = "crates/flick-network" }
 flick-remote = { path = "crates/flick-remote" }
+flick-tags = { path = "crates/flick-tags" }
 flick-torrent = { path = "crates/flick-torrent" }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive"] }
 directories = "6"
+dns-lookup = "4"
+encoding_rs = "0.8"
 fs2 = "0.4"
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.3"
+html5ever = "0.40"
+if-addrs = { version = "0.15", features = ["link-local"] }
 # GPUI 0.2.2 pulls xattr 0.2.3, which needs the ENOATTR alias removed in libc 0.2.190.
 libc = "=0.2.189"
 libloading = "0.8"
 librqbit = { version = "=9.0.1", default-features = false, features = ["rust-tls"] }
 librqbit-bencode = "=9.0.1"
+lofty = "0.25.5"
+mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
+pathdiff = "0.2"
+percent-encoding = "2"
+prost = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+roxmltree = "0.20"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
+sha2 = "0.11"
+socket2 = "0.6"
+subtle = "2.6"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "fs", "io-util", "process"] }
+tokio-rustls = { version = "0.26", default-features = false }
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -49,3 +72,14 @@ debug = 0
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# GPUI 0.2.2 with one change: lines wrap at spaces in every script that
+# separates words with them, not inside Greek, Arabic, Hindi, or Vietnamese
+# words. See vendor/gpui/FLICK_PATCH.md.
+#
+# Blade 0.7.1, GPUI's Vulkan renderer on Linux, with one addition: textures
+# whose memory OpenGL can import, for video on the GPU on X11. See
+# vendor/blade-graphics/FLICK_PATCH.md.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+blade-graphics = { path = "vendor/blade-graphics" }

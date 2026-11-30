@@ -1,3 +1,5 @@
 /target/
 /.flick-test/
 *.log
+/build/
+xcuserdata/

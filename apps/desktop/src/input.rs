@@ -11,6 +11,7 @@ use gpui::{
 };
 use unicode_segmentation::*;
 
+use crate::a11y::{A11y, A11yExt, Role as A11yRole};
 use crate::theme::ActiveTheme;
 
 actions!(
@@ -36,6 +37,7 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
+    accessibility_label: Option<SharedString>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -640,7 +642,23 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = self.size.unwrap_or(cx.theme().text_size);
+        let mut node = A11y::new(
+            ElementId::View(cx.entity_id()),
+            A11yRole::Field,
+            self.accessibility_label
+                .as_ref()
+                .unwrap_or(&self.placeholder),
+        )
+        .text(&self.content)
+        .focus(self.focus_handle.clone());
+        if !self.read_only {
+            let input = cx.weak_entity();
+            node = node.set_text(move |text, _, cx| {
+                let _ = input.update(cx, |input, cx| input.edit(0..input.content.len(), text, cx));
+            });
+        }
         div()
+            .a11y(node)
             .flex()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
@@ -704,6 +722,7 @@ impl TextInput {
             focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
             placeholder: "Search or find videos".into(),
+            accessibility_label: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -728,6 +747,11 @@ impl TextInput {
             placeholder: placeholder.into(),
             ..Self::new(cx)
         }
+    }
+
+    pub fn with_accessibility_label(mut self, label: &str) -> Self {
+        self.accessibility_label = Some(label.to_owned().into());
+        self
     }
 
     /// A selectable, copyable field whose value only the application sets.

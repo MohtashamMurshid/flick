@@ -25,10 +25,17 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 /// A release listing is a few kilobytes; anything far larger is not one.
 const MAX_BODY: usize = 1024 * 1024;
-/// The release file built for this platform. Other platforms build from
-/// source, so their notice links to the release page instead.
+/// The release file built for this platform. Others build from source, so
+/// their notice links to the release page instead. A release made before a
+/// platform had builds has no file for it, and the notice links there too.
 const ASSET: Option<&str> = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
     Some("Flick-macOS-arm64.dmg")
+} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+    Some("Flick-macOS-x86_64.dmg")
+} else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+    Some("Flick-Windows-x86_64.zip")
+} else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    Some("Flick-Linux-x86_64.tar.gz")
 } else {
     None
 };
@@ -236,7 +243,10 @@ mod tests {
               "prerelease": false,
               "assets": [
                 {{"name": "{DMG}.sha256", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/{DMG}.sha256"}},
-                {{"name": "{DMG}", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/{DMG}"}}
+                {{"name": "{DMG}", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/{DMG}"}},
+                {{"name": "Flick-macOS-x86_64.dmg", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/Flick-macOS-x86_64.dmg"}},
+                {{"name": "Flick-Windows-x86_64.zip", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/Flick-Windows-x86_64.zip"}},
+                {{"name": "Flick-Linux-x86_64.tar.gz", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/Flick-Linux-x86_64.tar.gz"}}
               ]
             }}"#
         )
