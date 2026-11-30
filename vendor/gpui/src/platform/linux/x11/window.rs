@@ -273,6 +273,10 @@ pub struct X11WindowState {
     edge_constraints: Option<EdgeConstraints>,
     pub handle: AnyWindowHandle,
     last_insets: [u32; 4],
+    // Flick: for the window's raw handles, which the published crate left
+    // unimplemented.
+    x_screen_index: usize,
+    visual_id: u32,
 }
 
 impl X11WindowState {
@@ -311,14 +315,29 @@ impl rwh::HasDisplayHandle for RawWindow {
     }
 }
 
+// Flick: the published crate panicked here (`unimplemented!()`); accessibility
+// bridges and video surfaces need the window's XCB handles.
 impl rwh::HasWindowHandle for X11Window {
     fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
-        unimplemented!()
+        let Some(window) = NonZeroU32::new(self.0.x_window) else {
+            return Err(rwh::HandleError::Unavailable);
+        };
+        let mut handle = rwh::XcbWindowHandle::new(window);
+        handle.visual_id = NonZeroU32::new(self.0.state.borrow().visual_id);
+        Ok(unsafe { rwh::WindowHandle::borrow_raw(handle.into()) })
     }
 }
 impl rwh::HasDisplayHandle for X11Window {
     fn display_handle(&self) -> Result<rwh::DisplayHandle<'_>, rwh::HandleError> {
-        unimplemented!()
+        let connection =
+            as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(&*self.0.xcb)
+                as *mut c_void;
+        let Some(connection) = NonNull::new(connection) else {
+            return Err(rwh::HandleError::Unavailable);
+        };
+        let screen = self.0.state.borrow().x_screen_index as i32;
+        let handle = rwh::XcbDisplayHandle::new(Some(connection), screen);
+        Ok(unsafe { rwh::DisplayHandle::borrow_raw(handle.into()) })
     }
 }
 
@@ -692,6 +711,8 @@ impl X11WindowState {
                 edge_constraints: None,
                 counter_id: sync_request_counter,
                 last_sync_counter: None,
+                x_screen_index,
+                visual_id: visual.id,
             })
         });
 
