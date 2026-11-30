@@ -5,32 +5,6 @@ use super::*;
 use crate::player_prefs::{Channels, StereoMode};
 use std::path::Path;
 
-/// Subtitle files libmpv would load beside a video.
-const SUBTITLES: [&str; 8] = ["srt", "ass", "ssa", "vtt", "sub", "idx", "sup", "smi"];
-
-/// Whether a subtitle file, or a Subs folder, sits beside `path`, which
-/// libmpv would load with the video.
-pub fn has_sidecar_subtitles(path: &Path) -> bool {
-    let (Some(folder), Some(stem)) = (path.parent(), path.file_stem()) else {
-        return false;
-    };
-    let stem = stem.to_string_lossy().to_lowercase();
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        let candidate = Path::new(&name);
-        let subtitle = candidate
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| SUBTITLES.contains(&extension));
-        (subtitle && name.starts_with(&stem))
-            || (matches!(name.as_str(), "subs" | "subtitles")
-                && entry.file_type().is_ok_and(|kind| kind.is_dir()))
-    })
-}
-
 impl Flick {
     /// Whether to play `path` through AVFoundation: on, nothing set that
     /// only libmpv does, and a file AVFoundation plays as Flick needs.
@@ -76,7 +50,13 @@ impl Flick {
             && preferences.stereo_mode == StereoMode::Stereo
             && preferences.channels == Channels::Auto
             && preferences.pitch == 0
-            && !has_sidecar_subtitles(path)
+            && matches!(
+                self.store.data.appearance.subtitles.encoding.as_str(),
+                "" | "auto" | "utf-8" | "UTF-8"
+            )
+            && crate::subtitles::sidecars(path)
+                .first()
+                .is_none_or(|file| file.format.is_some())
             && !(crate::teletext::is_recording(path)
                 && crate::teletext::has_broadcast_subtitles(path))
             && player.native_can_play(path)
@@ -148,26 +128,5 @@ impl Flick {
         if fallback.paused {
             self.property("pause", "yes", cx);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn subtitles_beside_a_video_keep_it_on_libmpv() {
-        let folder = tempfile::tempdir().unwrap();
-        let video = folder.path().join("Film.mp4");
-        std::fs::write(&video, b"").unwrap();
-        assert!(!has_sidecar_subtitles(&video));
-        std::fs::write(folder.path().join("Other.srt"), b"").unwrap();
-        assert!(!has_sidecar_subtitles(&video));
-        std::fs::write(folder.path().join("Film.en.srt"), b"").unwrap();
-        assert!(has_sidecar_subtitles(&video));
-        let other = tempfile::tempdir().unwrap();
-        let video = other.path().join("Clip.mov");
-        std::fs::create_dir(other.path().join("Subs")).unwrap();
-        assert!(has_sidecar_subtitles(&video));
     }
 }

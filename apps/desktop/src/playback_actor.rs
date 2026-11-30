@@ -445,9 +445,10 @@ impl PlayerProxy {
             !name.is_empty() && !name.contains('\0') && !value.contains('\0'),
             "Invalid playback property"
         );
-        // libmpv gets every property too, idle beside AVFoundation, so it is
-        // set up if playback comes back to it.
-        self.native.property(name, value);
+        // Mirror shared properties to libmpv so it is ready on handover.
+        if self.native.property(name, value) {
+            return Ok(());
+        }
         self.send(Work::Property(name.to_owned(), value.to_owned(), optional))
     }
 
@@ -457,6 +458,17 @@ impl PlayerProxy {
             return Ok(());
         }
         self.send(Work::Seek(seconds.max(0.), exact))
+    }
+
+    pub fn subtitle_frame(&self) -> (crate::subtitles::Display, Option<crate::subtitles::Wake>) {
+        self.native.subtitle_frame()
+    }
+
+    pub fn watch_subtitle_boundary(
+        &self,
+        boundary: Option<f64>,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        self.native.watch_subtitle_boundary(boundary)
     }
 
     pub fn snapshot(&self) -> PlaybackSnapshot {

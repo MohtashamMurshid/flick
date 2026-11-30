@@ -902,9 +902,9 @@ pub fn media_rows(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, St
 /// Folders beside a video searched for its subtitles, in mpv's path-list
 /// form, which separates entries with `;` on Windows and `:` elsewhere.
 #[cfg(windows)]
-const SUBTITLE_FOLDERS: &str = "subs;Subs;subtitles;Subtitles;sub;Sub";
+pub(crate) const SUBTITLE_FOLDERS: &str = "subs;Subs;subtitles;Subtitles;sub;Sub";
 #[cfg(not(windows))]
-const SUBTITLE_FOLDERS: &str = "subs:Subs:subtitles:Subtitles:sub:Sub";
+pub(crate) const SUBTITLE_FOLDERS: &str = "subs:Subs:subtitles:Subtitles:sub:Sub";
 
 /// Whether an mpv `loop-file` value repeats: `inf`, `yes`, or a count.
 pub fn looping(value: Option<&str>) -> bool {

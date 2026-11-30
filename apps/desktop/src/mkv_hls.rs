@@ -7,6 +7,9 @@
 mod codecs;
 mod matroska;
 mod mp4;
+mod subtitles;
+
+pub(crate) use subtitles::{SubtitleScan, SubtitleTrack};
 
 use crate::playback::{Chapter, Track};
 use anyhow::{Context, Result, anyhow, ensure};
@@ -42,6 +45,7 @@ pub struct Mkv {
     duration_ns: i64,
     shift: i64,
     pub tracks: Vec<Track>,
+    pub subtitles: Vec<SubtitleTrack>,
     pub chapters: Vec<Chapter>,
     pub bitrate: f64,
 }
@@ -61,7 +65,8 @@ impl Mkv {
         ensure!(
             mkv.tracks()
                 .iter()
-                .all(|track| track.content_encodings().is_none()),
+                .all(|track| track.track_type() == TrackType::Subtitle
+                    || track.content_encodings().is_none()),
             "MKV uses ContentEncodings"
         );
         let mut videos = mkv
@@ -76,13 +81,7 @@ impl Mkv {
             videos.next().is_none(),
             "MKV contains multiple video tracks"
         );
-        ensure!(
-            !mkv.tracks()
-                .iter()
-                .any(|track| track.track_type() == TrackType::Subtitle
-                    && (track.flag_default() || track.flag_forced())),
-            "MKV selects a subtitle track"
-        );
+        let subtitles = subtitles::tracks(mkv.tracks())?;
         let audio_tracks = || {
             mkv.tracks()
                 .iter()
@@ -207,9 +206,14 @@ impl Mkv {
             duration_ns,
             shift,
             tracks,
+            subtitles,
             chapters,
             bitrate,
         })
+    }
+
+    pub fn subtitle_scan(&self) -> SubtitleScan {
+        self.index.subtitle_scan()
     }
 
     pub fn duration(&self) -> f64 {
@@ -437,6 +441,7 @@ fn track_codec(track: &TrackEntry) -> &str {
         "A_FLAC" => "flac",
         "A_VORBIS" => "vorbis",
         "S_TEXT/UTF8" => "subrip",
+        "S_TEXT/WEBVTT" | "D_WEBVTT/SUBTITLES" | "D_WEBVTT/CAPTIONS" => "webvtt",
         "S_TEXT/ASS" => "ass",
         "S_TEXT/SSA" => "ssa",
         "S_HDMV/PGS" => "hdmv_pgs_subtitle",
