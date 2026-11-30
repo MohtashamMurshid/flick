@@ -88,6 +88,8 @@ enum Meaning {
     PitchCorrection(bool),
     Loop(bool),
     AudioDevice(Option<String>),
+    /// libmpv's `deinterlace`: automatic (true) or off.
+    Deinterlace(bool),
     /// Something only libmpv does.
     NeedsLibmpv,
 }
@@ -139,7 +141,12 @@ fn meaning(name: &str, value: &str) -> Meaning {
         | "saturation" | "gamma" | "hue" | "audio-delay" => zero(),
         "video-rotate" => off(&["0", "no"]),
         "video-aspect-override" => off(&["no", "-1", "0"]),
-        "video-unscaled" | "deinterlace" | "deband" => off(&["no"]),
+        "deinterlace" => match value {
+            "auto" => Meaning::Deinterlace(true),
+            "no" | "" => Meaning::Deinterlace(false),
+            _ => Meaning::NeedsLibmpv,
+        },
+        "video-unscaled" | "deband" => off(&["no"]),
         "ab-loop-a" | "ab-loop-b" => off(&["no"]),
         "sub-fps" => zero(),
         "sub-codepage" => off(&["auto", "utf-8", "UTF-8"]),
@@ -254,6 +261,8 @@ pub struct Native {
     scale: Cell<f32>,
     /// Colors and effects Core Image applies alongside the layer geometry.
     filters: RefCell<Option<Vec<LayerFilter>>>,
+    /// Automatic deinterlacing, as libmpv's `deinterlace` was last set.
+    deinterlace: Cell<bool>,
 }
 
 impl Native {
@@ -267,6 +276,7 @@ impl Native {
             geometry: Cell::new(Geometry::default()),
             scale: Cell::new(1.),
             filters: RefCell::new(None),
+            deinterlace: Cell::new(false),
         }
     }
 
@@ -329,7 +339,14 @@ impl Native {
             let effects = preferences
                 .native_audio_effects()
                 .ok_or_else(|| anyhow::anyhow!("Audio settings require libmpv"))?;
-            let engine = mac::Engine::open(path, layer, from, effects, preferences.max_volume)?;
+            let engine = mac::Engine::open(
+                path,
+                layer,
+                from,
+                effects,
+                preferences.max_volume,
+                self.deinterlace.get(),
+            )?;
             engine.place(f64::from(self.scale.get()), self.geometry.get());
             engine.set_filters(self.filters.borrow().as_deref().unwrap_or_default());
             *self.engine.borrow_mut() = Some(engine);
@@ -468,6 +485,9 @@ impl Native {
     /// Applies a property to AVPlayer. Returns true for subtitle settings
     /// owned by the active engine, since its track IDs can differ from libmpv's.
     pub fn property(&self, name: &str, value: &str, picture: bool) -> bool {
+        if name == "deinterlace" {
+            self.deinterlace.set(value.trim() == "auto");
+        }
         if !self.active() {
             return false;
         }
@@ -788,6 +808,7 @@ pub(crate) mod mac {
     };
     use crate::audio_dsp::volume_amplitude;
     use crate::audio_tap::Tap;
+    use crate::av_deinterlace::Deinterlacer;
     use crate::gpu_present::CGSize;
     use crate::mkv_hls::{Local, Server};
     use crate::native_subtitles::{Subtitles, mov};
@@ -804,8 +825,8 @@ pub(crate) mod mac {
     use std::path::{Path, PathBuf};
     use std::ptr::NonNull;
     use std::sync::Arc;
-    use std::sync::Once;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Once, OnceLock};
     use std::time::{Duration, Instant};
 
     #[repr(C)]
@@ -851,6 +872,15 @@ pub(crate) mod mac {
         static kCMTimeZero: CMTime;
         static kCMTimePositiveInfinity: CMTime;
         fn CMFormatDescriptionGetMediaSubType(description: *const c_void) -> u32;
+        fn CMFormatDescriptionGetExtensions(description: *const c_void) -> *mut AnyObject;
+        fn CMVideoFormatDescriptionCreate(
+            allocator: *const c_void,
+            codec: u32,
+            width: i32,
+            height: i32,
+            extensions: *const c_void,
+            description: *mut *mut c_void,
+        ) -> i32;
         fn CMVideoFormatDescriptionGetDimensions(description: *const c_void) -> CMVideoDimensions;
         fn CMVideoFormatDescriptionGetPresentationDimensions(
             description: *const c_void,
@@ -863,6 +893,15 @@ pub(crate) mod mac {
     unsafe extern "C" {
         fn VTIsHardwareDecodeSupported(codec: u32) -> u8;
         fn VTRegisterSupplementalVideoDecoderIfAvailable(codec: u32);
+        fn VTDecompressionSessionCreate(
+            allocator: *const c_void,
+            description: *const c_void,
+            decoder: *const c_void,
+            image_buffer_attributes: *const c_void,
+            callback: *const c_void,
+            session: *mut *mut c_void,
+        ) -> i32;
+        fn VTDecompressionSessionInvalidate(session: *mut c_void);
     }
 
     #[link(name = "AVFoundation", kind = "framework")]
@@ -970,6 +1009,8 @@ pub(crate) mod mac {
     pub struct Probe {
         duration: f64,
         video: VideoSize,
+        /// Flagged as two fields, for automatic deinterlacing.
+        interlaced: bool,
         fps: f64,
         bitrate: f64,
         video_codec: String,
@@ -1005,6 +1046,70 @@ pub(crate) mod mac {
         }
     }
 
+    /// Remuxed MPEG-2 video's sample entry, `mp4v`.
+    const MPEG2_ENTRY: u32 = u32::from_be_bytes(*b"mp4v");
+
+    /// Whether VideoToolbox decodes MPEG-2 (in software on Apple silicon).
+    fn mpeg2_decodable() -> bool {
+        static DECODABLE: OnceLock<bool> = OnceLock::new();
+        *DECODABLE.get_or_init(|| {
+            // SAFETY: CoreMedia and VideoToolbox objects created and released
+            // here; a null callback is allowed when no frame is decoded.
+            unsafe {
+                let mut description = std::ptr::null_mut();
+                let codec = u32::from_be_bytes(*b"mp2v");
+                if CMVideoFormatDescriptionCreate(
+                    std::ptr::null(),
+                    codec,
+                    720,
+                    576,
+                    std::ptr::null(),
+                    &mut description,
+                ) != 0
+                {
+                    return false;
+                }
+                let mut session = std::ptr::null_mut();
+                let status = VTDecompressionSessionCreate(
+                    std::ptr::null(),
+                    description,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &mut session,
+                );
+                if !session.is_null() {
+                    VTDecompressionSessionInvalidate(session);
+                    CFRelease(session);
+                }
+                CFRelease(description);
+                status == 0
+            }
+        })
+    }
+
+    /// Whether a format description says its frames hold two fields.
+    ///
+    /// # Safety
+    /// `description` is a live CMVideoFormatDescription.
+    unsafe fn two_fields(description: *const c_void) -> bool {
+        // SAFETY: guaranteed by the caller; the extensions are a dictionary
+        // the description owns.
+        unsafe {
+            let extensions = CMFormatDescriptionGetExtensions(description);
+            if extensions.is_null() {
+                return false;
+            }
+            let count: *mut AnyObject =
+                msg_send![extensions, objectForKey: ns_string("FieldCount")];
+            if count.is_null() {
+                return false;
+            }
+            let count: isize = msg_send![count, integerValue];
+            count == 2
+        }
+    }
+
     fn hardware_decode_supported(codec: u32) -> bool {
         const VP9: u32 = u32::from_be_bytes(*b"vp09");
         static REGISTER_VP9: Once = Once::new();
@@ -1031,8 +1136,13 @@ pub(crate) mod mac {
             return Ok(mkv);
         }
         let mkv = Local::open(path)?;
+        let codec = mkv.video_codec();
         anyhow::ensure!(
-            hardware_decode_supported(mkv.video_codec()),
+            if codec == MPEG2_ENTRY {
+                mpeg2_decodable()
+            } else {
+                hardware_decode_supported(codec)
+            },
             "VideoToolbox does not support this video codec"
         );
         Ok(mkv)
@@ -1093,8 +1203,10 @@ pub(crate) mod mac {
                 let language: *mut AnyObject = msg_send![*track, languageCode];
                 (codec_name(subtype(*track)), rust_string(language))
             });
+            let interlaced = two_fields(description);
             (duration > 0.).then(|| Probe {
                 duration,
+                interlaced,
                 video: VideoSize {
                     pixels: (stored.width.max(0) as u32, stored.height.max(0) as u32),
                     pixel_aspect: if par.is_finite() && par > 0. { par } else { 1. },
@@ -1140,6 +1252,9 @@ pub(crate) mod mac {
         pending_audio: Option<usize>,
         /// The audio track switched to, by libmpv's ID, for a handover.
         switched_audio: Option<i64>,
+        /// Deinterlaces interlaced video while automatic deinterlacing is
+        /// on.
+        deinterlacer: Option<Deinterlacer>,
     }
 
     impl Engine {
@@ -1149,6 +1264,7 @@ pub(crate) mod mac {
             from: &PlaybackSnapshot,
             audio_effects: AudioEffects,
             volume_limit: u32,
+            deinterlace: bool,
         ) -> anyhow::Result<Self> {
             let (mkv, timeline_offset, mut tracks, chapters, mkv_probe, mkv_subtitles) =
                 if uses_hls(path) {
@@ -1164,6 +1280,7 @@ pub(crate) mod mac {
                         .context("Missing MKV audio")?;
                     let probe = Probe {
                         duration: mkv.duration(),
+                        interlaced: mkv.interlaced(),
                         video: VideoSize {
                             pixels: (video.width, video.height),
                             pixel_aspect: mkv.pixel_aspect(),
@@ -1171,7 +1288,11 @@ pub(crate) mod mac {
                         },
                         fps: mkv.fps(),
                         bitrate: mkv.bitrate(),
-                        video_codec: codec_name(mkv.video_codec()),
+                        video_codec: if mkv.video_codec() == MPEG2_ENTRY {
+                            "mpeg2video".into()
+                        } else {
+                            codec_name(mkv.video_codec())
+                        },
                         audio: Some((
                             audio.codec.clone().unwrap_or_default(),
                             audio.language.clone(),
@@ -1281,7 +1402,7 @@ pub(crate) mod mac {
                     let _: () = msg_send![transaction, setDisableActions: true];
                     let _: () = msg_send![host, addSublayer: layer.root()];
                     let _: () = msg_send![transaction, commit];
-                    let engine = Self {
+                    let mut engine = Self {
                         path: path.to_owned(),
                         probe,
                         player,
@@ -1309,9 +1430,11 @@ pub(crate) mod mac {
                         seeking: None,
                         pending_audio: None,
                         switched_audio: None,
+                        deinterlacer: None,
                     };
                     engine.apply_sound();
                     engine.apply_rate();
+                    engine.set_deinterlace(deinterlace);
                     Ok(engine)
                 }
             })
@@ -1319,6 +1442,35 @@ pub(crate) mod mac {
 
         pub fn player_object(&self) -> usize {
             self.player as usize
+        }
+
+        /// Turns automatic deinterlacing on or off: it runs while on for
+        /// video flagged as interlaced.
+        pub fn set_deinterlace(&mut self, automatic: bool) {
+            let wanted = automatic && self.probe.interlaced;
+            if wanted == self.deinterlacer.is_some() {
+                return;
+            }
+            if !wanted {
+                self.layer.set_overlay(std::ptr::null_mut());
+                self.deinterlacer = None;
+                return;
+            }
+            let frame = if self.probe.fps > 0. {
+                1. / self.probe.fps
+            } else {
+                0.04
+            };
+            // SAFETY: the item is retained until Drop, which stops the
+            // deinterlacer first.
+            match unsafe { Deinterlacer::start(self.item, frame) } {
+                Ok(deinterlacer) => {
+                    self.layer.set_overlay(deinterlacer.layer());
+                    self.deinterlacer = Some(deinterlacer);
+                    tracing::info!("Deinterlacing interlaced video on the GPU");
+                }
+                Err(error) => tracing::warn!(%error, "Could not deinterlace on the GPU"),
+            }
         }
 
         pub fn video_size(&self) -> VideoSize {
@@ -1573,6 +1725,7 @@ pub(crate) mod mac {
                         let _: () = msg_send![self.player, setAudioOutputDeviceUniqueID: id];
                     }
                 }),
+                Meaning::Deinterlace(automatic) => self.set_deinterlace(automatic),
                 Meaning::Neutral | Meaning::NeedsLibmpv => {}
             }
         }
@@ -1671,7 +1824,8 @@ pub(crate) mod mac {
 
         pub fn ready_for_display(&self) -> bool {
             // SAFETY: the layer is live.
-            unsafe { msg_send![self.layer.video, isReadyForDisplay] }
+            let ready: bool = unsafe { msg_send![self.layer.video, isReadyForDisplay] };
+            ready || self.deinterlacer.as_ref().is_some_and(Deinterlacer::shown)
         }
 
         pub fn events(&mut self) -> Vec<PlayerEvent> {
@@ -1907,6 +2061,9 @@ pub(crate) mod mac {
     impl Drop for Engine {
         fn drop(&mut self) {
             self.remove_subtitle_observer();
+            if self.deinterlacer.take().is_some() {
+                self.layer.set_overlay(std::ptr::null_mut());
+            }
             autoreleasepool(|_| {
                 // SAFETY: objects retained in `open`, released once here.
                 unsafe {
@@ -1992,7 +2149,6 @@ mod tests {
             ("video-zoom", "0.000000"),
             ("video-rotate", "0"),
             ("video-aspect-override", "no"),
-            ("deinterlace", "no"),
             ("deband", "no"),
             ("brightness", "0"),
             ("audio-channels", "auto-safe"),
@@ -2029,6 +2185,10 @@ mod tests {
             Meaning::AudioDevice(Some("BuiltInSpeakerDevice".into()))
         );
         assert_eq!(meaning("audio-device", "auto"), Meaning::AudioDevice(None));
+        // Automatic deinterlacing stays on AVFoundation; a chosen filter
+        // comes as `vf` and goes to libmpv.
+        assert_eq!(meaning("deinterlace", "auto"), Meaning::Deinterlace(true));
+        assert_eq!(meaning("deinterlace", "no"), Meaning::Deinterlace(false));
     }
 
     #[test]
