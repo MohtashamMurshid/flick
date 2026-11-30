@@ -523,8 +523,9 @@ impl Flick {
 }
 
 impl Flick {
-    /// Adds a recording's teletext subtitle pages to libmpv as subtitle
-    /// tracks, once read in the background; see `teletext`.
+    /// Adds a recording's teletext subtitle pages as subtitle tracks, to
+    /// libmpv or AVFoundation's overlay, once read in the background; see
+    /// `teletext`.
     pub(super) fn load_teletext(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let generation = self.open_generation;
         cx.spawn(async move |this, cx| {

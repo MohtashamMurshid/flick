@@ -261,6 +261,32 @@ impl Subtitles {
         true
     }
 
+    /// Adds a subtitle file as a track without selecting it, as libmpv's
+    /// `sub-add FILE auto TITLE LANG` does: how Flick adds a recording's
+    /// teletext pages.
+    pub fn add(&mut self, path: &Path, title: &str, language: &str) -> bool {
+        let Some(format) = Format::sidecar(path) else {
+            return false;
+        };
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.track.external_path.as_deref() == Some(path))
+        {
+            return true;
+        }
+        let id = self.add_sidecar(path, language.to_owned(), Some(format), true);
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.track.id == id) {
+            entry.track.title = title.to_owned();
+        }
+        let path = path.to_owned();
+        let send = self.send.clone();
+        std::thread::spawn(move || {
+            let _ = send.send((id, read_sidecar(&path, format)));
+        });
+        true
+    }
+
     pub fn select(&mut self, name: &str, value: &str) -> bool {
         let primary = name == "sid";
         let id = match value {
@@ -423,7 +449,11 @@ impl Subtitles {
         let mut replay = Vec::new();
         for entry in self.entries.iter().filter(|entry| entry.manual) {
             if let Some(path) = path_arg(&entry.track.external_path) {
-                replay.push(vec!["sub-add".into(), path.into(), "auto".into()]);
+                let mut command = vec!["sub-add".into(), path.into(), "auto".into()];
+                if !entry.track.language.is_empty() {
+                    command.extend([entry.track.title.clone(), entry.track.language.clone()]);
+                }
+                replay.push(command);
             }
         }
         let primary = self

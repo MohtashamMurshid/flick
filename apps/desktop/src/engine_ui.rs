@@ -45,8 +45,6 @@ impl Flick {
             && crate::subtitles::sidecars(path)
                 .first()
                 .is_none_or(|file| file.format.is_some())
-            && !(crate::teletext::is_recording(path)
-                && crate::teletext::has_broadcast_subtitles(path))
             && player.native_can_play(path)
     }
 

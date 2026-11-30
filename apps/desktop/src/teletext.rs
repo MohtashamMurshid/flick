@@ -5,7 +5,8 @@
 //! and each packet is decoded per ETS 300 706: Hamming 8/4 addresses, odd
 //! parity text, the page header's erase flag and national character set,
 //! and the boxed text a subtitle page shows. Each page becomes timed cues,
-//! which Flick adds to libmpv as a subtitle track.
+//! which Flick adds as a subtitle track to libmpv or to AVFoundation's
+//! subtitle overlay.
 
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -129,72 +130,6 @@ fn row_text(bytes: &[u8], national: &[char; 13]) -> String {
         }
     }
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Whether a PMT section declares DVB bitmap subtitles (descriptor 0x59).
-fn pmt_has_dvb_subtitles(section: &[u8]) -> bool {
-    if section.len() < 12 {
-        return false;
-    }
-    let length = (usize::from(section[1] & 0x0F) << 8) | usize::from(section[2]);
-    let end = (3 + length).saturating_sub(4).min(section.len());
-    let info = (usize::from(section[10] & 0x0F) << 8) | usize::from(section[11]);
-    let mut at = 12 + info;
-    while at + 5 <= end {
-        let es_length = (usize::from(section[at + 3] & 0x0F) << 8) | usize::from(section[at + 4]);
-        let mut descriptor = at + 5;
-        let es_end = (at + 5 + es_length).min(end);
-        while descriptor + 2 <= es_end {
-            if section[descriptor] == 0x59 {
-                return true;
-            }
-            descriptor += 2 + usize::from(section[descriptor + 1]);
-        }
-        at += 5 + es_length;
-    }
-    false
-}
-
-/// Whether a recording carries subtitles only libmpv and Flick show:
-/// teletext subtitle pages or DVB bitmap subtitles, which AVFoundation
-/// plays past. Reads the first tables only.
-pub fn has_broadcast_subtitles(path: &Path) -> bool {
-    let Ok(file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut reader = std::io::BufReader::new(file.take(4 << 20));
-    let mut packet = [0u8; 188];
-    let mut pmts: Vec<u16> = Vec::new();
-    while reader.read_exact(&mut packet).is_ok() {
-        if packet[0] != 0x47 || packet[1] & 0x40 == 0 {
-            continue;
-        }
-        let pid = (u16::from(packet[1] & 0x1F) << 8) | u16::from(packet[2]);
-        let control = (packet[3] >> 4) & 3;
-        let offset = 4 + if control & 2 != 0 {
-            1 + usize::from(packet[4])
-        } else {
-            0
-        };
-        let Some(payload) = packet.get(offset..).filter(|_| control & 1 != 0) else {
-            continue;
-        };
-        let Some(section) = payload.get(1 + usize::from(payload[0])..) else {
-            continue;
-        };
-        if pid == 0 && section.len() >= 8 {
-            let length = (usize::from(section[1] & 0x0F) << 8) | usize::from(section[2]);
-            let end = (3 + length).saturating_sub(4).min(section.len());
-            for entry in section[8..end].as_chunks::<4>().0 {
-                if entry[0] != 0 || entry[1] != 0 {
-                    pmts.push((u16::from(entry[2] & 0x1F) << 8) | u16::from(entry[3]));
-                }
-            }
-        } else if pmts.contains(&pid) {
-            return !pmt_pages(section).is_empty() || pmt_has_dvb_subtitles(section);
-        }
-    }
-    false
 }
 
 /// Teletext pages to browse, as VLC shows them: each page's 25 rows of 40
@@ -980,13 +915,6 @@ mod tests {
         bytes.push(b'x');
         assert_eq!(row_text(&bytes, &national), "Shown");
         assert!(is_recording(Path::new("show.TS")));
-        let folder = tempfile::tempdir().unwrap();
-        let with = folder.path().join("with.ts");
-        std::fs::write(&with, recording()).unwrap();
-        assert!(has_broadcast_subtitles(&with));
-        let without = folder.path().join("without.ts");
-        std::fs::write(&without, &recording()[..188]).unwrap();
-        assert!(!has_broadcast_subtitles(&without));
         assert!(!is_recording(Path::new("film.mkv")));
     }
 

@@ -507,6 +507,11 @@ impl Native {
                     ["sub-add", path, "select"] if engine.subtitles.load(Path::new(path)) => {
                         return Some(Ok(()));
                     }
+                    ["sub-add", path, "auto", title, language]
+                        if engine.subtitles.add(Path::new(path), title, language) =>
+                    {
+                        return Some(Ok(()));
+                    }
                     ["add", "sub-delay", value] if let Some(step) = number(value) => {
                         engine.subtitles.delay += step;
                         return Some(Ok(()));
