@@ -4082,6 +4082,7 @@ impl Flick {
     }
 
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        tracing::debug!(?page, "Showing a library page");
         if self.view == View::Player {
             self.handle(Control::Library, window, cx);
         }

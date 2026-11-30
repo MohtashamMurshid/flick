@@ -186,6 +186,7 @@ impl Bridge {
             scale
         };
 
+        let count = entries.len();
         let changed = self.translation.update(
             entries,
             local,
@@ -197,7 +198,9 @@ impl Bridge {
             .into_iter()
             .map(|(id, action)| (self.translation.id(&id), action))
             .collect();
+        tracing::trace!(nodes = count, changed, "Synced the accessibility tree");
         if changed {
+            tracing::debug!(nodes = count, "Publishing an accessibility tree update");
             // AccessKit may lock its adapter while requesting activation. Take
             // the snapshot lock inside the update callback in the same order.
             let update = || self.published.lock().unwrap().take_update();

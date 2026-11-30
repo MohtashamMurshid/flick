@@ -303,6 +303,8 @@ jobs:
       # through the player's transparent window; the runner has no VAAPI
       # device, so libmpv decodes in software and uploads to OpenGL.
       - name: Present the test video on a Wayland subsurface
+        # Runs after an earlier check failed too, so each run reports every check.
+        if: ${{ !cancelled() }}
         continue-on-error: ${{ github.event_name != 'pull_request' }}
         timeout-minutes: 5
         run: |
@@ -409,6 +411,8 @@ jobs:
       # the whole screen; reference.png is the video's own frame at 6 s, to
       # compare colors and orientation with.
       - name: Present the test video through a shared GPU texture on X11
+        # Runs after an earlier check failed too, so each run reports every check.
+        if: ${{ !cancelled() }}
         continue-on-error: ${{ github.event_name != 'pull_request' }}
         timeout-minutes: 5
         run: |
@@ -508,6 +512,8 @@ jobs:
       # software renderers and there is no VAAPI device, so this compares
       # total work under equal conditions, not power on real hardware.
       - name: Compare CPU with VLC
+        # Runs after an earlier check failed too, so each run reports every check.
+        if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 10
         run: |

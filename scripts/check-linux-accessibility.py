@@ -129,7 +129,7 @@ def main(executable):
             "FLICK_LOCAL_TRANSFERS": "1",
             "FLICK_AUDIO": "null",
             # Logs each action AT-SPI sends and what Flick did with it.
-            "RUST_LOG": "flick=info,flick::a11y_accesskit=debug",
+            "RUST_LOG": "flick=info,flick::a11y_accesskit=debug,flick::ui=debug",
         }
         with subprocess.Popen([executable], env=env) as process:
             try:
@@ -144,7 +144,7 @@ def main(executable):
                 logs = Path(profile, "data", "logs")
                 for log in sorted(logs.glob("*")) if logs.is_dir() else []:
                     print(f"--- {log.name}", flush=True)
-                    print("\n".join(log.read_text(errors="replace").splitlines()[-30:]), flush=True)
+                    print("\n".join(log.read_text(errors="replace").splitlines()[-200:]), flush=True)
 
 
 if __name__ == "__main__":
