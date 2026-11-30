@@ -6,6 +6,23 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Local MKV playback through AVFoundation on 2026-11-30
+
+Apple silicon Mac mini (M6), macOS 27.2, Rust 1.99.0, FFmpeg 7.0 from `~/.local/bin`, and the shipping libmpv 0.42.0 from `/tmp/flick-dmg/fw`. The console was screen-locked.
+
+**Backend tests**
+
+- `cargo fmt --all -- --check` and `cargo clippy --locked --features runtime-shaders -p flick --all-targets -- -D warnings` passed. `cargo test --locked --features runtime-shaders -p flick` passed 479 tests, with 25 ignored. Unit tests cover MP4 box sizes, fragment offsets, signed composition offsets, decode-time continuity, legacy AAC configuration, and audio timestamp rounding.
+- `cargo test --locked --features runtime-shaders -p flick real_mkv_hls -- --ignored` passed both tests. FFmpeg generated 10-second H.264/AAC, default open-GOP x265 HEVC/AC-3, H.264/E-AC-3, and H.264 with two AAC tracks, a non-default SRT track, and chapters. The Dolby fixtures used 5.1 audio. The test requested each clip's last fragment first and checked each `init.mp4` plus fragment with `ffprobe -v error -show_frames`. A separate headless AVPlayer process reached ready, advanced past 2 s, sought to the middle within 0.5 s while paused, then resumed and advanced another second on each fixture. These tests used local files and loopback HTTP.
+- The broader `real_ -- --ignored --test-threads=1` run with the shipping libmpv and `FLICK_AUDIO=null` passed 21 tests. The existing `real_live_text_reads_the_frame` failed with “Vision could not read the frame” on this branch and on the same fixture at its base, `7ac4221`.
+- Full desktop Clippy cross-checks stopped in C dependencies. Linux lacked `x86_64-linux-gnu-gcc` and Windows lacked SDK headers such as `windows.h`. A temporary harness linted the portable remuxer and the non-macOS engine path with `-D warnings` for both `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`.
+
+**Desktop build and playback**
+
+- `cargo build --locked --features runtime-shaders -p flick` passed. The unbundled development binary presented the MKV fixture through AVFoundation without an Info.plist. `scripts/package-macos.sh --skip-build --no-dmg` built and verified an ad-hoc signed test bundle from a release `runtime-shaders` build. Its Info.plist had `NSAppTransportSecurity.NSAllowsLocalNetworking=true`, and the bundled app also presented the MKV through AVFoundation.
+- A temporary command driver exercised the desktop player. The fixture exposed both chapters, audio tracks 1 and 2 with 2 selected, and subtitle track 1. At a paused position of 2.50 s, `add chapter 1` moved to 5.00 s through AVFoundation. Selecting audio 1 reopened the MKV in libmpv with audio 1 selected at 5.00 s, still paused. Selecting subtitle 1 on a fresh open did the same at 3.00 s. `screenshot-to-file` handed over at 4.00 s and saved a 320×180 PNG. Playback was exercised through the window's commands and presentation layer on a locked session.
+- The 4K60 H.264 comparison used the same 38 s MKV in both engines. FFmpeg copied the 4K60 benchmark video into Matroska with a generated AAC tone. Muted release builds played in a 1920×965 window. After about 5 s of warm-up, `ps -o time` recorded 0.77 CPU seconds over 20.02 s (3.85% of a core) through AVFoundation with HLS remuxing and 1.79 CPU seconds over 20.01 s (8.94%) through libmpv. AVPlayer reported zero dropped frames across the sample. libmpv presented about 300 GPU frames per 5 s and its output-drop count was unchanged during the sample. The measurement covers Flick's process.
+
 ### VLC parity: GPU presentation, player features, and integration on 2026-11-30
 
 On the Mac mini (Apple M6, macOS 27.2, screen locked) with Rust 1.99.0, on branch `t3/vlc-feature-parity`. libmpv for the real tests and the app was the shipping 0.1.2 DMG's own `Contents/Frameworks` (libmpv 0.42.0, FFmpeg 9.0.2), loaded with `DYLD_LIBRARY_PATH` and `FLICK_MPV_LIBRARY`. Fixtures were generated with FFmpeg 7 (`h264_videotoolbox`, `hevc_videotoolbox`).
