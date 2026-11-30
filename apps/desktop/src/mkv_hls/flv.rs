@@ -361,6 +361,8 @@ impl Flv {
                 sets,
                 annexb: false,
                 frame_ns: Some(frame_ms as u64 * MS as u64),
+                sequence: None,
+                fields: None,
             },
             audio: vec![AudioStream {
                 format,

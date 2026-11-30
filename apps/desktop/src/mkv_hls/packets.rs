@@ -10,6 +10,7 @@
 
 use super::frames::{self, Framing};
 use super::mp4::{self, Audio, AudioRun, Sample, VIDEO_TIMESCALE, Video, ticks};
+use super::mpeg2;
 use super::nal::{self, ParameterSets};
 use super::{Part, Rendition, SubtitleScan, SubtitleTrack};
 use crate::audio_transcode::{self, CHUNK_FRAMES, Packet, Packets, Transcoder};
@@ -24,13 +25,16 @@ const NS: i64 = 1_000_000_000;
 pub enum VideoCodec {
     H264,
     Hevc,
+    Mpeg2,
 }
 
 impl VideoCodec {
-    fn nal(self) -> nal::Codec {
+    /// The NAL unit syntax, for H.264 and HEVC.
+    pub fn nal(self) -> Option<nal::Codec> {
         match self {
-            Self::H264 => nal::Codec::H264,
-            Self::Hevc => nal::Codec::Hevc,
+            Self::H264 => Some(nal::Codec::H264),
+            Self::Hevc => Some(nal::Codec::Hevc),
+            Self::Mpeg2 => None,
         }
     }
 
@@ -38,6 +42,7 @@ impl VideoCodec {
         match self {
             Self::H264 => "h264",
             Self::Hevc => "hevc",
+            Self::Mpeg2 => "mpeg2video",
         }
     }
 }
@@ -50,6 +55,10 @@ pub struct VideoStream {
     /// Whether units hold start codes rather than 4-byte lengths.
     pub annexb: bool,
     pub frame_ns: Option<u64>,
+    /// MPEG-2's sequence header, for the sample entry.
+    pub sequence: Option<mpeg2::Sequence>,
+    /// Interlaced video: whether the top field comes first.
+    pub fields: Option<bool>,
 }
 
 /// An audio stream's format as its container declares it.
@@ -292,31 +301,54 @@ impl Remux {
             .collect();
         ensure!(routes[0].is_some(), "Unsupported audio codec");
         let served = served(&routes);
-        let codec = video.codec.nal();
-        let picture = video.sets.picture(codec)?;
-        let config = video.sets.config(codec)?;
-        let width = u16::try_from(picture.width)?;
-        let height = u16::try_from(picture.height)?;
-        let frame_ns = video.frame_ns.or(picture.frame_ns);
-        let pixel_aspect = picture.aspect;
+        let (codec, config, width, height, pixel_aspect, frame_ns) =
+            match (video.codec.nal(), &video.sequence) {
+                (Some(codec), _) => {
+                    let picture = video.sets.picture(codec)?;
+                    (
+                        match codec {
+                            nal::Codec::H264 => *b"avc1",
+                            nal::Codec::Hevc => *b"hvc1",
+                        },
+                        video.sets.config(codec)?,
+                        picture.width,
+                        picture.height,
+                        picture.aspect,
+                        video.frame_ns.or(picture.frame_ns),
+                    )
+                }
+                (None, Some(sequence)) => {
+                    ensure!(
+                        sequence.chroma_format == 1,
+                        "Only 4:2:0 MPEG-2 video is decoded by VideoToolbox"
+                    );
+                    (
+                        *b"mp4v",
+                        sequence.config.clone(),
+                        sequence.width,
+                        sequence.height,
+                        sequence.aspect,
+                        video.frame_ns.or(sequence.frame_ns),
+                    )
+                }
+                (None, None) => anyhow::bail!("Missing MPEG-2 sequence header"),
+            };
         let video_entry = Video {
-            codec: match video.codec {
-                VideoCodec::H264 => *b"avc1",
-                VideoCodec::Hevc => *b"hvc1",
-            },
+            codec,
             config,
-            width,
-            height,
+            width: u16::try_from(width)?,
+            height: u16::try_from(height)?,
             pixel_aspect,
             frame_ns,
+            fields: video.fields,
         };
         let mut tracks = vec![Track {
             id: 1,
             kind: "video".into(),
             codec: Some(video.codec.name().into()),
             selected: true,
-            width: picture.width,
-            height: picture.height,
+            width,
+            height,
             ..Default::default()
         }];
         for (index, stream) in audio.iter().enumerate() {
@@ -370,6 +402,11 @@ impl Remux {
         self.video
             .pixel_aspect
             .map_or(1., |(w, h)| f64::from(w) / f64::from(h))
+    }
+
+    /// Whether the video is interlaced, for deinterlacing.
+    pub fn interlaced(&self) -> bool {
+        self.video.fields.is_some()
     }
 
     pub fn segments(&self) -> usize {
@@ -533,7 +570,11 @@ impl Remux {
                 continue;
             }
             keyed = true;
-            let data = nal::sample(self.codec.nal(), &self.sets, &unit.data, self.annexb)?;
+            let data = match self.codec.nal() {
+                Some(codec) => nal::sample(codec, &self.sets, &unit.data, self.annexb)?,
+                // MPEG-2 pictures go in as they are, with their headers.
+                None => unit.data,
+            };
             video.push(Sample {
                 data,
                 pts: ticks(pts, VIDEO_TIMESCALE)?,
