@@ -14,6 +14,8 @@ mod library_files;
 mod live_text;
 mod logs;
 mod menus;
+#[cfg(any(target_os = "macos", test))]
+mod mkv_hls;
 mod model;
 mod motion;
 mod music;

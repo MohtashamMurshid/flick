@@ -1,6 +1,5 @@
-//! Which engine plays a video: AVFoundation for what it plays as it is
-//! (see `av_engine`), libmpv for everything else, and the hand-over when a
-//! video playing through AVFoundation asks for something only libmpv does.
+//! Chooses AVFoundation for supported local files, including MKV over
+//! loopback HLS, and hands playback to libmpv for features it provides.
 
 use super::*;
 use crate::player_prefs::{Channels, StereoMode};

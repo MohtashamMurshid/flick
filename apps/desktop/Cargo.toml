@@ -72,8 +72,13 @@ trash = { version = "=5.2.9", optional = true }
 [dev-dependencies]
 proc-macro2 = "1"
 syn = { version = "2", default-features = false, features = ["parsing"] }
+# Exercise the portable remuxer on every desktop target.
+axum.workspace = true
+matroska-demuxer = "0.8.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+axum.workspace = true
+matroska-demuxer = "0.8.1"
 # Float on Top, and media keys and Now Playing through MediaPlayer.framework.
 objc2 = { version = "0.6", optional = true }
 block2 = { version = "0.6", optional = true }
