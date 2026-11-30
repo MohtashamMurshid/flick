@@ -2,7 +2,9 @@
 //! Vision framework reads a screenshot, and Flick copies the lines it
 //! recognizes. Other systems have no built-in text recognition.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::tr;
+#[cfg(target_os = "macos")]
+use crate::i18n::trf;
 use anyhow::Result;
 use std::path::Path;
 
