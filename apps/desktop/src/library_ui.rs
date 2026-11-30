@@ -3127,7 +3127,13 @@ impl Flick {
                     .mt_2()
                     .text_size(t.font(12.))
                     .text_color(t.muted)
-                    .child(trf("{0}K to search or paste a link  ·  {0}, for Settings", &[&command])),
+                    .child(trf(
+                        "{0} to search or paste a link  ·  {1} for Settings",
+                        &[
+                            &crate::i18n::isolate(&format!("{command}K")),
+                            &crate::i18n::isolate(&format!("{command},")),
+                        ],
+                    )),
             )
     }
 

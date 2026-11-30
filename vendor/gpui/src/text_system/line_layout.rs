@@ -209,7 +209,7 @@ impl LineLayout {
 
 /// Flick: whether text has Hebrew, Arabic, Syriac, Thaana, or N'Ko letters,
 /// which are read right to left.
-fn has_right_to_left(text: &str) -> bool {
+pub(crate) fn has_right_to_left(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
             c,

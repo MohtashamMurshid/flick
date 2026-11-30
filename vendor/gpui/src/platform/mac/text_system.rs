@@ -25,7 +25,7 @@ use core_text::{
         kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait, kCTFontWidthTrait,
     },
     line::CTLine,
-    string_attributes::kCTFontAttributeName,
+    string_attributes::{kCTFontAttributeName, kCTParagraphStyleAttributeName},
 };
 use font_kit::{
     font::Font as FontKitFont,
@@ -46,6 +46,38 @@ use smallvec::SmallVec;
 use std::{borrow::Cow, char, convert::TryFrom, sync::Arc};
 
 use super::open_type::apply_features_and_fallbacks;
+
+/// Flick: a CoreText paragraph style whose base writing direction is right
+/// to left.
+fn right_to_left_paragraph() -> core_foundation::base::CFType {
+    #[repr(C)]
+    struct CTParagraphStyleSetting {
+        spec: u32,
+        value_size: usize,
+        value: *const std::ffi::c_void,
+    }
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        fn CTParagraphStyleCreate(
+            settings: *const CTParagraphStyleSetting,
+            count: usize,
+        ) -> core_foundation::base::CFTypeRef;
+    }
+    // CTParagraphStyleSpecifier and CTWritingDirection in CTParagraphStyle.h.
+    const BASE_WRITING_DIRECTION: u32 = 13;
+    const RIGHT_TO_LEFT: i8 = 1;
+    let direction = RIGHT_TO_LEFT;
+    let setting = CTParagraphStyleSetting {
+        spec: BASE_WRITING_DIRECTION,
+        value_size: std::mem::size_of::<i8>(),
+        value: (&raw const direction).cast(),
+    };
+    // SAFETY: one setting whose value outlives the call; CoreText copies it
+    // and returns a new paragraph style, owned under the create rule.
+    unsafe {
+        core_foundation::base::CFType::wrap_under_create_rule(CTParagraphStyleCreate(&setting, 1))
+    }
+}
 
 #[allow(non_upper_case_globals)]
 const kCGImageAlphaOnly: u32 = 7;
@@ -481,6 +513,19 @@ impl MacTextSystemState {
                     );
                 }
             }
+        }
+        // Flick: in a mirrored layout, a line with right-to-left letters
+        // reads right to left even when it starts with a Latin word, such as
+        // "Flick" in an Urdu sentence. CoreText would otherwise take the
+        // direction from the first strong letter. Lines without such letters,
+        // such as file names, keep their own direction.
+        if crate::mirrored_layout() && crate::text_system::has_right_to_left(text) {
+            let range = CFRange::init(0, string.char_len());
+            string.set_attribute(
+                range,
+                unsafe { kCTParagraphStyleAttributeName },
+                &right_to_left_paragraph(),
+            );
         }
         // Retrieve the glyphs from the shaped line, converting UTF16 offsets to UTF8 offsets.
         let line = CTLine::new_with_attributed_string(string.as_concrete_TypeRef());

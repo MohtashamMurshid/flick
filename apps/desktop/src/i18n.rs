@@ -164,6 +164,18 @@ pub fn right_to_left() -> bool {
     is_right_to_left(ACTIVE.get().copied().unwrap_or_default().tag())
 }
 
+/// `text` kept in its own direction inside a translated sentence: wrapped in
+/// a first-strong isolate when the interface is right to left, so a shortcut
+/// such as ⌘K or a file name isn't reordered by the words around it. Unchanged
+/// otherwise. Only for text that is shown, never for paths or keys.
+pub fn isolate(text: &str) -> String {
+    if right_to_left() {
+        format!("\u{2068}{text}\u{2069}")
+    } else {
+        text.to_owned()
+    }
+}
+
 fn is_right_to_left(tag: &str) -> bool {
     matches!(
         tag.split('-').next().unwrap_or_default(),

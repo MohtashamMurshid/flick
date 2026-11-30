@@ -6,6 +6,22 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Right-to-left sentences that start with a Latin word, and the shortcut hint, on 2026-11-30
+
+On the Mac mini (macOS 27.2, screen locked), an unbundled debug build against the shipping libmpv, `FLICK_AUDIO=null`, and a throwaway profile set to Urdu.
+
+- **Found by the nine-languages work.** In every right-to-left catalog, a sentence that starts with a Latin word ("Flick", "TV", "Blu-ray") was laid out left to right, with that word at the left end: 82 strings in Kashmiri, 89 in Urdu, 23 in Persian, and 11 in Arabic. CoreText takes a line's direction from its first strong letter. While the layout is mirrored, a line with Hebrew or Arabic-script letters now gets a right-to-left base direction.
+  - **Seen:** Home's "Flick میں خوش آمدید" now has "Flick" at the right end, where the sentence begins, and the buttons' ellipses sit at the left end, where Urdu sentences end.
+- **The shortcut hint under Home's buttons.** Its source string was "{0}K to search or paste a link · {0}, for Settings", with only "⌘" as the argument, so translators had to keep "K" and "," beside the placeholder. In Urdu the result rendered "K⌘" and ",⌘". 15 catalogs had broken it outright:
+  - Turkish, Azerbaijani, Kazakh, and Uzbek put a word between "⌘" and "K".
+  - Czech, Polish, Slovak, Thai, Khmer, and Georgian lost the ",".
+  - Greek used a Greek "Κ".
+
+  The string now takes the whole shortcuts as `{0}` and `{1}`. A right-to-left interface wraps them in Unicode first-strong isolates (`i18n::isolate`), which only that call uses. The 85 catalogs were rekeyed mechanically, and the 15 broken ones and Latvian's comma were rewritten by hand.
+  - **Seen in Urdu:** "⌘K" and "⌘," read correctly, with nothing visible from the isolates.
+- **Tests and lint.** `cargo test -p flick --features runtime-shaders` passed 555 tests, with 45 ignored, including the catalog coverage test. `cargo fmt --all -- --check` and strict clippy passed.
+- **Not covered.** Linux (cosmic-text) and Windows (DirectWrite) still take a line's direction from its first strong letter, and weren't seen in a right-to-left language.
+
 ### Installing yt-dlp from a failed link download on 2026-11-30
 
 On the Mac mini (Apple M6, macOS 27.2, screen locked), an unbundled debug build (`--features runtime-shaders`) against the shipping 0.1.2 DMG's libmpv, with `FLICK_AUDIO=null`, a throwaway profile, and downloads going to a scratch folder that was deleted afterwards.
