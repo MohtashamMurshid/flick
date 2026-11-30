@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Flick</string>
+
+    <!-- Tabs -->
+    <string name="tab_local">On This Device</string>
+    <string name="tab_remote">Remote Libraries</string>
+
+    <!-- Local videos -->
+    <string name="add_videos">Add Videos</string>
+    <string name="no_videos">No Videos</string>
+    <string name="no_local_videos_description">Add videos from this device to watch them here.</string>
+    <string name="remove_from_list">Remove from Flick</string>
+    <string name="local_file_unavailable">This file is no longer available.</string>
+    <string name="no_file_picker">This device has no file picker for choosing videos.</string>
+    <string name="more_options">More options for %1$s</string>
+
+    <!-- Remote libraries -->
+    <string name="add_server">Add Server</string>
+    <string name="pair_again">Pair Again</string>
+    <string name="forget">Forget</string>
+    <string name="cancel">Cancel</string>
+    <string name="no_remote_libraries">No Remote Libraries</string>
+    <string name="no_remote_libraries_description">Pair with a Flick server to watch its videos.</string>
+    <string name="forget_server_title">Forget this server?</string>
+    <string name="forget_server_message">Flick removes the pairing with %1$s and the positions saved for its videos on this device.</string>
+    <string name="server_address">Server address</string>
+    <string name="server_address_placeholder">flick.local:47117</string>
+    <string name="pairing_code">Pairing code</string>
+    <string name="pairing_code_placeholder">6-digit code</string>
+    <string name="pairing_instructions">Open a pairing code on the Flick server, then enter its address and the code shown there.</string>
+    <string name="pair">Pair</string>
+    <string name="pairing">Pairing…</string>
+    <string name="back">Back</string>
+    <string name="loading_library">Loading library…</string>
+    <string name="library_unavailable">Library Unavailable</string>
+    <string name="retry">Retry</string>
+    <string name="no_remote_videos_description">This server has no videos in its library.</string>
+    <string name="section_videos">Videos</string>
+    <string name="waiting_for_download">Waiting for server download</string>
+    <string name="episode_detail">Season %1$d, Episode %2$d</string>
+    <string name="playback_progress">Playback progress</string>
+
+    <!-- Player -->
+    <string name="close_player">Close player</string>
+    <string name="server_subtitles">Server subtitles</string>
+    <string name="subtitles_off">Off</string>
+    <string name="audio_track">Audio track</string>
+    <string name="quality">Quality</string>
+    <string name="quality_original">Original</string>
+    <string name="quality_1080p_high">1080p High</string>
+    <string name="quality_1080p" translatable="false">1080p</string>
+    <string name="quality_720p" translatable="false">720p</string>
+    <string name="quality_480p" translatable="false">480p</string>
+    <string name="original_only">This server offers Original quality only.</string>
+    <string name="track_number">Track %1$d</string>
+    <string name="opening_video">Opening video…</string>
+    <string name="playback_failed">Playback failed</string>
+    <string name="subtitles_unavailable">Subtitles unavailable</string>
+    <string name="ok">OK</string>
+    <string name="pip_play">Play</string>
+    <string name="pip_pause">Pause</string>
+
+    <!-- Errors -->
+    <string name="error_invalid_address">Enter a server address, such as flick.local:47117.</string>
+    <string name="error_invalid_code">Enter the six-digit code shown on the server.</string>
+    <string name="error_unpaired">Pair this server again. Its token is missing or no longer valid.</string>
+    <string name="error_no_code">Open a new pairing code on the server and try again.</string>
+    <string name="error_throttled">Too many requests. Wait a moment and try again.</string>
+    <string name="error_invalid_response">The server did not return a valid Flick response.</string>
+    <string name="error_unavailable">Could not reach the server. Check its address and your network.</string>
+    <string name="error_protocol_version">Flick protocol version %1$d is unsupported. Update Flick on both devices.</string>
+    <string name="error_http_status">The server returned HTTP %1$d.</string>
+    <string name="error_subtitle_unreadable">Flick could not read this subtitle file.</string>
+    <string name="error_unknown">Something went wrong.</string>
+    <string name="error_playback_try_quality">This device could not play this video. Try a different streaming quality.</string>
+    <string name="error_playback_unsupported">This device could not play this video. The file may be damaged or use a format this device can\'t play.</string>
+    <string name="error_local_file_gone">Flick can no longer read this file. Remove it and add it again.</string>
+</resources>

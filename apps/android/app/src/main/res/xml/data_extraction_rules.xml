@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Pairing tokens are encrypted with a Keystore key that never leaves the
+  device, and local videos are document grants that do not survive a restore,
+  so neither is backed up. Servers and positions are.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="pairings.xml" />
+        <exclude domain="sharedpref" path="local.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="pairings.xml" />
+        <exclude domain="sharedpref" path="local.xml" />
+    </device-transfer>
+</data-extraction-rules>

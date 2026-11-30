@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- From packages/brand/flick-app-icon.svg: the 256-unit tile fills the central 72 of 108 units. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#27132F"
+        android:pathData="M0,0h108v108h-108z" />
+    <group
+        android:scaleX="0.28125"
+        android:scaleY="0.28125"
+        android:translateX="18"
+        android:translateY="18">
+        <path
+            android:fillColor="#FFB627"
+            android:fillAlpha="0.07"
+            android:pathData="M-7.27,154.03a92.16,92.16 0 1,0 184.32,0a92.16,92.16 0 1,0 -184.32,0z" />
+        <path
+            android:fillColor="#FFB627"
+            android:fillAlpha="0.1"
+            android:pathData="M22.17,154.03a62.72,62.72 0 1,0 125.44,0a62.72,62.72 0 1,0 -125.44,0z" />
+    </group>
+</vector>
