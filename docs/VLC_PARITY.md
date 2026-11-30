@@ -133,7 +133,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | Skins | Better | Built-in styles (macOS, Windows 11, GNOME) and themes. VLC's skins are Windows and Linux only; its macOS bundle has no skins module. Neither loads skin files on a Mac. |
 | Media library | Better | Continue Watching, Shows with next-episode play, Music by album and artist, History. |
 | Translations | Have | 77 languages, each fully translated, from the system's language or Settings › Appearance. VLC 3.0.24 for macOS ships 104 language files: 36 at least 90% translated, 52 at least 75%, and 68 at least half. Of those 68, Flick lacks nine (Asturian, Aragonese, Corsican, Friulian, Walloon, Bodo, Kashmiri, Maithili, and Valencian), and it has 18 that VLC hasn't half translated, among them Hindi, Tamil, Telugu, Persian, Urdu, and Swahili. Beyond Flick's first eleven, the translations were drafted by machine translation and reviewed by sampling. Right-to-left languages read right to left in each line and paragraph, but the window isn't mirrored as VLC's is. |
-| Screen readers | Partial | On macOS, Flick exposes an AppKit accessibility tree for the library, player HUD and panels, Settings, dialogs, downloads, remote-library controls, and picture in picture. Buttons, seek and volume sliders, and editable fields support accessibility actions. Playback announcements and the native menu bar are also available. Windows and Linux have no screen reader bridge. |
+| Screen readers | Partial | On macOS, Flick exposes an AppKit accessibility tree for the library, player HUD and panels, Settings, dialogs, downloads, remote-library controls, and picture in picture. Buttons, seek and volume sliders, and editable fields support accessibility actions. Playback announcements and the native menu bar are also available. On Windows (UI Automation, for Narrator, NVDA, and JAWS) and Linux (AT-SPI, for Orca on X11 and Wayland), AccessKit publishes the same tree with the same actions. That is unverified: CI steps that read the tree from outside and open Settings through it are written but haven't run yet, and no screen reader has been tried on either. |
 
 ## Streaming, sharing, and control
 
@@ -162,5 +162,5 @@ Of 79 rows, Flick has or betters VLC in 75, has a smaller version of 3, and lack
 
 1. **CPU for files only libmpv plays** (AVI, Vorbis audio, bitmap or styled subtitles, geometry and libmpv-only effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
 2. **Blu-ray menus**, which need BD-J and a menu interface.
-3. **Screen readers beyond macOS**, and a mirrored window for right-to-left languages.
+3. **Screen readers on Windows and Linux confirmed**: the AccessKit bridge is built, and its first CI run must show the tree and an action working, then Narrator, NVDA, and Orca need a try by hand. And a mirrored window for right-to-left languages.
 4. **Mobile apps.**
