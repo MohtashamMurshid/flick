@@ -769,6 +769,8 @@
   "Psychedelic": "사이키델릭",
   "Purple": "보라색",
   "Put .lua or .js scripts in {0}": ".lua 또는 .js 스크립트를 {0}에 넣습니다.",
+  "Puzzle (click two tiles to swap them)": "퍼즐 (두 조각을 클릭해 서로 바꾸기)",
+  "Puzzle solved": "퍼즐 완성",
   "Quality": "품질",
   "Quality: {0}": "품질: {0}",
   "Queue": "재생 대기열",

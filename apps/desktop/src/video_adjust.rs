@@ -379,6 +379,86 @@ impl Default for View360 {
     }
 }
 
+/// VLC's Puzzle: the picture in a 4×4 grid of shuffled tiles, which a
+/// click picks and a second click swaps, until it is whole again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Puzzle {
+    /// The source tile drawn at each place, row by row.
+    pub order: [u8; 16],
+    /// The tile picked to swap.
+    pub selected: Option<u8>,
+}
+
+impl Puzzle {
+    /// A shuffle that isn't already solved, from `seed`.
+    pub fn shuffled(seed: u64) -> Self {
+        let mut order: [u8; 16] = std::array::from_fn(|index| index as u8);
+        let mut state = seed | 1;
+        loop {
+            for index in (1..16).rev() {
+                // xorshift64
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                order.swap(index, (state % (index as u64 + 1)) as usize);
+            }
+            if !order
+                .iter()
+                .enumerate()
+                .all(|(index, tile)| index == *tile as usize)
+            {
+                return Self {
+                    order,
+                    selected: None,
+                };
+            }
+        }
+    }
+
+    /// Picks `place`, or swaps it with the place picked before.
+    pub fn click(&mut self, place: u8) {
+        let place = place.min(15);
+        match self.selected.take() {
+            Some(first) if first != place => {
+                self.order.swap(usize::from(first), usize::from(place))
+            }
+            Some(_) => {}
+            None => self.selected = Some(place),
+        }
+    }
+
+    pub fn solved(&self) -> bool {
+        self.order
+            .iter()
+            .enumerate()
+            .all(|(index, tile)| index == usize::from(*tile))
+    }
+
+    /// The order as shader parameters: libmpv allows a shader only a few,
+    /// so four-bit tile numbers are packed six to a number, exactly within
+    /// a float's 24-bit mantissa.
+    fn options(&self) -> String {
+        let pack = |tiles: &[u8]| {
+            tiles
+                .iter()
+                .enumerate()
+                .fold(0u32, |packed, (index, tile)| {
+                    packed | u32::from(*tile) << (4 * index)
+                })
+        };
+        format!(
+            "ta={},tb={},tc={},pick={}",
+            pack(&self.order[..6]),
+            pack(&self.order[6..12]),
+            pack(&self.order[12..]),
+            self.selected.map_or(-1, i32::from)
+        )
+    }
+}
+
+/// The puzzle on the picture as decoded, so its tiles are the video's.
+const PUZZLE_SHADER: &str = "//!PARAM ta\n//!TYPE float\n0.0\n\n//!PARAM tb\n//!TYPE float\n0.0\n\n//!PARAM tc\n//!TYPE float\n0.0\n\n//!PARAM pick\n//!TYPE float\n-1.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC Flick puzzle\nvec4 hook() {\n    vec2 cell = floor(HOOKED_pos * 4.0);\n    int place = int(cell.y) * 4 + int(cell.x);\n    int packed = place < 6 ? int(ta) : (place < 12 ? int(tb) : int(tc));\n    int shift = 4 * (place < 6 ? place : (place < 12 ? place - 6 : place - 12));\n    float tile = float((packed >> shift) & 15);\n    vec2 source = vec2(mod(tile, 4.0), floor(tile / 4.0));\n    vec2 inside = fract(HOOKED_pos * 4.0);\n    vec4 color = HOOKED_tex((source + inside) / 4.0);\n    vec2 edge = min(inside, 1.0 - inside) * HOOKED_size / 4.0;\n    if (min(edge.x, edge.y) < 1.5) color.rgb *= 0.35;\n    if (float(place) == pick && min(edge.x, edge.y) < 6.0) color.rgb = vec3(1.0, 0.8, 0.1);\n    return color;\n}\n";
+
 /// The 360° viewer for libmpv's GPU renderer. The first pass keeps the
 /// panorama as decoded; the second draws the view at the window's size, so
 /// its shape is the window's. `yaw`, `pitch`, and `fov` are parameters set
@@ -515,6 +595,8 @@ pub struct VideoAdjust {
     /// A 360° video looked at through a window, as VLC shows spherical
     /// video, instead of the whole stretched panorama.
     pub view360: Option<View360>,
+    /// VLC's Puzzle effect, while it is on.
+    pub puzzle: Option<Puzzle>,
     /// Each from −100 to 100; 0 leaves the picture unchanged.
     brightness: i32,
     contrast: i32,
@@ -582,6 +664,14 @@ impl VideoAdjust {
     }
 
     /// Turns the 360° view on, facing forward, or off.
+    /// Turns the puzzle on, shuffled by `seed`, or off.
+    pub fn toggle_puzzle(&mut self, seed: u64) {
+        self.puzzle = match self.puzzle {
+            Some(_) => None,
+            None => Some(Puzzle::shuffled(seed)),
+        };
+    }
+
     pub fn toggle_view360(&mut self) {
         self.view360 = match self.view360 {
             Some(_) => None,
@@ -715,7 +805,11 @@ impl VideoAdjust {
     /// The GLSL shaders for the GPU renderer, as (name, source): flip and
     /// mirror, then the effects. Each is a complete libmpv user shader.
     pub fn shaders(&self) -> Vec<(&'static str, String)> {
-        let view360 = self.view360.map(|_| ("view360", VIEW360_SHADER.to_owned()));
+        let view360 = self
+            .view360
+            .map(|_| ("view360", VIEW360_SHADER.to_owned()))
+            .into_iter()
+            .chain(self.puzzle.map(|_| ("puzzle", PUZZLE_SHADER.to_owned())));
         let mut bodies: Vec<(&'static str, &'static str)> = Vec::new();
         if self.flip {
             bodies.push((
@@ -800,14 +894,19 @@ impl VideoAdjust {
                 ("vf", self.gpu_filters()),
                 (
                     "glsl-shader-opts",
-                    self.view360.map_or(String::new(), |view| {
-                        format!(
-                            "yaw={},pitch={},fov={}",
-                            number(f64::from(view.yaw).to_radians()),
-                            number(f64::from(view.pitch).to_radians()),
-                            number(f64::from(view.fov).to_radians())
-                        )
-                    }),
+                    self.view360
+                        .map(|view| {
+                            format!(
+                                "yaw={},pitch={},fov={}",
+                                number(f64::from(view.yaw).to_radians()),
+                                number(f64::from(view.pitch).to_radians()),
+                                number(f64::from(view.fov).to_radians())
+                            )
+                        })
+                        .into_iter()
+                        .chain(self.puzzle.map(|puzzle| puzzle.options()))
+                        .collect::<Vec<_>>()
+                        .join(","),
                 ),
             ]);
             properties.extend(
@@ -853,6 +952,51 @@ fn number(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_puzzle_shuffles_swaps_and_solves() {
+        let mut puzzle = Puzzle::shuffled(42);
+        assert!(!puzzle.solved());
+        let mut order = puzzle.order;
+        order.sort_unstable();
+        assert_eq!(order, std::array::from_fn(|index| index as u8));
+        // Put every tile back by swapping, as a viewer would.
+        for place in 0..16u8 {
+            let at = puzzle.order.iter().position(|tile| *tile == place).unwrap() as u8;
+            if at != place {
+                puzzle.click(place);
+                assert_eq!(puzzle.selected, Some(place));
+                puzzle.click(at);
+                assert_eq!(puzzle.selected, None);
+            }
+        }
+        assert!(puzzle.solved());
+        let mut adjust = VideoAdjust::default();
+        adjust.toggle_puzzle(7);
+        assert!(adjust.shaders().iter().any(|(name, _)| *name == "puzzle"));
+        let options = adjust
+            .properties(Target {
+                gpu: true,
+                ..Default::default()
+            })
+            .into_iter()
+            .find(|(name, _)| *name == "glsl-shader-opts")
+            .unwrap()
+            .1;
+        assert!(
+            options.starts_with("ta=") && options.ends_with("pick=-1"),
+            "{options}"
+        );
+        let solved = Puzzle {
+            order: std::array::from_fn(|index| index as u8),
+            selected: Some(3),
+        };
+        // 0..5 packed: 0x543210; 6..11: 0xBA9876; 12..15: 0xFEDC.
+        assert_eq!(
+            solved.options(),
+            format!("ta={},tb={},tc={},pick=3", 0x54_3210, 0xBA_9876, 0xFEDC)
+        );
+    }
 
     fn software() -> Target {
         Target::default()

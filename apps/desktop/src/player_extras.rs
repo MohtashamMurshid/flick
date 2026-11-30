@@ -570,6 +570,31 @@ impl Flick {
     }
 }
 
+impl Flick {
+    /// The puzzle tile (0–15, row by row) under `position`, while the
+    /// puzzle is on and the click lands on the picture.
+    pub(super) fn puzzle_place(&self, position: gpui::Point<Pixels>) -> Option<u8> {
+        self.video_adjust.puzzle?;
+        let area = self.video_bounds.get();
+        let (width, height) = self.player.as_ref()?.display_size()?;
+        let (area_w, area_h) = (f32::from(area.size.width), f32::from(area.size.height));
+        if area_w <= 0. || area_h <= 0. || width == 0 || height == 0 {
+            return None;
+        }
+        // The picture fits the area, letterboxed.
+        let scale = (area_w / width as f32).min(area_h / height as f32);
+        let (shown_w, shown_h) = (width as f32 * scale, height as f32 * scale);
+        let left = f32::from(area.origin.x) + (area_w - shown_w) / 2.;
+        let top = f32::from(area.origin.y) + (area_h - shown_h) / 2.;
+        let x = (f32::from(position.x) - left) / shown_w;
+        let y = (f32::from(position.y) - top) / shown_h;
+        if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
+            return None;
+        }
+        Some((y * 4.).floor() as u8 * 4 + (x * 4.).floor() as u8)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

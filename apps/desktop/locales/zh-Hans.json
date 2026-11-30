@@ -769,6 +769,8 @@
   "Psychedelic": "迷幻的",
   "Purple": "紫色",
   "Put .lua or .js scripts in {0}": "将 .lua 或 .js 脚本放入 {0}",
+  "Puzzle (click two tiles to swap them)": "拼图（点按两块以交换）",
+  "Puzzle solved": "拼图完成",
   "Quality": "品质",
   "Quality: {0}": "质量：{0}",
   "Queue": "播放队列",

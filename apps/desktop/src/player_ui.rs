@@ -952,6 +952,27 @@ impl Flick {
             }))
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 this.focus.focus(window);
+                // The puzzle takes single clicks on the picture.
+                if event.click_count() == 1
+                    && let Some(place) = this.puzzle_place(event.position())
+                {
+                    this.adjust_video(
+                        |v| {
+                            if let Some(puzzle) = &mut v.puzzle {
+                                puzzle.click(place);
+                            }
+                        },
+                        cx,
+                    );
+                    if this
+                        .video_adjust
+                        .puzzle
+                        .is_some_and(|puzzle| puzzle.solved())
+                    {
+                        this.show_status(tr("Puzzle solved"));
+                    }
+                    return;
+                }
                 if event.click_count() == 2 {
                     if this.accepts_video_double_click() {
                         window.toggle_fullscreen();
@@ -3567,6 +3588,19 @@ impl Flick {
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.adjust_video(|v| v.toggle_view360(), cx)
+                            })),
+                        )
+                        .child(
+                            option(
+                                "video-puzzle".into(),
+                                tr("Puzzle (click two tiles to swap them)").into(),
+                                adjust.puzzle.is_some(),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let seed = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map_or(1, |elapsed| elapsed.as_nanos() as u64);
+                                this.adjust_video(|v| v.toggle_puzzle(seed), cx)
                             })),
                         )
                         .child(heading(tr("Deinterlace")))

@@ -769,6 +769,8 @@
   "Psychedelic": "Психоделический",
   "Purple": "Фиолетовый",
   "Put .lua or .js scripts in {0}": "Поместите сценарии .lua или .js в {0}.",
+  "Puzzle (click two tiles to swap them)": "Пазл (нажмите на две плитки, чтобы поменять их местами)",
+  "Puzzle solved": "Пазл собран",
   "Quality": "Качество",
   "Quality: {0}": "Качество: {0}",
   "Queue": "Очередь",

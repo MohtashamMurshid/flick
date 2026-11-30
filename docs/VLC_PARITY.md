@@ -81,7 +81,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | HDR | Have | HDR10 and HLG are tone-mapped on SDR displays by both engines, as VLC does. AVFoundation shows HDR as EDR on displays that have it; this test Mac's display has none, so that wasn't seen. |
 | Screenshots | Have | To a file or the clipboard; Live Text too. |
 | Logo and marquee overlays | Have | Settings › Overlays: text with the title, time, duration, or clock, and an image with its opacity, in a corner or the center. libmpv draws them on either renderer. |
-| Magnifier, puzzle, video wall | Partial | Zoom and pan cover the magnifier; no puzzle or video wall. (VLC's wallpaper mode is Windows only.) |
+| Magnifier, puzzle, video wall | Partial | Zoom and pan cover the magnifier. The puzzle shuffles the picture into 16 tiles that two clicks swap, on the GPU. No video wall across several windows. (VLC's wallpaper mode is Windows only.) |
 | Quality | Better | High-quality scaling uses libmpv's Lanczos and linear-light downscaling. |
 
 ## Audio
@@ -157,4 +157,4 @@ Of 79 rows, Flick has or betters VLC in 69, has a smaller version of 9, and lack
 2. **DVD menus**, which need libdvdnav (missing from the bundled Homebrew libmpv) and a menu interface, since mpv itself has none, and browsing teletext pages beyond subtitles.
 3. **More languages** (eleven now, VLC about 100), and a full accessibility tree for screen readers (AccessKit in GPUI).
 4. **Packaged releases for Intel Macs, Windows, and Linux,** and GPU presentation on Windows and Linux. The release workflow, install script, and download links name one Apple-silicon DMG today.
-5. The puzzle and video-wall filters, and mobile apps.
+5. The video-wall filter, and mobile apps.
