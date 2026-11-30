@@ -731,6 +731,10 @@ mod tests {
         assert_word("Հայերեն");
         assert_word("አማርኛ");
         assert_word("தமிழ்");
+        assert_word("मैथिली");
+        assert_word("کٲشُر");
+        // Kashmiri's letters and vowel signs beyond Urdu's.
+        assert_word("\u{0620}\u{0672}\u{0673}\u{06C4}\u{06C5}\u{06D0}\u{065F}\u{0654}\u{0655}\u{0656}");
         assert_word("e\u{0301}");
         // Those without may break between characters, but not before a mark.
         assert_not_word("你好");
