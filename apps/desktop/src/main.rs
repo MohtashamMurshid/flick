@@ -5,6 +5,10 @@ mod a11y_accesskit;
 mod a11y_mac;
 mod announce;
 mod assets;
+#[cfg(any(target_os = "macos", test))]
+mod audio_dsp;
+#[cfg(target_os = "macos")]
+mod audio_tap;
 mod av_engine;
 mod awake;
 mod benchmark;

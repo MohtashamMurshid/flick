@@ -271,6 +271,24 @@ pub const EQ_BANDS: [u32; 10] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 
 pub const EQ_LIMIT: i32 = 12;
 pub const EQ_STEP: i32 = 2;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AudioEffects {
+    pub equalizer: [i32; EQ_BANDS.len()],
+    pub preamp: i32,
+    pub stereo: StereoMode,
+}
+
+impl AudioEffects {
+    pub fn is_flat(self) -> bool {
+        self == Self::default()
+    }
+
+    /// Leave headroom for the largest EQ boost, as in mpv's filter chain.
+    pub fn level_db(self) -> i32 {
+        self.preamp - self.equalizer.into_iter().fold(0, i32::max)
+    }
+}
+
 /// Built-in equalizer settings, by name.
 pub const EQ_PRESETS: [(&str, [i32; 10]); 7] = [
     ("Flat", [0; 10]),
@@ -522,13 +540,34 @@ impl PlayerPreferences {
         }
     }
 
+    fn audio_effects(&self) -> AudioEffects {
+        AudioEffects {
+            equalizer: self.equalizer,
+            preamp: self.eq_preamp,
+            stereo: self.stereo_mode,
+        }
+    }
+
+    /// The settings that a file-based AVPlayer audio mix can reproduce.
+    pub fn native_audio_effects(&self) -> Option<AudioEffects> {
+        (!self.compressor
+            && !self.normalize
+            && !self.stereo_widen
+            && !self.headphones
+            && !self.spatializer
+            && !self.passthrough
+            && self.channels == Channels::Auto
+            && self.pitch == 0
+            && self.audio_filters.trim().is_empty())
+        .then(|| self.audio_effects())
+    }
+
     /// mpv's `af`: one FFmpeg `equalizer` per band that is not flat, then the
     /// user's own filters. Boosted bands lower the overall level by the
     /// largest boost, so the equalizer cannot clip.
     pub fn audio_filter_chain(&self) -> String {
         let mut filters = Vec::new();
-        let boost = self.equalizer.iter().copied().max().unwrap_or(0).max(0);
-        let level = self.eq_preamp - boost;
+        let level = self.audio_effects().level_db();
         if level != 0 {
             filters.push(format!("volume={level}dB"));
         }
@@ -573,8 +612,7 @@ impl PlayerPreferences {
     }
 
     /// mpv properties for these preferences, applied at startup and when
-    /// they change. The filter chains are set separately with the picture
-    /// adjustments.
+    /// they change. The filter chains are sent separately.
     pub fn properties(&self) -> Vec<(&'static str, String)> {
         let mut properties = vec![
             ("volume-max", self.max_volume.to_string()),

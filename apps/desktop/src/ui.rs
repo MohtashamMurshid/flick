@@ -641,9 +641,10 @@ pub struct Flick {
     /// Clockwise rotation in the playing video's metadata, applied as a
     /// filter because every player runs with `video-rotate=no`.
     file_rotation: u16,
-    /// The picture and audio filter properties last sent to mpv, so only
-    /// changes are sent again.
+    /// The picture filter properties last sent to mpv.
     picture_sent: Vec<(&'static str, String)>,
+    /// The audio filter chain and its AVFoundation equivalent, when available.
+    audio_sent: Option<(String, Option<crate::player_prefs::AudioEffects>)>,
     /// Holds the display awake while a video plays.
     awake: crate::awake::DisplayAwake,
     /// The `ao` Flick set for Spatial Audio; None leaves mpv's choice.
@@ -1041,6 +1042,7 @@ impl Flick {
             file_rotation: 0,
             // Nothing sent yet: the first video sends every property.
             picture_sent: Vec::new(),
+            audio_sent: None,
             awake: Default::default(),
             audio_output: None,
             scroll_pending: (false, 0.),
@@ -1886,10 +1888,12 @@ impl Flick {
             "Playing a local file"
         );
         let loaded = if native {
-            player.load_native(path).or_else(|error| {
-                tracing::warn!(%error, "Retrying local playback with libmpv");
-                player.load(&source)
-            })
+            player
+                .load_native(path, &self.store.data.player)
+                .or_else(|error| {
+                    tracing::warn!(%error, "Retrying local playback with libmpv");
+                    player.load(&source)
+                })
         } else {
             player.load(&source)
         };
@@ -2832,9 +2836,8 @@ impl Flick {
         self.apply_player_preferences(cx);
     }
 
-    /// The aspect ratio, deinterlacing, and filter chains for the playing
-    /// video: Flick's picture adjustments and the file's own rotation, then
-    /// the equalizer and the filters from Settings.
+    /// The aspect ratio, deinterlacing, and picture filters for the playing
+    /// video, including the file's rotation and the filters from Settings.
     fn picture_properties(&self) -> Vec<(&'static str, String)> {
         let preferences = &self.store.data.player;
         let gpu = self
@@ -2889,7 +2892,6 @@ impl Flick {
                     (name, value)
                 }
             })
-            .chain([("af", preferences.audio_filter_chain())])
             .collect()
     }
 
@@ -2999,6 +3001,16 @@ impl Flick {
     fn apply_player_preferences(&mut self, cx: &mut Context<Self>) {
         let preferences = self.store.data.player.clone();
         if let Some(player) = &self.player {
+            let audio = (
+                preferences.audio_filter_chain(),
+                preferences.native_audio_effects(),
+            );
+            if self.audio_sent.as_ref() != Some(&audio) {
+                match player.set_audio_filters(&audio.0, audio.1) {
+                    Ok(()) => self.audio_sent = Some(audio),
+                    Err(error) => self.error = Some(error.to_string()),
+                }
+            }
             for (name, value) in preferences.properties() {
                 if let Err(error) = player.set_optional_property(name, &value) {
                     tracing::debug!(%error, name, "Player preference not supported by this libmpv");

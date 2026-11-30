@@ -2,7 +2,6 @@
 //! loopback HLS, and hands playback to libmpv for features it provides.
 
 use super::*;
-use crate::player_prefs::{Channels, StereoMode};
 use std::path::Path;
 
 impl Flick {
@@ -20,6 +19,7 @@ impl Flick {
         // the layer and compositor can draw stay on AVFoundation.
         let adjusted = reopened && self.video_adjust.layer_filters().is_none();
         let speed = self.store.data.speed;
+        let volume = self.store.data.volume;
         preferences.system_player
             && std::env::var("FLICK_ENGINE").as_deref() != Ok("mpv")
             && self.native_video.is_some()
@@ -28,26 +28,16 @@ impl Flick {
             && !adjusted
             && self.recording.is_none()
             && !self.cast_holds_player()
-            && self.store.data.volume <= 100.
+            && preferences.native_audio_effects().is_some_and(|effects| {
+                (volume <= 100. && effects.is_flat()) || !crate::av_engine::uses_hls(path)
+            })
             && (0.25..=4.).contains(&speed)
             && preferences.video_filters.trim().is_empty()
-            && preferences.audio_filters.trim().is_empty()
             && preferences.mpv_options.trim().is_empty()
             && !preferences.scripts
             && !preferences.ipc
             && preferences.marquee.trim().is_empty()
             && preferences.logo.is_none()
-            && preferences.equalizer == [0; 10]
-            && preferences.eq_preamp == 0
-            && !(preferences.compressor
-                || preferences.normalize
-                || preferences.stereo_widen
-                || preferences.headphones
-                || preferences.spatializer
-                || preferences.passthrough)
-            && preferences.stereo_mode == StereoMode::Stereo
-            && preferences.channels == Channels::Auto
-            && preferences.pitch == 0
             && matches!(
                 self.store.data.appearance.subtitles.encoding.as_str(),
                 "" | "auto" | "utf-8" | "UTF-8"
