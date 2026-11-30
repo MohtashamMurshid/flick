@@ -2,8 +2,8 @@ name: Windows and Linux packages
 
 # Builds the Windows zip and the Linux tarball and .deb, and has each packed
 # Flick play a generated video headless with only its own libmpv (Windows)
-# or the system's (Linux). Runs when the packaging changes; release.yml
-# builds the same for releases.
+# or the system's (Linux). Also reads each desktop accessibility tree from
+# an external client. release.yml builds the same packages for releases.
 
 on:
   push:
@@ -13,6 +13,11 @@ on:
       - 'scripts/package-linux.sh'
       - 'apps/desktop/src/playback.rs' # where Flick looks for libmpv
       - 'apps/desktop/src/smoke.rs' # --smoke-test, which the jobs run
+      - 'apps/desktop/src/a11y*.rs'
+      - 'apps/desktop/src/a11y_accesskit/**'
+      - 'apps/desktop/Cargo.toml'
+      - 'Cargo.lock'
+      - 'scripts/check-*-accessibility.*'
       - '.github/workflows/package-windows-linux.yml'
   pull_request:
     paths:
@@ -20,6 +25,11 @@ on:
       - 'scripts/package-linux.sh'
       - 'apps/desktop/src/playback.rs'
       - 'apps/desktop/src/smoke.rs'
+      - 'apps/desktop/src/a11y*.rs'
+      - 'apps/desktop/src/a11y_accesskit/**'
+      - 'apps/desktop/Cargo.toml'
+      - 'Cargo.lock'
+      - 'scripts/check-*-accessibility.*'
       - '.github/workflows/package-windows-linux.yml'
   workflow_dispatch:
 
@@ -72,6 +82,19 @@ jobs:
         shell: pwsh
         run: scripts/package-windows.ps1 -OutputDir "$env:RUNNER_TEMP/out" -SmokeVideo "$env:RUNNER_TEMP/flick-test.mp4"
 
+      # Reads the tree from outside Flick and opens Settings through UI
+      # Automation. Pull requests fail when the tree is missing; elsewhere a
+      # failure only warns, so releases never wait on a runner's desktop.
+      - name: Check the UI Automation tree and open Settings
+        shell: powershell
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
+        timeout-minutes: 5
+        run: |
+          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
+          $package = Join-Path $env:RUNNER_TEMP 'flick-uia-package'
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
+          scripts/check-windows-accessibility.ps1 -Executable (Join-Path $package 'Flick/flick.exe')
+
       - uses: actions/upload-artifact@v7
         with:
           name: flick-windows
@@ -119,6 +142,17 @@ jobs:
           dpkg-deb --contents "$RUNNER_TEMP"/out/flick_*_amd64.deb
           sudo apt-get install -y "$RUNNER_TEMP"/out/flick_*_amd64.deb
           FLICK_AUDIO=null flick --smoke-test "$RUNNER_TEMP/flick-test.mp4"
+
+      # Runs the installed Flick in Xvfb with its own session bus and AT-SPI,
+      # reads the tree from outside, and opens Settings through AT-SPI.
+      - name: Check the AT-SPI tree through Xvfb
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
+        timeout-minutes: 5
+        run: |
+          sudo apt-get install --no-install-recommends -y \
+            at-spi2-core dbus-daemon libglib2.0-bin mesa-vulkan-drivers python3-pyatspi xauth xvfb
+          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- \
+            /usr/bin/python3 scripts/check-linux-accessibility.py /usr/bin/flick
 
       - uses: actions/upload-artifact@v7
         with:

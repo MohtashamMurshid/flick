@@ -169,6 +169,8 @@ impl NativeElement {
                     && value.is_finite()
             }
             Request::Text(_) => node.can_set && node.role == Role::Field,
+            #[cfg(test)]
+            Request::ScrollIntoView => false,
         };
         allowed && state.sender.send((state.id.clone(), request)).is_ok()
     }

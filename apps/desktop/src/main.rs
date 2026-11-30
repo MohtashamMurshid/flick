@@ -1,4 +1,6 @@
 mod a11y;
+#[cfg(any(windows, target_os = "linux", test))]
+mod a11y_accesskit;
 #[cfg(target_os = "macos")]
 mod a11y_mac;
 mod announce;
@@ -211,6 +213,9 @@ fn main() -> anyhow::Result<()> {
                 WindowBackgroundAppearance::Opaque
             },
             app_id: Some("flick".into()),
+            // UI Automation must subclass the HWND before it becomes visible.
+            #[cfg(windows)]
+            show: false,
             ..Default::default()
         };
         match cx.open_window(options, |window, cx| {
@@ -219,7 +224,11 @@ fn main() -> anyhow::Result<()> {
             menus::set_target(root.downgrade(), window.window_handle(), cx);
             root
         }) {
-            Ok(_) => cx.activate(true),
+            Ok(_handle) => {
+                #[cfg(windows)]
+                let _ = _handle.update(cx, |_, window, _| window.activate_window());
+                cx.activate(true);
+            }
             Err(error) => {
                 tracing::error!(%error, "Could not open the Flick window");
                 shutdown::request(cx);
