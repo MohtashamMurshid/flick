@@ -88,6 +88,20 @@ struct Frame {
     interlaced: bool,
 }
 
+/// A seek, asked for by the engine and taken by the decoder.
+#[derive(Default)]
+struct Seek {
+    /// Where it goes, in item seconds, until the decoder takes it.
+    target: Option<f64>,
+    /// Counts the seeks asked for.
+    generation: u64,
+    /// Whether AVPlayer has finished it, and when it began: until then its
+    /// clock can still read the old position, which would show the
+    /// pictures around it (a step back would show the frame it stepped
+    /// from).
+    done: Option<(Arc<AtomicBool>, Instant)>,
+}
+
 /// What the decoding and showing threads share with the engine.
 #[derive(Default)]
 struct State {
@@ -98,17 +112,13 @@ struct State {
     shown: AtomicBool,
     /// Decoding stopped on an error.
     failed: AtomicBool,
-    /// Where the latest seek goes, in item seconds, until the decoder
-    /// takes it.
-    seek: Mutex<Option<f64>>,
-    /// Counts the seeks the decoder has taken, so the showing thread shows
-    /// the first picture after one even while paused.
+    /// The latest seek, as one generation.
+    seek: Mutex<Seek>,
+    /// The generation of the seek the queued pictures follow, which the
+    /// decoder sets as it clears the queue for it, so the showing thread
+    /// shows the first picture after a seek, even while paused, and none
+    /// from an older seek while a newer one is pending.
     seeks: AtomicU64,
-    /// Whether AVPlayer has finished the latest seek, and when it began:
-    /// until then its clock can still read the old position, which would
-    /// show the pictures around it (a step back would show the frame it
-    /// stepped from).
-    seeking: Mutex<Option<(Arc<AtomicBool>, Instant)>>,
     frames: Mutex<VecDeque<Frame>>,
     /// Wakes the decoder when a picture leaves the queue or a seek comes.
     room: Condvar,
@@ -192,9 +202,11 @@ impl SoftwareVideo {
     /// Decodes from `time` on, in item seconds, for a seek that AVPlayer
     /// marks `done` when its clock has got there.
     pub fn seek(&self, time: f64, done: Arc<AtomicBool>) {
-        *self.state.seeking.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some((done, Instant::now()));
-        *self.state.seek.lock().unwrap_or_else(|e| e.into_inner()) = Some(time);
+        let mut seek = self.state.seek.lock().unwrap_or_else(|e| e.into_inner());
+        seek.target = Some(time);
+        seek.generation += 1;
+        seek.done = Some((done, Instant::now()));
+        drop(seek);
         self.state.room.notify_all();
     }
 }
@@ -269,8 +281,11 @@ fn decode_until_stopped(path: &Path, item: &Item, frame: f64, state: &State) -> 
     let mut settling: Option<(f64, Instant)> = None;
     let mut refilling = true;
     while !state.stop.load(Ordering::Acquire) {
-        let seek = state.seek.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(target) = seek {
+        let taken = {
+            let mut seek = state.seek.lock().unwrap_or_else(|e| e.into_inner());
+            seek.target.take().map(|target| (target, seek.generation))
+        };
+        if let Some((target, generation)) = taken {
             tracing::debug!(
                 target,
                 segment = segment_at(&cuts, target),
@@ -283,11 +298,11 @@ fn decode_until_stopped(path: &Path, item: &Item, frame: f64, state: &State) -> 
             floor = target - frame;
             settling = Some((target, Instant::now()));
             refilling = true;
-            // Cleared and counted together, so the showing thread never
-            // sees the new seek's pictures under the old count.
+            // Cleared and tagged together, so the showing thread never
+            // sees the new seek's pictures under the old generation.
             let mut frames = state.frames.lock().unwrap_or_else(|e| e.into_inner());
             frames.clear();
-            state.seeks.fetch_add(1, Ordering::AcqRel);
+            state.seeks.store(generation, Ordering::Release);
         }
         {
             let frames = state.frames.lock().unwrap_or_else(|e| e.into_inner());
@@ -356,10 +371,12 @@ fn decode_until_stopped(path: &Path, item: &Item, frame: f64, state: &State) -> 
             };
             if behind {
                 tracing::debug!(now, "Flick's video decoder fell behind the clock");
+                // Its own restart, not a seek: the same generation.
                 state
                     .seek
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
+                    .target
                     .get_or_insert(now);
             }
         }
@@ -382,38 +399,44 @@ fn show(mut gpu: Gpu, item: Item, layer: Owned, state: &State) {
             // SAFETY: the item outlives this thread, the layer is retained
             // for its life, and buffers stay referenced while shown.
             unsafe {
-                // In this order, under the queue's lock: the seeks taken,
-                // which the decoder counts as it clears the queue for one;
-                // whether AVPlayer has finished the latest seek (until then,
-                // or for 3 s, its clock may still read the old position);
-                // and last the clock, so a seek finishing in between can't
-                // pair a settled state with a reading from before it.
+                // In this order, under the queue's lock: the generation
+                // of the queued pictures, which the decoder sets as it
+                // clears the queue for a seek; the latest seek asked for,
+                // and whether AVPlayer has finished it (until then, or for
+                // 3 s, its clock may still read the old position); and
+                // last the clock, so a seek finishing in between can't pair
+                // a settled state with a reading from before it.
                 let mut frames = state.frames.lock().unwrap_or_else(|e| e.into_inner());
                 let seeks = state.seeks.load(Ordering::Acquire);
-                let settled = state
-                    .seeking
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .is_none_or(|(done, since)| {
+                let (latest, settled) = {
+                    let seek = state.seek.lock().unwrap_or_else(|e| e.into_inner());
+                    let settled = seek.done.as_ref().is_none_or(|(done, since)| {
                         done.load(Ordering::Acquire) || since.elapsed() > Duration::from_secs(3)
                     });
+                    (seek.generation, settled)
+                };
                 let Some((now, rate)) = clock(&item) else {
                     return 0.01;
                 };
+                // Pictures from before a seek the decoder hasn't taken yet
+                // are never shown.
+                let current = seeks == latest;
                 let (due, next) = {
                     let mut due = None;
-                    while settled && frames.front().is_some_and(|f| f.time <= now + 0.002) {
+                    while current
+                        && settled
+                        && frames.front().is_some_and(|f| f.time <= now + 0.002)
+                    {
                         due = frames.pop_front();
                     }
                     // After opening or a seek, the first picture shows at
                     // once, as AVPlayer shows its first frame: ahead of a
                     // paused clock, or of a recording's sound when its
                     // picture starts later.
-                    if due.is_none() && seeks != seeks_shown {
+                    if due.is_none() && current && seeks != seeks_shown {
                         due = frames.pop_front();
                     }
-                    (due, frames.front().map(|f| f.time))
+                    (due, frames.front().filter(|_| current).map(|f| f.time))
                 };
                 drop(frames);
                 if due.is_some() {
