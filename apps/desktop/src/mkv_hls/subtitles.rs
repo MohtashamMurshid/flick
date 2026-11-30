@@ -1,7 +1,7 @@
 //! Read subtitle blocks independently of the on-demand video remuxer.
 
 use super::matroska::{Blocks, Reader, subtitle_fonts};
-use crate::native_subtitles::{Update, ass, bitmap, pgs, vobsub};
+use crate::native_subtitles::{Update, ass, bitmap, dvb, pgs, vobsub};
 use crate::subtitles::{Cue, Format};
 use anyhow::{Context, Result, ensure};
 use matroska_demuxer::{ContentCompAlgo, ContentEncodingValue, TrackEntry, TrackType};
@@ -76,6 +76,30 @@ impl Compression {
     }
 }
 
+impl SubtitleTrack {
+    /// A track from another container: `number` is how its packets are
+    /// found there, such as a transport stream PID.
+    pub fn new(id: i64, number: u64, format: Option<Format>, private: &[u8]) -> Self {
+        Self {
+            id,
+            number,
+            format,
+            private: private.into(),
+            compression: None,
+            default: false,
+            forced: false,
+        }
+    }
+
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    pub fn private(&self) -> &[u8] {
+        &self.private
+    }
+}
+
 pub fn tracks(tracks: &[TrackEntry]) -> Result<Vec<SubtitleTrack>> {
     tracks
         .iter()
@@ -124,6 +148,7 @@ enum Decoder {
     },
     Pgs(pgs::Decoder, Vec<bitmap::Change>),
     VobSub(vobsub::Palette, Vec<bitmap::Change>, usize),
+    Dvb(Box<dvb::Decoder>, Vec<bitmap::Change>),
 }
 
 impl Decoder {
@@ -133,6 +158,16 @@ impl Decoder {
         };
         Ok(Some(match format {
             Format::Pgs => Self::Pgs(pgs::Decoder::default(), Vec::new()),
+            Format::Dvb => {
+                // CodecPrivate: composition and ancillary page IDs.
+                let page = |at: usize| {
+                    track
+                        .private
+                        .get(at..at + 2)
+                        .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]))
+                };
+                Self::Dvb(Box::new(dvb::Decoder::new(page(0), page(2))), Vec::new())
+            }
             Format::VobSub => Self::VobSub(
                 vobsub::Palette::parse(std::str::from_utf8(&track.private)?)?,
                 Vec::new(),
@@ -154,6 +189,7 @@ impl Decoder {
     fn packet(&mut self, start: f64, end: Option<f64>, data: Vec<u8>) -> Result<()> {
         match self {
             Self::Pgs(decoder, changes) => decoder.packet(&data, start, end, changes),
+            Self::Dvb(decoder, changes) => decoder.packet(&data, start, changes),
             Self::VobSub(palette, changes, rendered) => {
                 vobsub::packet(palette, &data, start, end, changes, rendered)
             }
@@ -198,7 +234,9 @@ impl Decoder {
                 styled: true,
                 ..
             } if !packets.is_empty() => Some(Update::Ass(source.clone(), std::mem::take(packets))),
-            Self::Pgs(_, changes) | Self::VobSub(_, changes, _) if !changes.is_empty() => {
+            Self::Pgs(_, changes) | Self::VobSub(_, changes, _) | Self::Dvb(_, changes)
+                if !changes.is_empty() =>
+            {
                 Some(Update::Bitmap(std::mem::take(changes)))
             }
             _ => None,

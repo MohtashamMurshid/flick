@@ -82,6 +82,7 @@ pub struct Change {
 pub enum Picture {
     Pgs(super::pgs::Picture),
     VobSub(super::vobsub::Picture),
+    Dvb(super::dvb::Picture),
 }
 
 impl Picture {
@@ -89,6 +90,7 @@ impl Picture {
         match self {
             Self::Pgs(picture) => picture.render(),
             Self::VobSub(picture) => picture.render().into_iter().collect(),
+            Self::Dvb(picture) => picture.render(),
         }
     }
 }

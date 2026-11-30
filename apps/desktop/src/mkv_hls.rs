@@ -1,18 +1,29 @@
-//! Remux indexed local MKV and WebM files into loopback fMP4 HLS for AVPlayer.
+//! Remux local files AVPlayer can't open into loopback fMP4 HLS for it.
 //! AVPlayer renders VP9 and AV1 with Opus or AAC through this server, including
 //! after seeking across segments. Reusing HLS keeps cue-based seeks and limits
 //! remuxing to the requested segments. The file descriptor, random URL and
 //! cache live only as long as the player item.
+//!
+//! The server takes any [`Source`]: indexed MKV and WebM through this
+//! module's Matroska reader, and MPEG-TS and M2TS, AVI and FLV through
+//! [`packets`], where each container's demuxer hands over timed packets
+//! and the core turns them into MP4 samples.
 
 // Only macOS plays through it; elsewhere it is built for its tests.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+mod avi;
 mod codecs;
+mod flv;
+mod frames;
 mod matroska;
 mod mp4;
+mod nal;
+mod packets;
 mod subtitles;
+mod ts;
 
-pub(crate) use subtitles::{SubtitleScan, SubtitleTrack};
+pub(crate) use subtitles::SubtitleTrack;
 
 use crate::playback::{Chapter, Track};
 use anyhow::{Context, Result, anyhow, ensure};
@@ -216,7 +227,7 @@ impl Mkv {
     }
 
     pub fn subtitle_scan(&self) -> SubtitleScan {
-        self.index.subtitle_scan()
+        SubtitleScan::Matroska(self.index.subtitle_scan())
     }
 
     pub fn duration(&self) -> f64 {
@@ -244,35 +255,14 @@ impl Mkv {
     }
 
     fn playlist(&self) -> String {
-        let starts = std::iter::once(0).chain(
+        playlist(
             self.index
                 .boundaries
                 .iter()
                 .skip(1)
                 .map(|cue| cue.time + self.shift),
-        );
-        let ends = self
-            .index
-            .boundaries
-            .iter()
-            .skip(1)
-            .map(|cue| cue.time + self.shift)
-            .chain(std::iter::once(self.duration_ns + self.shift));
-        let durations: Vec<_> = starts.zip(ends).map(|(start, end)| end - start).collect();
-        let target = durations.iter().copied().max().unwrap_or_default() as u64;
-        let target = target.div_ceil(NS_PER_SECOND as u64);
-        let mut playlist = format!(
-            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"init.mp4\"\n"
-        );
-        for (i, duration) in durations.into_iter().enumerate() {
-            let _ = writeln!(
-                playlist,
-                "#EXTINF:{:.6},\n{i}.m4s",
-                duration as f64 / NS_PER_SECOND as f64
-            );
-        }
-        playlist.push_str("#EXT-X-ENDLIST\n");
-        playlist
+            self.duration_ns + self.shift,
+        )
     }
 
     fn fragment(&mut self, number: usize) -> Result<Vec<u8>> {
@@ -368,6 +358,259 @@ impl Mkv {
             audio_samples,
             self.audio.seek_preroll,
         )
+    }
+}
+
+/// A VOD playlist of segments starting at 0 and at each of `cuts` (ns),
+/// ending at `end`.
+fn playlist(cuts: impl Iterator<Item = i64>, end: i64) -> String {
+    let cuts: Vec<i64> = cuts.collect();
+    let starts = std::iter::once(0).chain(cuts.iter().copied());
+    let ends = cuts.iter().copied().chain(std::iter::once(end));
+    let durations: Vec<_> = starts.zip(ends).map(|(start, end)| end - start).collect();
+    let target = durations.iter().copied().max().unwrap_or_default() as u64;
+    let target = target.div_ceil(NS_PER_SECOND as u64);
+    let mut playlist = format!(
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"init.mp4\"\n"
+    );
+    for (i, duration) in durations.into_iter().enumerate() {
+        let _ = writeln!(
+            playlist,
+            "#EXTINF:{:.6},\n{i}.m4s",
+            duration as f64 / NS_PER_SECOND as f64
+        );
+    }
+    playlist.push_str("#EXT-X-ENDLIST\n");
+    playlist
+}
+
+/// What the HLS server serves: a playlist, an initialization segment, and
+/// fragments made on request.
+pub trait Source: Send + 'static {
+    fn playlist(&self) -> String;
+    fn init(&self) -> Vec<u8>;
+    fn segments(&self) -> usize;
+    fn fragment(&mut self, number: usize) -> Result<Vec<u8>>;
+}
+
+impl Source for Mkv {
+    fn playlist(&self) -> String {
+        Mkv::playlist(self)
+    }
+
+    fn init(&self) -> Vec<u8> {
+        mp4::init(&self.video, &self.audio, self.audio_start)
+    }
+
+    fn segments(&self) -> usize {
+        self.index.boundaries.len()
+    }
+
+    fn fragment(&mut self, number: usize) -> Result<Vec<u8>> {
+        Mkv::fragment(self, number)
+    }
+}
+
+impl Source for packets::Remux {
+    fn playlist(&self) -> String {
+        packets::Remux::playlist(self)
+    }
+
+    fn init(&self) -> Vec<u8> {
+        packets::Remux::init(self)
+    }
+
+    fn segments(&self) -> usize {
+        packets::Remux::segments(self)
+    }
+
+    fn fragment(&mut self, number: usize) -> Result<Vec<u8>> {
+        packets::Remux::fragment(self, number)
+    }
+}
+
+/// Subtitles read in the background, by container.
+pub enum SubtitleScan {
+    Matroska(subtitles::SubtitleScan),
+    Ts(ts::Subtitles),
+}
+
+impl SubtitleScan {
+    pub fn read(
+        self,
+        path: &std::path::Path,
+        tracks: &[SubtitleTrack],
+        cancelled: &std::sync::atomic::AtomicBool,
+        publish: impl Fn(i64, Result<crate::native_subtitles::Update>),
+    ) -> Result<()> {
+        match self {
+            Self::Matroska(scan) => scan.read(path, tracks, cancelled, publish),
+            Self::Ts(scan) => scan.read(path, tracks, cancelled, publish),
+        }
+    }
+}
+
+/// Whether `path` is a container this module remuxes, by its extension.
+pub fn remuxes(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "mkv" | "webm" | "ts" | "m2ts" | "mts" | "m2t" | "tp" | "trp" | "avi" | "flv"
+            )
+        })
+}
+
+/// A local file opened for remuxing: Matroska, or a container of timed
+/// packets.
+pub enum Local {
+    Mkv(Box<Mkv>),
+    Packets(Box<packets::Remux>),
+}
+
+impl Local {
+    pub fn open(path: &std::path::Path) -> Result<Self> {
+        let started = std::time::Instant::now();
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let size = std::fs::metadata(path)?.len();
+        let local = match extension.as_str() {
+            "mkv" | "webm" => Self::Mkv(Box::new(Mkv::open(path)?)),
+            "ts" | "m2ts" | "mts" | "m2t" | "tp" | "trp" => {
+                let (demux, description) = ts::Ts::open(path)?;
+                Self::Packets(Box::new(packets::Remux::new(
+                    description,
+                    Box::new(demux),
+                    size,
+                )?))
+            }
+            "flv" => {
+                let (demux, description) = flv::Flv::open(path)?;
+                Self::Packets(Box::new(packets::Remux::new(
+                    description,
+                    Box::new(demux),
+                    size,
+                )?))
+            }
+            "avi" => {
+                let (demux, description) = avi::Avi::open(path)?;
+                Self::Packets(Box::new(packets::Remux::new(
+                    description,
+                    Box::new(demux),
+                    size,
+                )?))
+            }
+            _ => anyhow::bail!("Not a container Flick remuxes"),
+        };
+        tracing::debug!(
+            elapsed_ms = started.elapsed().as_millis(),
+            bytes = size,
+            segments = local.segments(),
+            "Indexed a file for remuxing"
+        );
+        Ok(local)
+    }
+
+    pub fn duration(&self) -> f64 {
+        match self {
+            Self::Mkv(mkv) => mkv.duration(),
+            Self::Packets(remux) => remux.duration(),
+        }
+    }
+
+    pub fn time_offset(&self) -> f64 {
+        match self {
+            Self::Mkv(mkv) => mkv.time_offset(),
+            Self::Packets(_) => 0.,
+        }
+    }
+
+    pub fn video_codec(&self) -> u32 {
+        match self {
+            Self::Mkv(mkv) => mkv.video_codec(),
+            Self::Packets(remux) => remux.video_codec(),
+        }
+    }
+
+    pub fn pixel_aspect(&self) -> f64 {
+        match self {
+            Self::Mkv(mkv) => mkv.pixel_aspect(),
+            Self::Packets(remux) => remux.pixel_aspect(),
+        }
+    }
+
+    pub fn fps(&self) -> f64 {
+        match self {
+            Self::Mkv(mkv) => mkv.fps(),
+            Self::Packets(remux) => remux.fps(),
+        }
+    }
+
+    pub fn bitrate(&self) -> f64 {
+        match self {
+            Self::Mkv(mkv) => mkv.bitrate,
+            Self::Packets(remux) => remux.bitrate,
+        }
+    }
+
+    pub fn tracks(&mut self) -> &mut Vec<Track> {
+        match self {
+            Self::Mkv(mkv) => &mut mkv.tracks,
+            Self::Packets(remux) => &mut remux.tracks,
+        }
+    }
+
+    pub fn take_chapters(&mut self) -> Vec<Chapter> {
+        match self {
+            Self::Mkv(mkv) => std::mem::take(&mut mkv.chapters),
+            Self::Packets(remux) => std::mem::take(&mut remux.chapters),
+        }
+    }
+
+    /// The subtitle tracks AVFoundation's overlay draws, and how to read
+    /// them in the background.
+    pub fn take_subtitles(&mut self) -> Option<(SubtitleScan, Vec<SubtitleTrack>)> {
+        match self {
+            Self::Mkv(mkv) => Some((mkv.subtitle_scan(), std::mem::take(&mut mkv.subtitles))),
+            Self::Packets(remux) => {
+                let tracks = std::mem::take(&mut remux.subtitles);
+                Some((remux.scan.take()?, tracks))
+            }
+        }
+    }
+}
+
+impl Source for Local {
+    fn playlist(&self) -> String {
+        match self {
+            Self::Mkv(mkv) => Source::playlist(mkv.as_ref()),
+            Self::Packets(remux) => Source::playlist(remux.as_ref()),
+        }
+    }
+
+    fn init(&self) -> Vec<u8> {
+        match self {
+            Self::Mkv(mkv) => Source::init(mkv.as_ref()),
+            Self::Packets(remux) => Source::init(remux.as_ref()),
+        }
+    }
+
+    fn segments(&self) -> usize {
+        match self {
+            Self::Mkv(mkv) => Source::segments(mkv.as_ref()),
+            Self::Packets(remux) => Source::segments(remux.as_ref()),
+        }
+    }
+
+    fn fragment(&mut self, number: usize) -> Result<Vec<u8>> {
+        match self {
+            Self::Mkv(mkv) => Source::fragment(mkv.as_mut(), number),
+            Self::Packets(remux) => Source::fragment(remux.as_mut(), number),
+        }
     }
 }
 
@@ -469,7 +712,7 @@ struct StateData {
 }
 
 struct Stream {
-    mkv: Mkv,
+    source: Box<dyn Source>,
     cached: Option<(usize, Bytes)>,
 }
 
@@ -480,7 +723,7 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn start(mkv: Mkv) -> Result<Self> {
+    pub fn start(source: impl Source) -> Result<Self> {
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -492,13 +735,16 @@ impl Server {
             let _ = write!(prefix, "{byte:02x}");
         }
         let state = StateData {
-            playlist: Bytes::from(mkv.playlist()),
-            init: Bytes::from(mp4::init(&mkv.video, &mkv.audio, mkv.audio_start)),
-            stream: Arc::new(Mutex::new(Stream { mkv, cached: None })),
+            playlist: Bytes::from(source.playlist()),
+            init: Bytes::from(source.init()),
+            stream: Arc::new(Mutex::new(Stream {
+                source: Box::new(source),
+                cached: None,
+            })),
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
-            .thread_name("flick-mkv-hls")
+            .thread_name("flick-hls")
             .enable_io()
             .build()?;
         let listener = {
@@ -510,7 +756,7 @@ impl Server {
             .with_state(state);
         let task = runtime.spawn(async move {
             if let Err(error) = axum::serve(listener, router).await {
-                tracing::warn!(%error, "MKV HLS server stopped");
+                tracing::warn!(%error, "HLS server stopped");
             }
         });
         Ok(Self {
@@ -535,7 +781,7 @@ impl Drop for Server {
 }
 
 async fn serve(State(state): State<StateData>, Path(file): Path<String>) -> Response {
-    tracing::trace!(file, "MKV HLS request");
+    tracing::trace!(file, "HLS request");
     match file.as_str() {
         "index.m3u8" => (
             [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
@@ -555,7 +801,7 @@ async fn serve(State(state): State<StateData>, Path(file): Path<String>) -> Resp
                     .stream
                     .lock()
                     .map_err(|_| anyhow!("HLS stream cache is poisoned"))?;
-                if number >= stream.mkv.index.boundaries.len() {
+                if number >= stream.source.segments() {
                     return Ok(None);
                 }
                 if let Some((cached, data)) = &stream.cached
@@ -563,7 +809,7 @@ async fn serve(State(state): State<StateData>, Path(file): Path<String>) -> Resp
                 {
                     return Ok(Some(data.clone()));
                 }
-                let data = Bytes::from(stream.mkv.fragment(number)?);
+                let data = Bytes::from(stream.source.fragment(number)?);
                 if data.len() <= MAX_CACHED_FRAGMENT {
                     stream.cached = Some((number, data.clone()));
                 }
@@ -585,7 +831,7 @@ async fn serve(State(state): State<StateData>, Path(file): Path<String>) -> Resp
                 }
                 Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
                 error => {
-                    tracing::warn!(?error, number, "Could not remux MKV segment");
+                    tracing::warn!(?error, number, "Could not remux an HLS segment");
                     StatusCode::INTERNAL_SERVER_ERROR.into_response()
                 }
             }
@@ -593,5 +839,7 @@ async fn serve(State(state): State<StateData>, Path(file): Path<String>) -> Resp
     }
 }
 
+#[cfg(test)]
+mod container_tests;
 #[cfg(test)]
 mod tests;

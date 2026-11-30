@@ -2367,6 +2367,7 @@ dependencies = [
  "libloading",
  "librqbit",
  "matroska-demuxer",
+ "memchr",
  "notify",
  "objc2",
  "objc2-app-kit",
