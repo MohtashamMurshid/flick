@@ -368,6 +368,7 @@ impl PlayerProxy {
     }
 
     /// AVFoundation's player object while it plays the file.
+    #[cfg(target_os = "macos")]
     pub fn native_player_object(&self) -> Option<usize> {
         self.native.player_object()
     }
