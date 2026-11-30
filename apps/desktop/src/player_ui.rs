@@ -3551,6 +3551,36 @@ impl Flick {
                         move |this, _, cx| this.adjust_video(|v| v.toggle_effect(effect), cx),
                     ));
                 }
+                // VLC's wall filter: the picture across several windows.
+                let walls = self.video_wall_available().then(|| {
+                    let current = self.video_wall_grid();
+                    let mut walls =
+                        div()
+                            .px_1()
+                            .pb_1()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(self.button(
+                                "wall-off",
+                                None,
+                                tr("Off"),
+                                current.is_none(),
+                                cx,
+                                |this, _, cx| this.set_video_wall(None, cx),
+                            ));
+                    for (index, grid) in crate::video_wall::Grid::CHOICES.into_iter().enumerate() {
+                        walls = walls.child(self.button(
+                            ("wall", index),
+                            None,
+                            grid.label(),
+                            current == Some(grid),
+                            cx,
+                            move |this, _, cx| this.set_video_wall(Some(grid), cx),
+                        ));
+                    }
+                    walls
+                });
                 panel =
                     panel
                         .child(heading(tr("Aspect ratio")))
@@ -3618,6 +3648,9 @@ impl Flick {
                                 this.adjust_video(|v| v.toggle_puzzle(seed), cx)
                             })),
                         )
+                        .when_some(walls, |panel, walls| {
+                            panel.child(heading(tr("Video wall"))).child(walls)
+                        })
                         .child(heading(tr("Deinterlace")))
                         .child(deinterlacing)
                         .child(heading(tr("Effects")))

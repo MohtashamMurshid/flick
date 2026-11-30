@@ -189,6 +189,22 @@ impl Native {
         }
     }
 
+    /// The `AVPlayer` object while it plays the file, for more layers on
+    /// it, such as the video wall's.
+    pub fn player_object(&self) -> Option<usize> {
+        #[cfg(target_os = "macos")]
+        {
+            self.engine
+                .borrow()
+                .as_ref()
+                .map(mac::Engine::player_object)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
     /// Whether AVPlayer is playing the file now.
     pub fn active(&self) -> bool {
         #[cfg(target_os = "macos")]
@@ -875,6 +891,10 @@ mod mac {
                     Ok(engine)
                 }
             })
+        }
+
+        pub fn player_object(&self) -> usize {
+            self.player as usize
         }
 
         pub fn is_mkv(&self) -> bool {

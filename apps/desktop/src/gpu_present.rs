@@ -467,7 +467,16 @@ pub struct SharedLayer {
     layer: *mut AnyObject,
     /// The surface on screen, kept so tests and screenshots can read it.
     shown: Mutex<Option<SurfaceHandle>>,
+    /// More layers showing each frame, such as the video wall's windows.
+    mirrors: Mutex<Vec<LayerHandle>>,
 }
+
+/// A retained layer that may be changed from any thread inside a Core
+/// Animation transaction.
+struct LayerHandle(*mut AnyObject);
+
+// SAFETY: retained while held; only changed inside explicit transactions.
+unsafe impl Send for LayerHandle {}
 
 struct SurfaceHandle(SurfaceRef);
 
@@ -503,6 +512,7 @@ impl SharedLayer {
                 Ok(Self {
                     layer,
                     shown: Mutex::new(None),
+                    mirrors: Mutex::new(Vec::new()),
                 })
             }
         })
@@ -517,11 +527,73 @@ impl SharedLayer {
                 let _: () = msg_send![transaction, begin];
                 let _: () = msg_send![transaction, setDisableActions: true];
                 let _: () = msg_send![self.layer, setContents: surface.cast::<AnyObject>()];
+                for mirror in self
+                    .mirrors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                {
+                    let _: () = msg_send![mirror.0, setContents: surface.cast::<AnyObject>()];
+                }
                 let _: () = msg_send![transaction, commit];
                 CFRetain(surface);
             }
         });
         *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = Some(SurfaceHandle(surface));
+    }
+
+    /// Shows every frame on `layer` too, starting with the one on screen.
+    /// Main thread; `layer` is retained until [`Self::remove_mirror`].
+    pub fn add_mirror(&self, layer: *mut AnyObject) {
+        // SAFETY: a live layer, retained here and released on removal.
+        unsafe {
+            let _: *mut AnyObject = msg_send![layer, retain];
+        }
+        self.mirrors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(LayerHandle(layer));
+        let shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(surface) = shown.as_ref() {
+            autoreleasepool(|_| {
+                // SAFETY: as in `show`; the surface stays retained while
+                // `shown` is locked.
+                unsafe {
+                    let transaction = class!(CATransaction);
+                    let _: () = msg_send![transaction, begin];
+                    let _: () = msg_send![transaction, setDisableActions: true];
+                    let _: () = msg_send![layer, setContents: surface.0.cast::<AnyObject>()];
+                    let _: () = msg_send![transaction, commit];
+                }
+            });
+        }
+    }
+
+    pub fn remove_mirror(&self, layer: *mut AnyObject) {
+        let mut mirrors = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(index) = mirrors.iter().position(|mirror| mirror.0 == layer) {
+            let mirror = mirrors.remove(index);
+            // SAFETY: balances the retain in `add_mirror`.
+            unsafe {
+                let _: () = msg_send![mirror.0, release];
+            }
+        }
+    }
+
+    /// Fits the whole frame inside the layer, letterboxed, instead of
+    /// filling it: for while libmpv draws at another shape, for the wall.
+    pub fn set_aspect_fit(&self, fit: bool) {
+        autoreleasepool(|_| {
+            // SAFETY: one property change of a live layer in a transaction.
+            unsafe {
+                let transaction = class!(CATransaction);
+                let _: () = msg_send![transaction, begin];
+                let _: () = msg_send![transaction, setDisableActions: true];
+                let gravity = ns_string(if fit { c"resizeAspect" } else { c"resize" });
+                let _: () = msg_send![self.layer, setContentsGravity: gravity];
+                let _: () = msg_send![transaction, commit];
+            }
+        });
     }
 
     /// The pixels on screen, top row first, as packed BGRA.
@@ -538,8 +610,16 @@ impl SharedLayer {
 
 impl Drop for SharedLayer {
     fn drop(&mut self) {
-        // SAFETY: balances `new`.
+        // SAFETY: balances `new` and `add_mirror`.
         unsafe {
+            for mirror in self
+                .mirrors
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner())
+                .drain(..)
+            {
+                let _: () = msg_send![mirror.0, release];
+            }
             let _: () = msg_send![self.layer, release];
         }
     }

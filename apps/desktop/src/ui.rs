@@ -41,6 +41,8 @@ mod playlist_ui;
 mod remote_library_ui;
 #[path = "settings_ui.rs"]
 mod settings_ui;
+#[path = "video_wall_ui.rs"]
+mod video_wall_ui;
 
 use crate::{
     assets::icon,
@@ -672,6 +674,9 @@ pub struct Flick {
     focused_card: Rc<Cell<Bounds<Pixels>>>,
     /// The picture-in-picture window while it is open.
     pip: Option<pip_ui::PipHandle>,
+    /// The video split across a grid of windows; see `video_wall`.
+    #[cfg(target_os = "macos")]
+    video_wall: Option<crate::video_wall::Wall>,
     main_window: Option<AnyWindowHandle>,
     /// Frames presented since the last debug report.
     presented: (u32, Instant),
@@ -1036,6 +1041,8 @@ impl Flick {
             timeline_hover: player_ui::TimelineHover::default(),
             preview_image: None,
             pip: None,
+            #[cfg(target_os = "macos")]
+            video_wall: None,
             main_window: Some(window.window_handle()),
             presented: (0, Instant::now()),
             controls_fade: crate::motion::Fade::at(1.),
@@ -3558,6 +3565,9 @@ impl Flick {
         {
             self.subtitle_position = subtitle_position;
         }
+        // The wall's windows, at their full detail, draw from the same
+        // frames, even while the library is shown.
+        let wall_target = self.follow_video_wall(cx);
         let Some(player) = &self.player else {
             return Duration::from_millis(if on_network { 75 } else { 500 });
         };
@@ -3643,12 +3653,12 @@ impl Flick {
         // Frames arrive from the render thread; see `present`.
         let target = if self.file_loaded
             && !self.cast_holds_player()
-            && (self.view == View::Player || pip_target.is_some())
+            && (self.view == View::Player || pip_target.is_some() || wall_target.is_some())
         {
             let bounds = self.video_bounds.get();
             let width = f32::from(bounds.size.width).max(1.);
             let height = f32::from(bounds.size.height).max(1.);
-            pip_target.unwrap_or_else(|| {
+            wall_target.or(pip_target).unwrap_or_else(|| {
                 flick_core::presentation::target_size(width, height, window.scale_factor())
             })
         } else {

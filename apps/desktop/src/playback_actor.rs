@@ -348,6 +348,11 @@ impl PlayerProxy {
         self.native.open(path, &from)
     }
 
+    /// AVFoundation's player object while it plays the file.
+    pub fn native_player_object(&self) -> Option<usize> {
+        self.native.player_object()
+    }
+
     /// True once, when AVFoundation's first picture is shown.
     pub fn take_native_picture(&self) -> bool {
         self.native.take_picture()

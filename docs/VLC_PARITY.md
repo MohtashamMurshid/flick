@@ -83,7 +83,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | HDR | Have | HDR10 and HLG are tone-mapped on SDR displays by both engines, as VLC does. AVFoundation shows HDR as EDR on displays that have it; this test Mac's display has none, so that wasn't seen. |
 | Screenshots | Have | To a file or the clipboard; Live Text too. |
 | Logo and marquee overlays | Have | Settings › Overlays: text with the title, time, duration, or clock, and an image with its opacity, in a corner or the center. libmpv draws them on either renderer. |
-| Magnifier, puzzle, video wall | Partial | Zoom and pan cover the magnifier. The puzzle shuffles the picture into 16 tiles that two clicks swap, on the GPU. No video wall across several windows. (VLC's wallpaper mode is Windows only.) |
+| Magnifier, puzzle, video wall | Have | Zoom and pan cover the magnifier. The puzzle shuffles the picture into 16 tiles that two clicks swap, on the GPU. On macOS the video wall splits the picture across 2 × 1 to 3 × 3 windows, as VLC's wall filter does. Every window composites the same GPU frame, with no second decode. (VLC's wallpaper mode is Windows only.) |
 | Quality | Better | High-quality scaling uses libmpv's Lanczos and linear-light downscaling. |
 
 ## Audio
@@ -153,9 +153,9 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 ## What is left
 
-Of 79 rows, Flick has or betters VLC in 71, has a smaller version of 7, and lacks 1. What would take it past VLC everywhere, by what each needs:
+Of 79 rows, Flick has or betters VLC in 72, has a smaller version of 6, and lacks 1. What would take it past VLC everywhere, by what each needs:
 
 1. **CPU for files only libmpv plays** (unsupported MKVs, AVI and WebM, active subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
-2. **DVD and Blu-ray menus**, which need libdvdnav and BD-J in the bundled libmpv and a menu interface, since mpv itself has none; and the video-wall filter.
+2. **DVD and Blu-ray menus**, which need libdvdnav and BD-J in the bundled libmpv and a menu interface, since mpv itself has none.
 3. **More languages** (eleven now, VLC about 100), and a full accessibility tree for screen readers (AccessKit in GPUI).
 4. **Mobile apps.**

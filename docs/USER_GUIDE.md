@@ -86,6 +86,10 @@ Repeat, the subtitle delays, the second subtitle track, and the Video panel last
 
 A video that is a 2:1 panorama with 360, VR, or spherical in its name opens in the 360° view; **Video → 360° view** turns it on or off for any video. Drag on the video, or press the pan keys (Ctrl+Alt with the arrows), to look around, and the zoom keys (Alt with = and -) to change the field of view.
 
+### Video wall
+
+On macOS, **Video → Video wall** splits the picture across a grid of windows, 2 × 1, 2 × 2, 3 × 2, or 3 × 3, as VLC's wall filter does. Each window shows its part, so you can move the windows to separate displays, or make each one full screen on its own display, to show one large picture. The player keeps the whole picture, and its controls still work. All the windows draw the same frames, without decoding the video again. Choose **Off** or close any wall window to end the wall. Stopping playback also ends it.
+
 ### Bookmarks, recording, and the sleep timer
 
 **Shift+B** adds a bookmark at the current time, named after the chapter; **Playback → Bookmarks…** lists a video's bookmarks to jump to or remove. **Shift+R** records the playing stream into **Movies/Flick Recordings**, as it plays and without re-encoding, until pressed again; REC shows in the title bar. **Playback → Sleep Timer…** pauses playback, or quits Flick, after 15 to 120 minutes, at the end of this video, or at the end of the queue.
