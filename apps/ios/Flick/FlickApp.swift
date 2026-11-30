@@ -324,20 +324,16 @@ private struct RemoteLibraryView: View {
     }
 
     private func videoList(_ library: RemoteLibrary, _ client: RemoteClient) -> some View {
-        let videos = library.videos.filter { $0.episode == nil }
-        let shows = Dictionary(grouping: library.videos.filter { $0.episode != nil }) { $0.episode?.show ?? "" }
+        let videos = library.films
         return List {
             if !videos.isEmpty {
                 Section("Videos") {
                     rows(videos, library: library, client: client)
                 }
             }
-            ForEach(shows.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, id: \.self) { show in
-                Section(show) {
-                    let episodes = (shows[show] ?? []).sorted {
-                        ($0.episode?.season ?? 0, $0.episode?.number ?? 0) < ($1.episode?.season ?? 0, $1.episode?.number ?? 0)
-                    }
-                    rows(episodes, library: library, client: client)
+            ForEach(library.shows) { show in
+                Section(show.name) {
+                    rows(show.episodes, library: library, client: client)
                 }
             }
         }
@@ -354,7 +350,7 @@ private struct RemoteLibraryView: View {
                     resume: progress?.resumePosition ?? 0
                 ) { store.record($0, for: video, on: server, client: client) })
             } label: {
-                VideoRow(title: video.title, detail: detail(for: video), progress: progress?.fraction) {
+                VideoRow(title: video.title, detail: video.detail, progress: progress?.fraction) {
                     VideoThumbnail.remote(client, video: video)
                 }
             }
@@ -362,17 +358,6 @@ private struct RemoteLibraryView: View {
             .disabled(!video.complete)
             .accessibilityIdentifier("remote-video")
         }
-    }
-
-    private func detail(for video: RemoteVideo) -> String? {
-        if !video.complete { return String(localized: "Waiting for server download") }
-        if let episode = video.episode {
-            return String(localized: "Season \(episode.season), Episode \(episode.number)")
-        }
-        if video.duration > 0 {
-            return Duration.seconds(video.duration).formatted(.time(pattern: .hourMinuteSecond))
-        }
-        return nil
     }
 
     private func refresh() async {

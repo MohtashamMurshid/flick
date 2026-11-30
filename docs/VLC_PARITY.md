@@ -157,7 +157,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | --- | --- | --- |
 | macOS | Have | Apple silicon and Intel DMGs; the install script picks one by the Mac's hardware. CI builds both, and each plays a generated video with only its bundled libmpv. |
 | Windows and Linux | Partial | A Windows zip with libmpv inside, and a Linux `.deb` and tarball on the system's libmpv, each built and played in CI and published with releases. They draw video in software, which costs more power than VLC's GPU output there. |
-| iOS, Android, tvOS | Partial | Flick for iPhone and iPad builds from [source](../apps/ios/README.md) and plays local videos and Flick remote libraries. It has no App Store release. Android and tvOS apps are still missing. |
+| iOS, Android, tvOS | Partial | Flick for iPhone and iPad builds from [source](../apps/ios/README.md) and plays local videos and Flick remote libraries. An Apple TV app for Flick remote libraries builds from the same project, but it has not yet run in a simulator or on an Apple TV. Neither app is in the App Store, and an Android app is still missing. |
 
 ## What is left
 
@@ -166,4 +166,4 @@ Of 79 rows, Flick has or betters VLC in 75 and has a smaller version of 4. What 
 1. **CPU for files only libmpv plays** (AVI, Vorbis audio, bitmap or styled subtitles, and libmpv-only effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
 2. **Blu-ray menus**, which need BD-J and a menu interface.
 3. **Screen readers beyond macOS**, and a mirrored window for right-to-left languages.
-4. **An iOS App Store release** and native apps for Android and tvOS.
+4. **App Store releases for iOS and tvOS**, a first run of the Apple TV app in a simulator and on a device, and a native Android app.

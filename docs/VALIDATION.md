@@ -1,10 +1,17 @@
 # Validation and platform support
 
-Flick targets Windows, macOS, and Linux, with a separate app for iPhone and iPad. A CI configuration is not evidence of a passing native build, and a successful build is not evidence of working playback. Record actual results below as checks run.
+Flick targets Windows, macOS, and Linux, with a separate app for iPhone, iPad, and Apple TV. A CI configuration is not evidence of a passing native build, and a successful build is not evidence of working playback. Record actual results below as checks run.
 
 The audit and implementation artifacts from 2026-10-25 (screenshots, measurements, harnesses, and review notes) were removed from the tree before the open-source release. Links below point to them on GitHub at commit `907e5ee`. Commands that use files under `docs/performance-audit-2026-10-25/` or `docs/performance-implementation-2026-10-25/` need a checkout of that commit.
 
 ## Evidence by revision
+
+### Flick for Apple TV on 2026-11-30
+
+- **tvOS simulator build.** Xcode 27.2 (27B52) built the new `FlickTV` scheme from clean DerivedData for `generic/platform=tvOS Simulator`, using the tvOS 27.2 Simulator SDK, with no compiler or asset catalog warnings. `xcodebuild build-for-testing` also compiled the `FlickTVTests` bundle, which runs the iOS unit test file. The built app's Info.plist names the layered app icon and both Top Shelf images, with a tvOS 17.0 minimum and device family 3. `assetutil` listed the icon layers, their flattened renditions, and the Top Shelf images in `Assets.car`. AppKit rendered the icon layers and Top Shelf images from the brand SVGs, and they were inspected before being added.
+- **Not run on tvOS.** This Mac has no tvOS Simulator runtime, and its free space is too small for the 3.76 GB runtime, so neither the Apple TV app nor its unit tests ran on tvOS. Nothing on tvOS has been verified: focus movement and card lift, the on-screen keyboard, pairing, posters, the transport bar's **Quality** and **Server subtitles** menus, the info panel metadata, closing with Back or Menu, captions, resume, and playback. A new CI job builds the app and runs its unit tests on an Apple TV simulator. The job's simulator lookup was dry-run locally with stubbed `xcodebuild` and `simctl create`, both with and without a tvOS runtime present.
+- **iOS regression checks.** On a disposable iPhone 18 Pro simulator running iOS 27.2, `xcodebuild test` passed all 7 unit tests. Five are existing tests, and two new ones cover the shared film and show grouping, the detail line, and the tvOS limit on stored positions. Both `FlickPlayback` UI tests passed against flick-serve on `127.0.0.1`, a debug build from 2026-11-30 made after the last `flick-remote` change, with downloads off. The generated media had a silent audio track (−91 dB). The tests launch Flick with `FLICK_AUDIO=null`, which now mutes AVPlayer, and the Mac's output stayed muted. Inspected screenshots showed the Videos and show sections unchanged after the grouping moved into shared code, and the SRT caption at Original and 480p. They also showed the player's muted speaker and local playback resumed at 0:10. The server saved an 18.68-second checkpoint. The simulator was deleted afterward.
+- **Project and strings.** XcodeGen 2.49.0 regenerated the project without a diff. The app plists and project passed `plutil -lint`, and the workflow and project spec parsed as YAML. The asset catalog JSON also parsed. The shared English String Catalog matched all 58 strings extracted from both apps: 56 in the iOS app and 50 in the Apple TV app.
 
 ### Flick for iPhone and iPad on 2026-11-30
 

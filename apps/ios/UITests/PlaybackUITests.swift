@@ -9,7 +9,7 @@ final class PlaybackUITests: XCTestCase {
         let environment = ProcessInfo.processInfo.environment
         let address = try XCTUnwrap(environment["FLICK_UI_ADDRESS"], "Use the loopback validation setup in README.md.")
         let code = try XCTUnwrap(environment["FLICK_UI_CODE"])
-        let app = XCUIApplication()
+        let app = silentApp()
         app.launch()
         app.tabBars.buttons["Remote Libraries"].tap()
         app.buttons["add-server"].tap()
@@ -46,7 +46,7 @@ final class PlaybackUITests: XCTestCase {
     }
 
     @MainActor func testLocalPlaybackAndResume() throws {
-        let app = XCUIApplication()
+        let app = silentApp()
         app.launch()
         let video = app.buttons.matching(identifier: "local-video").firstMatch
         XCTAssertTrue(video.waitForExistence(timeout: 10), "Copy the generated fixture into Documents/Videos before running this test.")
@@ -63,6 +63,13 @@ final class PlaybackUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.46)).tap()
         attachScreenshot("local-resume")
         app.buttons["close-player"].tap()
+    }
+
+    /// The app mutes its player under the null audio device, as desktop tests do.
+    @MainActor private func silentApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["FLICK_AUDIO"] = "null"
+        return app
     }
 
     @MainActor private func assertPlayer(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {

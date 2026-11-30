@@ -252,6 +252,11 @@ final class LibraryStore {
     }
 
     private func persistPositions() {
+        #if os(tvOS)
+        // tvOS keeps only about 500 KB of user defaults. Servers keep their own
+        // copy of remote positions, so drop the oldest local ones.
+        if positions.count > 1_000 { positions = PlaybackProgress.newest(positions, limit: 1_000) }
+        #endif
         defaults.set(try? JSONEncoder().encode(positions), forKey: "positions")
     }
 }
