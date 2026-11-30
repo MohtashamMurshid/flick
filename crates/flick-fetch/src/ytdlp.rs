@@ -86,15 +86,215 @@ pub(crate) fn find_program(
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(&file))
         .find(|candidate| executable(candidate))
-        .with_context(|| {
+        .ok_or_else(|| {
             if name == "yt-dlp" {
-                format!(
-                    "Downloading from this site needs yt-dlp. Install it ({INSTALL}) and put it on PATH, or set FLICK_YTDLP to its full path."
-                )
+                anyhow::Error::new(MissingYtdlp)
             } else {
-                format!("{name} was not found")
+                anyhow::anyhow!("{name} was not found")
             }
         })
+}
+
+/// yt-dlp isn't installed anywhere Flick looks. Flick's own window offers to
+/// install it ([`install`]); its message says how to install it by hand.
+#[derive(Debug)]
+pub struct MissingYtdlp;
+
+impl std::fmt::Display for MissingYtdlp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Downloading from this site needs yt-dlp. Install it ({INSTALL}) and put it on PATH, or set FLICK_YTDLP to its full path."
+        )
+    }
+}
+
+impl std::error::Error for MissingYtdlp {}
+
+impl MissingYtdlp {
+    /// Whether `error`, or a failed download's message, is this one.
+    pub fn is(error: &anyhow::Error) -> bool {
+        error.downcast_ref::<Self>().is_some()
+    }
+
+    pub fn matches(message: &str) -> bool {
+        message == Self.to_string()
+    }
+}
+
+/// Where Flick installs its own yt-dlp: `tools` in Flick's data folder
+/// (`FLICK_DATA_DIR`, else the platform's local data folder).
+pub fn tools_dir() -> Option<PathBuf> {
+    std::env::var_os("FLICK_DATA_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            directories::ProjectDirs::from("app", "Flick", "Flick")
+                .map(|dirs| dirs.data_local_dir().to_owned())
+        })
+        .map(|dir| dir.join("tools"))
+}
+
+/// yt-dlp's latest release, by its stable download links.
+const RELEASES: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
+
+/// The name of yt-dlp's standalone build for this computer in its releases,
+/// which needs no Python. None where there is none.
+pub fn release_asset() -> Option<&'static str> {
+    release_asset_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn release_asset_for(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        // A universal build, for Apple silicon and Intel.
+        ("macos", "aarch64" | "x86_64") => Some("yt-dlp_macos"),
+        ("windows", "x86_64") => Some("yt-dlp.exe"),
+        ("windows", "aarch64") => Some("yt-dlp_arm64.exe"),
+        ("windows", "x86") => Some("yt-dlp_x86.exe"),
+        ("linux", "x86_64") => Some("yt-dlp_linux"),
+        ("linux", "aarch64") => Some("yt-dlp_linux_aarch64"),
+        _ => None,
+    }
+}
+
+/// Downloads yt-dlp's latest standalone build for this computer from its
+/// GitHub releases into [`tools_dir`], checks it against the release's
+/// SHA2-256SUMS, makes it executable, and returns its path once it starts.
+/// `progress` gets the bytes so far and the size, when known.
+pub async fn install(
+    cancel: &CancellationToken,
+    mut progress: impl FnMut(u64, Option<u64>) + Send,
+) -> Result<PathBuf> {
+    let asset = release_asset().with_context(|| {
+        format!("yt-dlp has no ready-made build for this computer. Install it yourself: {INSTALL}")
+    })?;
+    let dir = tools_dir().context("Flick has no data folder to install yt-dlp into")?;
+    let client = crate::http::client()?;
+    install_from(
+        &client,
+        &format!("{RELEASES}/SHA2-256SUMS"),
+        &format!("{RELEASES}/{asset}"),
+        asset,
+        &dir,
+        cancel,
+        &mut progress,
+    )
+    .await
+}
+
+async fn install_from(
+    client: &reqwest::Client,
+    sums_url: &str,
+    asset_url: &str,
+    asset: &str,
+    dir: &Path,
+    cancel: &CancellationToken,
+    progress: &mut (impl FnMut(u64, Option<u64>) + Send),
+) -> Result<PathBuf> {
+    use sha2::Digest as _;
+    use tokio::io::AsyncWriteExt as _;
+
+    let sums = client
+        .get(sums_url)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .context("Could not reach yt-dlp's releases")?
+        .text()
+        .await
+        .context("Could not read yt-dlp's release checksums")?;
+    let expected = expected_sha256(&sums, asset)
+        .with_context(|| format!("yt-dlp's release lists no checksum for {asset}"))?;
+    tokio::fs::create_dir_all(dir)
+        .await
+        .with_context(|| format!("Could not create {}", dir.display()))?;
+    let partial = dir.join(format!(".{asset}.download"));
+    let target = dir.join(format!("yt-dlp{}", std::env::consts::EXE_SUFFIX));
+    let downloaded = async {
+        let mut response = client
+            .get(asset_url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .context("Could not download yt-dlp")?;
+        let total = response.content_length();
+        let mut file = tokio::fs::File::create(&partial)
+            .await
+            .with_context(|| format!("Could not write {}", partial.display()))?;
+        let mut hasher = sha2::Sha256::new();
+        let mut done = 0_u64;
+        progress(0, total);
+        loop {
+            let chunk = tokio::select! {
+                () = cancel.cancelled() => return Err(anyhow::Error::new(Cancelled)),
+                chunk = response.chunk() => chunk.context("The yt-dlp download was interrupted")?,
+            };
+            let Some(chunk) = chunk else { break };
+            hasher.update(&chunk);
+            file.write_all(&chunk).await?;
+            done += chunk.len() as u64;
+            progress(done, total);
+        }
+        file.sync_all().await?;
+        drop(file);
+        let actual: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        ensure!(
+            actual == expected,
+            "The downloaded yt-dlp doesn't match its release checksum, so it wasn't installed"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            tokio::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).await?;
+        }
+        tokio::fs::rename(&partial, &target)
+            .await
+            .with_context(|| format!("Could not install yt-dlp at {}", target.display()))?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(error) = downloaded {
+        let _ = tokio::fs::remove_file(&partial).await;
+        return Err(error);
+    }
+    // The first start unpacks the standalone build, which takes a moment.
+    let output = tokio::time::timeout(
+        Duration::from_secs(90),
+        Command::new(&target)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("The installed yt-dlp took too long to start")?
+    .context("Could not start the installed yt-dlp")?;
+    ensure!(
+        output.status.success(),
+        "The installed yt-dlp did not start: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    tracing::info!(
+        path = %target.display(),
+        version = %String::from_utf8_lossy(&output.stdout).trim(),
+        "Installed yt-dlp"
+    );
+    Ok(target)
+}
+
+/// The SHA-256 in a `sha256sum`-style list for `asset`, in lower case.
+fn expected_sha256(sums: &str, asset: &str) -> Option<String> {
+    sums.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        (name == asset && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| hash.to_ascii_lowercase())
+    })
 }
 
 fn executable(path: &Path) -> bool {
@@ -132,6 +332,9 @@ fn extra_dirs() -> Vec<PathBuf> {
             dirs.push(base.home_dir().join(".local").join("bin"));
         }
     }
+    // Last, the copy Flick installed when asked: one the user installed or
+    // updates themselves comes first.
+    dirs.extend(tools_dir());
     dirs
 }
 
@@ -516,6 +719,105 @@ fn signal_group(pid: u32, signal: libc::c_int) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn release_checksums_and_assets_are_read_as_published() {
+        let hash = "a".repeat(64);
+        let sums = format!(
+            "{}  yt-dlp\n{hash}  yt-dlp_macos\n{} *yt-dlp.exe\n",
+            "b".repeat(64),
+            "C".repeat(64)
+        );
+        assert_eq!(expected_sha256(&sums, "yt-dlp_macos"), Some(hash));
+        // Binary-mode marks and upper-case digits, as other lists write them.
+        assert_eq!(expected_sha256(&sums, "yt-dlp.exe"), Some("c".repeat(64)));
+        assert_eq!(expected_sha256(&sums, "yt-dlp_linux"), None);
+        assert_eq!(expected_sha256("short yt-dlp_macos", "yt-dlp_macos"), None);
+
+        assert_eq!(release_asset_for("macos", "aarch64"), Some("yt-dlp_macos"));
+        assert_eq!(release_asset_for("macos", "x86_64"), Some("yt-dlp_macos"));
+        assert_eq!(release_asset_for("windows", "x86_64"), Some("yt-dlp.exe"));
+        assert_eq!(
+            release_asset_for("windows", "aarch64"),
+            Some("yt-dlp_arm64.exe")
+        );
+        assert_eq!(release_asset_for("linux", "x86_64"), Some("yt-dlp_linux"));
+        assert_eq!(
+            release_asset_for("linux", "aarch64"),
+            Some("yt-dlp_linux_aarch64")
+        );
+        assert_eq!(release_asset_for("freebsd", "x86_64"), None);
+    }
+
+    #[test]
+    fn missing_ytdlp_is_recognized_by_type_and_message() {
+        let error = find_program(None, "", Some(OsStr::new("")), &[], "yt-dlp").unwrap_err();
+        assert!(MissingYtdlp::is(&error));
+        assert!(MissingYtdlp::matches(&format!("{error:#}")));
+        let other = find_program(None, "", Some(OsStr::new("")), &[], "ffmpeg").unwrap_err();
+        assert!(!MissingYtdlp::is(&other));
+        assert!(!MissingYtdlp::matches(
+            "yt-dlp could not download this link."
+        ));
+    }
+
+    /// Installs a stand-in yt-dlp from loopback servers: one checked and
+    /// started, and one whose checksum doesn't match, which leaves nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn install_checks_the_release_checksum_before_installing() -> Result<()> {
+        use crate::http::tests::{Behavior, serve};
+        use sha2::Digest as _;
+        use std::sync::Arc;
+
+        let script = b"#!/bin/sh\necho 2026.11.23\n".to_vec();
+        let hash: String = sha2::Sha256::digest(&script)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let (binary, _, binary_server) = serve(Arc::new(script), Behavior::default()).await;
+        let root = tempfile::tempdir()?;
+        let cancel = CancellationToken::new();
+
+        let good = format!("{hash}  yt-dlp_linux\n");
+        let (sums, _, sums_server) = serve(Arc::new(good.into_bytes()), Behavior::default()).await;
+        let mut seen = Vec::new();
+        let installed = install_from(
+            &client,
+            &sums,
+            &binary,
+            "yt-dlp_linux",
+            &root.path().join("tools"),
+            &cancel,
+            &mut |done, total| seen.push((done, total)),
+        )
+        .await?;
+        assert_eq!(installed, root.path().join("tools").join("yt-dlp"));
+        assert!(executable(&installed));
+        assert_eq!(seen.last(), Some(&(26, Some(26))));
+        sums_server.abort();
+
+        let bad = format!("{}  yt-dlp_linux\n", "0".repeat(64));
+        let (sums, _, sums_server) = serve(Arc::new(bad.into_bytes()), Behavior::default()).await;
+        let elsewhere = root.path().join("other");
+        let error = install_from(
+            &client,
+            &sums,
+            &binary,
+            "yt-dlp_linux",
+            &elsewhere,
+            &cancel,
+            &mut |_, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("checksum"), "{error:#}");
+        assert_eq!(std::fs::read_dir(&elsewhere)?.count(), 0);
+        sums_server.abort();
+        binary_server.abort();
+        Ok(())
+    }
 
     #[test]
     fn progress_title_and_file_lines_parse() {
