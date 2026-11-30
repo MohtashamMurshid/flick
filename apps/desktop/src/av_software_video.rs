@@ -202,11 +202,16 @@ impl SoftwareVideo {
     /// Decodes from `time` on, in item seconds, for a seek that AVPlayer
     /// marks `done` when its clock has got there.
     pub fn seek(&self, time: f64, done: Arc<AtomicBool>) {
+        // Under the queue's lock, which the showing thread holds from
+        // choosing a picture to showing it, so a seek lands before or
+        // after that, never during it.
+        let frames = self.state.frames.lock().unwrap_or_else(|e| e.into_inner());
         let mut seek = self.state.seek.lock().unwrap_or_else(|e| e.into_inner());
         seek.target = Some(time);
         seek.generation += 1;
         seek.done = Some((done, Instant::now()));
         drop(seek);
+        drop(frames);
         self.state.room.notify_all();
     }
 }
@@ -438,7 +443,6 @@ fn show(mut gpu: Gpu, item: Item, layer: Owned, state: &State) {
                     }
                     (due, frames.front().filter(|_| current).map(|f| f.time))
                 };
-                drop(frames);
                 if due.is_some() {
                     state.room.notify_all();
                 }
@@ -476,6 +480,10 @@ fn show(mut gpu: Gpu, item: Item, layer: Owned, state: &State) {
                     last = Some((buffer, interlaced, deinterlaced));
                     state.shown.store(true, Ordering::Release);
                 }
+                // Held until the picture is shown: seeks are published
+                // under this lock, so none can come between choosing a
+                // picture and showing it.
+                drop(frames);
                 // Wake just before the next picture; poll while paused or
                 // waiting for the decoder.
                 match next {
