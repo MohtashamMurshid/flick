@@ -104,7 +104,11 @@ On macOS, **Video → Video wall** splits the picture across a grid of windows, 
 
 DVD navigation uses libdvdnav, which ships in the macOS app and is a dependency of the Linux Debian package. The Linux portable download uses the system's `libdvdnav4`. The Windows package plays the main title from `VIDEO_TS` folders unless a compatible `libdvdnav-4.dll` and its dependencies are installed beside Flick. A folder also falls back to the main title whenever libdvdnav is unavailable.
 
-Open Disc also plays the main title of a Blu-ray folder or ISO through libbluray, and opens an audio CD's mounted folder. Opening a ZIP, RAR, 7z, or tar archive plays the first video or song in it and queues the rest. **File → Open Capture Device…** lists cameras and screens in the command center. macOS asks for permission the first time.
+Open Disc also plays the main title of a Blu-ray folder or ISO through libbluray, and opens an audio CD's mounted folder. Opening a ZIP, RAR, 7z, or tar archive plays the first video or song in it and queues the rest.
+
+On macOS, open **File → Open Capture Device…** or search the command center for **Capture from**. Choose a screen, camera, or microphone. Screens have an entry with and without the cursor. If a default microphone is available, choose a screen or camera entry with its name appended to capture both together. If macOS asks for permission, allow Screen Recording, Camera, or Microphone access in **System Settings → Privacy & Security**.
+
+Press **Shift+R** to start or stop recording the live capture. The MKV recording copies the capture and can be large, especially for a high-resolution screen. **File → Convert / Save…** can save the live capture into a compressed format such as H.264 MP4 while you watch. Choose **Stop** in the conversion panel to finish and save it. Choose **Stop Capture** in the command center to release the device. Opening another source or quitting Flick also releases it.
 
 ### Play on a TV
 

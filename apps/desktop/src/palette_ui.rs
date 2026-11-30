@@ -112,7 +112,10 @@ enum Action {
     OpenDisc,
     Dvd(crate::dvd_nav::Command),
     /// Play what this AVFoundation device captures.
-    Capture(String),
+    #[cfg(target_os = "macos")]
+    Capture(crate::capture_mac::Device),
+    #[cfg(target_os = "macos")]
+    StopCapture,
     Quit,
 }
 
@@ -178,6 +181,21 @@ struct Item {
     action: Action,
 }
 
+#[cfg(target_os = "macos")]
+fn capture_items() -> impl Iterator<Item = Item> {
+    super::media_open::capture_devices_cached()
+        .into_iter()
+        .map(|device| Item {
+            section: tr("Commands"),
+            icon: "camera",
+            title: trf("Capture from {0}", &[&device.label]).into(),
+            detail: device.detail.clone().map(Into::into),
+            keys: None,
+            verb: tr("Play"),
+            action: Action::Capture(device),
+        })
+}
+
 impl Flick {
     /// Opens the command center, or closes it if it is open.
     pub(super) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -232,6 +250,10 @@ impl Flick {
     /// The online section for typed words, or None where there is none: a
     /// link to download, or fewer than three characters.
     fn palette_online(&self, query: &str) -> Option<Online<'_>> {
+        #[cfg(target_os = "macos")]
+        if query == tr("Capture from") {
+            return None;
+        }
         if query.chars().count() < 3
             || is_torrent_link(query)
             || flick_fetch::web_link(query).is_some()
@@ -249,6 +271,10 @@ impl Flick {
 
     fn palette_items(&self, cx: &App) -> Vec<Item> {
         let query = self.palette_query(cx);
+        #[cfg(target_os = "macos")]
+        if query == tr("Capture from") {
+            return capture_items().collect();
+        }
         let mut items = Vec::new();
         // A link is something to download, not words to look for.
         if is_torrent_link(&query) {
@@ -376,6 +402,22 @@ impl Flick {
                 keys: None,
                 verb: tr("Play"),
                 action: Action::Play(path),
+            });
+        }
+        #[cfg(target_os = "macos")]
+        items.extend(capture_items().filter(|item| {
+            matches(&item.title) || item.detail.as_ref().is_some_and(|detail| matches(detail))
+        }));
+        #[cfg(target_os = "macos")]
+        if self.is_capturing() && matches(tr("Stop Capture")) {
+            items.push(Item {
+                section: tr("Commands"),
+                icon: "x",
+                title: tr("Stop Capture").into(),
+                detail: None,
+                keys: None,
+                verb: tr("Stop"),
+                action: Action::StopCapture,
             });
         }
         match self.palette_online(&query) {
@@ -634,21 +676,6 @@ impl Flick {
                 }
             }
         }
-        for device in super::media_open::capture_devices_cached() {
-            items.push(Item {
-                section: tr("Commands"),
-                icon: "camera",
-                title: trf(
-                    tr("Capture from {0}"),
-                    &[&super::media_open::capture_device_label(&device)],
-                )
-                .into(),
-                detail: None,
-                keys: None,
-                verb: tr("Play"),
-                action: Action::Capture(device),
-            });
-        }
         items.extend([
             command(
                 "folder-open",
@@ -827,7 +854,10 @@ impl Flick {
             Action::Quit => cx.defer(crate::shutdown::request),
             Action::OpenDisc => self.choose_disc(window, cx),
             Action::Dvd(command) => self.dvd_command(command, cx),
-            Action::Capture(device) => self.open_capture(device, window, cx),
+            #[cfg(target_os = "macos")]
+            Action::Capture(device) => self.open_capture(device, origin, window, cx),
+            #[cfg(target_os = "macos")]
+            Action::StopCapture => self.stop_capture(window, cx),
             Action::SearchOnline => {}
         }
         cx.notify();

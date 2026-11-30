@@ -6,6 +6,10 @@ mod assets;
 mod av_engine;
 mod awake;
 mod benchmark;
+#[cfg(target_os = "macos")]
+mod capture_mac;
+#[cfg(target_os = "macos")]
+mod capture_stream;
 mod cast;
 mod cli;
 mod dvd_nav;

@@ -67,7 +67,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | Blu-ray folders and ISOs | Partial | Main title through libbluray, as VLC; no BD-J menus. Encrypted discs need keys libbluray finds. |
 | DVD | Have | `VIDEO_TS` folders and DVD ISOs use the disc's menus, keyboard and mouse buttons, titles, chapters, and DVD subpictures. A folder plays its main title when libdvdnav is unavailable, including the Windows package as shipped. |
 | Audio CD | Have | macOS mounts it as a folder, which plays. |
-| Capture devices: cameras, microphones, screens | Partial | Listed in the command center and opened through AVFoundation. Not seen working live here: the test Mac's screen was locked and it has no camera. |
+| Capture devices: cameras, microphones, screens | Have | On macOS, Flick runs its own AVFoundation capture sessions for screens, cameras, and microphones, with or without the cursor, and with the microphone's sound beside a video device. Screen capture played, recorded, and converted at 1080p30 here; cameras and microphones weren't tried, since none is attached. libmpv's own capture input stopped after the first frame on a still screen. |
 | UPnP and DLNA media servers | Have | Network › Media Servers. |
 | SMB, AFP, NFS, WebDAV, SFTP shares | Have | Network › Shared Folders finds them and mounts them through the system. |
 | Internet radio | Have | Network › Internet Radio, from radio-browser.info, with favorites. |
@@ -158,7 +158,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 ## What is left
 
-Of 79 rows, Flick has or betters VLC in 74, has a smaller version of 4, and lacks 1. What would take it past VLC everywhere, by what each needs:
+Of 79 rows, Flick has or betters VLC in 75, has a smaller version of 3, and lacks 1. What would take it past VLC everywhere, by what each needs:
 
 1. **CPU for files only libmpv plays** (AVI, Vorbis audio, bitmap or styled subtitles, geometry and libmpv-only effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
 2. **Blu-ray menus**, which need BD-J and a menu interface.

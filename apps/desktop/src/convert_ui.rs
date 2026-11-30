@@ -129,10 +129,15 @@ pub struct ConvertJob {
     cancel: Arc<AtomicBool>,
     result: Arc<Mutex<Option<Result<(), String>>>>,
     pub started: Instant,
+    live: bool,
 }
 
 impl ConvertJob {
     pub fn start(input: String, output: PathBuf, profile: Profile) -> anyhow::Result<Self> {
+        #[cfg(target_os = "macos")]
+        let live = crate::capture_mac::is_capture(&input);
+        #[cfg(not(target_os = "macos"))]
+        let live = false;
         let progress = Arc::new(AtomicU64::new(0f64.to_bits()));
         let cancel = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(None));
@@ -165,6 +170,7 @@ impl ConvertJob {
             cancel,
             result,
             started: Instant::now(),
+            live,
         })
     }
 
@@ -323,32 +329,34 @@ impl Flick {
                         .text_ellipsis()
                         .child(trf("Converting to {0}", &[&name])),
                 )
-                .child(
-                    div()
-                        .mx_2()
-                        .my_1()
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(t.border)
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(t.accent)
-                                .w(relative((percent / 100.) as f32)),
-                        ),
-                )
+                .when(!job.live, |panel| {
+                    panel.child(
+                        div()
+                            .mx_2()
+                            .my_1()
+                            .h(px(4.))
+                            .rounded_full()
+                            .bg(t.border)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(t.accent)
+                                    .w(relative((percent / 100.) as f32)),
+                            ),
+                    )
+                })
                 .child(
                     h_flex()
                         .px_2()
                         .justify_between()
                         .text_size(t.font(12.))
                         .text_color(t.muted)
-                        .child(format!("{percent:.0}%"))
+                        .when(!job.live, |row| row.child(format!("{percent:.0}%")))
                         .child(self.button(
                             "convert-cancel",
                             Some("x"),
-                            tr("Cancel"),
+                            if job.live { tr("Stop") } else { tr("Cancel") },
                             false,
                             cx,
                             |this, _, cx| {
@@ -410,6 +418,10 @@ impl Flick {
         let Some(input) = self.convert_input() else {
             return panel;
         };
+        #[cfg(target_os = "macos")]
+        if crate::capture_mac::is_capture(&input) {
+            return panel;
+        }
         let path = self.path.clone();
         panel = panel.child(
             div()

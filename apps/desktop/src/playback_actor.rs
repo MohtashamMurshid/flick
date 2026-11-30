@@ -26,7 +26,10 @@ type StopReply = oneshot::Sender<std::result::Result<(), String>>;
 pub type FramesReady = oneshot::Receiver<std::result::Result<RenderedFrames, String>>;
 
 enum Work {
-    Load(String),
+    Load(
+        String,
+        #[cfg(target_os = "macos")] Option<crate::capture_mac::Device>,
+    ),
     LoadDvd(Arc<dvd_nav::Navigator>),
     /// The file to play after the loaded one without a gap, or none.
     Next(Option<String>),
@@ -34,6 +37,16 @@ enum Work {
     Property(String, String, bool),
     Seek(f64, bool),
     Stop(StopReply),
+}
+
+impl Work {
+    fn load(source: String) -> Self {
+        Self::Load(
+            source,
+            #[cfg(target_os = "macos")]
+            None,
+        )
+    }
 }
 
 struct Job {
@@ -55,7 +68,7 @@ impl Queue {
             match (&old.work, &job.work) {
                 // Only adjacent loads may supersede one another. Never remove
                 // a load across a property, command, seek or stop barrier.
-                (Work::Load(_) | Work::LoadDvd(_), Work::Load(_) | Work::LoadDvd(_))
+                (Work::Load(..) | Work::LoadDvd(_), Work::Load(..) | Work::LoadDvd(_))
                 | (Work::Next(_), Work::Next(_)) => true,
                 (Work::Seek(..), Work::Seek(..)) => old.request == job.request,
                 (
@@ -332,7 +345,17 @@ impl PlayerProxy {
         self.native.close();
         self.shared
             .lock()
-            .transition(Work::Load(source.to_owned()))?;
+            .transition(Work::load(source.to_owned()))?;
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn load_capture(&self, source: &str, device: crate::capture_mac::Device) -> Result<()> {
+        self.native.close();
+        self.shared
+            .lock()
+            .transition(Work::Load(source.to_owned(), Some(device)))?;
         self.shared.wake.notify_one();
         Ok(())
     }
@@ -548,7 +571,7 @@ impl PlayerProxy {
 
     /// An ordered barrier: acknowledge only once mpv has unloaded its file.
     /// Waiting and native property reads happen on the worker, never the UI.
-    pub fn stop_for_delete(&self) -> oneshot::Receiver<std::result::Result<(), String>> {
+    pub fn stop_and_release(&self) -> oneshot::Receiver<std::result::Result<(), String>> {
         self.native.close();
         let (reply, receiver) = oneshot::channel();
         let mut state = self.shared.lock();
@@ -756,6 +779,12 @@ fn run(
     let dvd_protocol_error = player
         .register_protocol(dvd_nav::PROTOCOL, dvd_protocol.opener())
         .err();
+    #[cfg(target_os = "macos")]
+    let capture_protocol_error = player
+        .register_protocol(crate::capture_mac::PROTOCOL, crate::capture_mac::opener())
+        .err();
+    #[cfg(target_os = "macos")]
+    let mut capture: Option<crate::capture_mac::Session> = None;
     let mut dvd: Option<dvd_player::Playback> = None;
     let frames = match player.render_in_background(layer) {
         Ok(frames) => frames,
@@ -828,6 +857,14 @@ fn run(
                     }
                 }
                 PlayerEvent::EndFile(reason) => {
+                    #[cfg(target_os = "macos")]
+                    if let Some(session) = capture.take()
+                        && let Some(error) = session.failure()
+                    {
+                        shared
+                            .lock()
+                            .event(Some(active_request), PlayerEvent::Failed(error));
+                    }
                     seek_fence = None;
                     // Actor-owned stops and replacements already clear
                     // file_loaded; a non-error end of the loaded file is EOF.
@@ -907,9 +944,11 @@ fn run(
         if let Some(Job { request, work }) = job {
             // A load libmpv refuses never plays; a refused command leaves
             // playback as it was.
-            let load = matches!(work, Work::Load(_) | Work::LoadDvd(_));
+            let load = matches!(work, Work::Load(..) | Work::LoadDvd(_));
             let result = match work {
-                work @ (Work::Load(_) | Work::LoadDvd(_)) => {
+                work @ (Work::Load(..) | Work::LoadDvd(_)) => {
+                    #[cfg(target_os = "macos")]
+                    drop(capture.take());
                     if let Some(mut previous) = dvd.take() {
                         previous.clear(&player);
                     }
@@ -920,7 +959,17 @@ fn run(
                     loaded_snapshot = None;
                     final_snapshot = None;
                     let result = match work {
-                        Work::Load(source) => {
+                        #[cfg(target_os = "macos")]
+                        Work::Load(source, Some(device)) => (|| {
+                            if let Some(error) = &capture_protocol_error {
+                                return Err(anyhow!("{error:#}"));
+                            }
+                            let session = crate::capture_mac::Session::start(&source, device)?;
+                            player.load_capture(&source)?;
+                            capture = Some(session);
+                            Ok(())
+                        })(),
+                        Work::Load(source, ..) => {
                             if let Some(error) = &protocol_error
                                 && source.starts_with(&format!(
                                     "{}://",
@@ -1077,6 +1126,8 @@ fn run(
                     })
                 }
                 Work::Stop(reply) => {
+                    #[cfg(target_os = "macos")]
+                    drop(capture.take());
                     if let Some(mut previous) = dvd.take() {
                         previous.clear(&player);
                     }
@@ -1341,33 +1392,33 @@ mod tests {
     fn latest_adjacent_load_wins_without_crossing_controls_or_stop() {
         let mut state = State::default();
         for n in 0..10_000 {
-            state.transition(Work::Load(n.to_string())).unwrap();
+            state.transition(Work::load(n.to_string())).unwrap();
         }
         assert_eq!(state.queue.work.len(), 1);
         assert_eq!(state.requested, 10_000);
         state
             .send(Work::Property("pause".into(), "yes".into(), false))
             .unwrap();
-        state.transition(Work::Load("next".into())).unwrap();
+        state.transition(Work::load("next".into())).unwrap();
         let (sender, mut receiver) = oneshot::channel();
         state.transition(Work::Stop(sender)).unwrap();
-        state.transition(Work::Load("last".into())).unwrap();
+        state.transition(Work::load("last".into())).unwrap();
         assert_eq!(state.queue.work.len(), 5);
         assert_eq!(
             receiver.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         );
-        assert!(matches!(&state.queue.work[0].work, Work::Load(source) if source == "9999"));
+        assert!(matches!(&state.queue.work[0].work, Work::Load(source, ..) if source == "9999"));
         assert!(matches!(&state.queue.work[1].work, Work::Property(..)));
-        assert!(matches!(&state.queue.work[2].work, Work::Load(source) if source == "next"));
+        assert!(matches!(&state.queue.work[2].work, Work::Load(source, ..) if source == "next"));
         assert!(matches!(&state.queue.work[3].work, Work::Stop(_)));
-        assert!(matches!(&state.queue.work[4].work, Work::Load(source) if source == "last"));
+        assert!(matches!(&state.queue.work[4].work, Work::Load(source, ..) if source == "last"));
     }
 
     #[test]
     fn replacement_rejects_stale_cache_events_and_native_publications() {
         let mut state = State::default();
-        state.transition(Work::Load("old".into())).unwrap();
+        state.transition(Work::load("old".into())).unwrap();
         state.queue.work.clear();
         let old_request = state.requested;
         let old_revision = state.revision;
@@ -1376,7 +1427,7 @@ mod tests {
         state.snapshot.tracks.push(Default::default());
         state.facts.hardware_decoder = Some("old".into());
         state.event(Some(old_request), PlayerEvent::FileLoaded);
-        state.transition(Work::Load("latest".into())).unwrap();
+        state.transition(Work::load("latest".into())).unwrap();
         assert_eq!(state.accepted_generation, NO_GENERATION);
         assert_eq!(state.snapshot.duration, 0.);
         assert!(state.snapshot.tracks.is_empty());
@@ -1443,15 +1494,15 @@ mod tests {
         };
         proxy.load("one").unwrap();
         proxy.set_property("volume", "37").unwrap();
-        let mut first = proxy.stop_for_delete();
+        let mut first = proxy.stop_and_release();
         proxy.load("two").unwrap();
-        let mut second = proxy.stop_for_delete();
+        let mut second = proxy.stop_and_release();
         assert_eq!(proxy.shared.lock().queue.work.len(), 5);
         assert_eq!(first.try_recv(), Err(oneshot::error::TryRecvError::Empty));
         assert_eq!(second.try_recv(), Err(oneshot::error::TryRecvError::Empty));
         assert_eq!(proxy.snapshot().volume, 37.);
         let mut replies: Vec<_> = (0..COMMAND_LIMIT)
-            .map(|_| proxy.stop_for_delete())
+            .map(|_| proxy.stop_and_release())
             .collect();
         assert_eq!(proxy.shared.lock().queue.work.len(), COMMAND_LIMIT + 1);
         assert!(replies.last_mut().unwrap().try_recv().unwrap().is_err());
@@ -1504,7 +1555,7 @@ mod tests {
                 .event(Some(0), PlayerEvent::Error(n.to_string()));
         }
         assert_eq!(shared.lock().events.len(), COMMAND_LIMIT);
-        let mut stopped = proxy.stop_for_delete();
+        let mut stopped = proxy.stop_and_release();
         shared.finish(Some("startup failed".into()));
         assert_eq!(stopped.try_recv().unwrap(), Err("startup failed".into()));
         assert!(proxy.load("x").is_err());
