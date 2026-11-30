@@ -147,7 +147,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 | VLC | Flick | Notes |
 | --- | --- | --- |
-| macOS | Have | Apple silicon and Intel DMGs; the install script picks one by the Mac's hardware. Both built in CI; the Intel DMG's playback check runs from the next CI run. |
+| macOS | Have | Apple silicon and Intel DMGs; the install script picks one by the Mac's hardware. CI builds both, and each plays a generated video with only its bundled libmpv. |
 | Windows and Linux | Partial | A Windows zip with libmpv inside, and a Linux `.deb` and tarball on the system's libmpv, each built and played in CI and published with releases. They draw video in software, which costs more power than VLC's GPU output there. |
 | iOS, Android, tvOS | Missing | |
 
