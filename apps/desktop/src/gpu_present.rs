@@ -159,6 +159,30 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CGColorCreateSRGB(red: f64, green: f64, blue: f64, alpha: f64) -> *mut CGColor;
     fn CGColorRelease(color: *mut CGColor);
+    static kCGColorSpaceSRGB: *const c_void;
+    fn CGColorSpaceCreateWithName(name: *const c_void) -> *mut c_void;
+    fn CGColorSpaceRelease(space: *mut c_void);
+    fn CGDataProviderCreateWithData(
+        info: *mut c_void,
+        data: *const c_void,
+        size: usize,
+        release: Option<unsafe extern "C" fn(*mut c_void, *const c_void, usize)>,
+    ) -> *mut c_void;
+    fn CGDataProviderRelease(provider: *mut c_void);
+    #[allow(clippy::too_many_arguments)]
+    fn CGImageCreate(
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bits_per_pixel: usize,
+        bytes_per_row: usize,
+        space: *mut c_void,
+        bitmap_info: u32,
+        provider: *mut c_void,
+        decode: *const f64,
+        should_interpolate: bool,
+        intent: i32,
+    ) -> *mut c_void;
 }
 
 #[link(name = "QuartzCore", kind = "framework")]
@@ -638,6 +662,71 @@ pub struct VideoView {
     host: std::cell::Cell<*mut AnyObject>,
     frame: std::cell::Cell<CGRect>,
     hidden: std::cell::Cell<bool>,
+    subtitles: std::cell::RefCell<SubtitleLayers>,
+}
+
+/// Subtitle images in their own layers above AVPlayer's and beneath GPUI's
+/// view, so a changing subtitle recomposites only these layers, not the
+/// window. They move with the video view into picture in picture.
+#[derive(Default)]
+struct SubtitleLayers {
+    /// Flipped, so frames count from the top like GPUI's; made on first use.
+    container: Option<*mut AnyObject>,
+    shown: Vec<(SubtitleImage, *mut AnyObject)>,
+}
+
+/// Premultiplied BGRA pixels and where they go, in points from the video
+/// view's top-left corner.
+#[derive(Clone)]
+pub struct SubtitleImage {
+    pub pixels: std::sync::Arc<Vec<u8>>,
+    pub width: usize,
+    pub height: usize,
+    pub frame: CGRect,
+}
+
+impl SubtitleImage {
+    /// A CGImage that holds the pixels without copying them.
+    unsafe fn cg_image(&self) -> *mut c_void {
+        unsafe extern "C" fn release(info: *mut c_void, _: *const c_void, _: usize) {
+            // SAFETY: balances `Arc::into_raw` below, once.
+            drop(unsafe { std::sync::Arc::from_raw(info.cast_const().cast::<Vec<u8>>()) });
+        }
+        if self.pixels.len() != self.width * self.height * 4 {
+            return ptr::null_mut();
+        }
+        // SAFETY: the provider keeps the pixels alive until it releases them.
+        unsafe {
+            let info = std::sync::Arc::into_raw(self.pixels.clone());
+            let provider = CGDataProviderCreateWithData(
+                info.cast_mut().cast(),
+                self.pixels.as_ptr().cast(),
+                self.pixels.len(),
+                Some(release),
+            );
+            if provider.is_null() {
+                return ptr::null_mut();
+            }
+            let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            // kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst: BGRA.
+            let image = CGImageCreate(
+                self.width,
+                self.height,
+                8,
+                32,
+                self.width * 4,
+                space,
+                (2 << 12) | 2,
+                provider,
+                ptr::null(),
+                true,
+                0,
+            );
+            CGColorSpaceRelease(space);
+            CGDataProviderRelease(provider);
+            image
+        }
+    }
 }
 
 impl VideoView {
@@ -658,6 +747,7 @@ impl VideoView {
                     host: std::cell::Cell::new(ptr::null_mut()),
                     frame: std::cell::Cell::new(CGRect::default()),
                     hidden: std::cell::Cell::new(true),
+                    subtitles: Default::default(),
                 })
             }
         })
@@ -725,6 +815,74 @@ impl VideoView {
         }
     }
 
+    /// Shows `images` over the video, in this order, replacing those shown
+    /// before. Unchanged images keep their layers.
+    pub fn show_subtitles(&self, images: &[SubtitleImage]) {
+        let mut layers = self.subtitles.borrow_mut();
+        let same = |(old, _): &(SubtitleImage, _), new: &SubtitleImage| {
+            std::sync::Arc::ptr_eq(&old.pixels, &new.pixels) && old.frame == new.frame
+        };
+        if layers.shown.len() == images.len()
+            && layers
+                .shown
+                .iter()
+                .zip(images)
+                .all(|(old, new)| same(old, new))
+        {
+            return;
+        }
+        autoreleasepool(|_| {
+            // SAFETY: layers made, changed and released on the main thread,
+            // inside one transaction; each layer is retained once, here.
+            unsafe {
+                let transaction = class!(CATransaction);
+                let _: () = msg_send![transaction, begin];
+                let _: () = msg_send![transaction, setDisableActions: true];
+                let container = *layers.container.get_or_insert_with(|| {
+                    let container: *mut AnyObject = msg_send![class!(CALayer), new];
+                    let _: () = msg_send![container, setGeometryFlipped: true];
+                    // Above AVPlayer's layer, which is added for each video.
+                    let _: () = msg_send![container, setZPosition: 1f64];
+                    let video: *mut AnyObject = msg_send![self.view, layer];
+                    let bounds: CGRect = msg_send![video, bounds];
+                    let _: () = msg_send![container, setFrame: bounds];
+                    // Width and height follow the video layer's.
+                    let _: () = msg_send![container, setAutoresizingMask: 18u32];
+                    let _: () = msg_send![video, addSublayer: container];
+                    container
+                });
+                let mut old = std::mem::take(&mut layers.shown);
+                for (order, image) in images.iter().enumerate() {
+                    let layer = match old
+                        .iter()
+                        .position(|(shown, _)| std::sync::Arc::ptr_eq(&shown.pixels, &image.pixels))
+                    {
+                        Some(index) => old.swap_remove(index).1,
+                        None => {
+                            let layer: *mut AnyObject = msg_send![class!(CALayer), new];
+                            let contents = image.cg_image();
+                            if !contents.is_null() {
+                                let _: () =
+                                    msg_send![layer, setContents: contents.cast::<AnyObject>()];
+                                CFRelease(contents.cast_const());
+                            }
+                            let _: () = msg_send![container, addSublayer: layer];
+                            layer
+                        }
+                    };
+                    let _: () = msg_send![layer, setFrame: image.frame];
+                    let _: () = msg_send![layer, setZPosition: order as f64];
+                    layers.shown.push((image.clone(), layer));
+                }
+                for (_, layer) in old {
+                    let _: () = msg_send![layer, removeFromSuperlayer];
+                    let _: () = msg_send![layer, release];
+                }
+                let _: () = msg_send![transaction, commit];
+            }
+        });
+    }
+
     pub fn set_visible(&self, visible: bool) {
         if self.hidden.get() == !visible {
             return;
@@ -739,8 +897,16 @@ impl VideoView {
 
 impl Drop for VideoView {
     fn drop(&mut self) {
-        // SAFETY: balances `alloc`/`init`; removed from its window first.
+        // SAFETY: balances `alloc`/`init` and the subtitle layers' `new`;
+        // removed from its window first.
         unsafe {
+            let layers = self.subtitles.get_mut();
+            for (_, layer) in layers.shown.drain(..) {
+                let _: () = msg_send![layer, release];
+            }
+            if let Some(container) = layers.container.take() {
+                let _: () = msg_send![container, release];
+            }
             let _: () = msg_send![self.view, removeFromSuperview];
             let _: () = msg_send![self.view, release];
         }

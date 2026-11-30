@@ -32,6 +32,7 @@ const SEGMENT: u32 = 0x1853_8067;
 const SEEK_HEAD: u32 = 0x114d_9b74;
 const CLUSTER: u32 = 0x1f43_b675;
 const CUES: u32 = 0x1c53_bb6b;
+const ATTACHMENTS: u32 = 0x1941_a469;
 const MAX_BLOCK: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -139,6 +140,7 @@ pub struct Index {
     scale: u64,
     video: u64,
     first_cluster: u64,
+    segment_data: u64,
     end: u64,
     pub boundaries: Vec<Boundary>,
 }
@@ -162,7 +164,7 @@ impl Index {
         while let Some(item) = element(reader, segment.end)? {
             match item.id {
                 SEEK_HEAD if cue_offset.is_none() => {
-                    cue_offset = find_cues(reader, item, segment, &mut visited)?;
+                    cue_offset = find_seek_entry(reader, item, segment, CUES, &mut visited)?;
                 }
                 CLUSTER => {
                     first_cluster.get_or_insert(item.start);
@@ -193,6 +195,7 @@ impl Index {
             scale,
             video,
             first_cluster: first_cluster.context("MKV contains no Clusters")?,
+            segment_data: segment.data,
             end: segment.end,
             boundaries: Vec::new(),
         };
@@ -230,6 +233,7 @@ impl Index {
         super::SubtitleScan {
             scale: self.scale,
             first_cluster: self.first_cluster,
+            segment_data: self.segment_data,
             end: self.end,
         }
     }
@@ -285,10 +289,11 @@ impl Index {
     }
 }
 
-fn find_cues(
+fn find_seek_entry(
     reader: &mut Reader,
     head: Element,
     segment: Element,
+    wanted: u32,
     visited: &mut Vec<u64>,
 ) -> Result<Option<u64>> {
     if visited.contains(&head.start) {
@@ -317,7 +322,7 @@ fn find_cues(
                 .checked_add(position)
                 .context("Invalid SeekPosition")?;
             match id {
-                Some(id) if id == u64::from(CUES) => result = Some(offset),
+                Some(id) if id == u64::from(wanted) => result = Some(offset),
                 Some(id) if id == u64::from(SEEK_HEAD) => chained.push(offset),
                 _ => {}
             }
@@ -330,7 +335,7 @@ fn find_cues(
         }
         go(reader, offset)?;
         if let Some(next) = element(reader, segment.end)?.filter(|item| item.id == SEEK_HEAD) {
-            result = find_cues(reader, next, segment, visited)?;
+            result = find_seek_entry(reader, next, segment, wanted, visited)?;
         }
     }
     Ok(result)
@@ -503,7 +508,11 @@ impl<'a> Blocks<'a> {
         })
     }
 
-    pub(super) fn subtitle(&mut self, block: &Block, webvtt: bool) -> Result<(u64, Vec<u8>)> {
+    pub(super) fn subtitle(
+        &mut self,
+        block: &Block,
+        webvtt: bool,
+    ) -> Result<(Option<u64>, Vec<u8>)> {
         if webvtt && let Some(additions) = block.additions {
             children(self.reader, additions, |reader, more| {
                 if more.id == 0xa6 {
@@ -532,15 +541,17 @@ impl<'a> Blocks<'a> {
                 Ok(())
             })?;
         }
-        let duration = block
-            .duration
-            .context("Subtitle BlockGroup has no duration")?;
         ensure!(
             block.lace == 0 && block.end - block.data <= 1024 * 1024,
             "Invalid subtitle block"
         );
-        go(self.reader, duration.data)?;
-        let duration = uint(self.reader, duration)?;
+        let duration = block
+            .duration
+            .map(|field| {
+                go(self.reader, field.data)?;
+                uint(self.reader, field)
+            })
+            .transpose()?;
         go(self.reader, block.data)?;
         let mut data = vec![0; (block.end - block.data) as usize];
         self.reader.read_exact(&mut data)?;
@@ -563,6 +574,96 @@ impl<'a> Blocks<'a> {
             })
             .collect()
     }
+}
+
+pub(super) fn subtitle_fonts(
+    reader: &mut Reader,
+    start: u64,
+    end: u64,
+) -> Result<Vec<crate::native_subtitles::ass::Font>> {
+    use crate::native_subtitles::ass::Font;
+    go(reader, start)?;
+    let mut heads = Vec::new();
+    let mut fonts = Vec::new();
+    let mut budget = 64 * 1024 * 1024;
+    while let Some(item) = element(reader, end)? {
+        match item.id {
+            ATTACHMENTS => {
+                children(reader, item, |reader, file| {
+                    if file.id != 0x61a7 {
+                        return Ok(());
+                    }
+                    let (mut name, mut mime, mut data) = (None, None, None);
+                    children(reader, file, |reader, field| {
+                        let len = field.end - field.data;
+                        match field.id {
+                            0x466e | 0x4660 if len <= 4096 => {
+                                let mut bytes = vec![0; len as usize];
+                                reader.read_exact(&mut bytes)?;
+                                let value = String::from_utf8(bytes).ok();
+                                if field.id == 0x466e {
+                                    name = value;
+                                } else {
+                                    mime = value;
+                                }
+                            }
+                            0x465c => data = Some(field),
+                            _ => {}
+                        }
+                        Ok(())
+                    })?;
+                    if let (Some(name), Some(mime), Some(data)) = (name, mime, data)
+                        && (mime.starts_with("font/")
+                            || matches!(
+                                mime.as_str(),
+                                "application/x-truetype-font"
+                                    | "application/x-font-ttf"
+                                    | "application/x-font-otf"
+                                    | "application/x-font-woff"
+                                    | "application/x-font-opentype"
+                                    | "application/vnd.ms-opentype"
+                                    | "application/font-sfnt"
+                                    | "application/font-woff"
+                            ))
+                    {
+                        let len = data.end - data.data;
+                        ensure!(len <= budget, "Matroska font attachments exceed size limit");
+                        budget -= len;
+                        go(reader, data.data)?;
+                        let mut bytes = vec![0; len as usize];
+                        reader.read_exact(&mut bytes)?;
+                        fonts.push(Font { name, data: bytes });
+                    }
+                    Ok(())
+                })?;
+                break;
+            }
+            SEEK_HEAD if !heads.contains(&item.start) && heads.len() < 16 => {
+                let segment = Element {
+                    id: SEGMENT,
+                    start,
+                    data: start,
+                    end,
+                    unknown_size: false,
+                };
+                if let Some(offset) =
+                    find_seek_entry(reader, item, segment, ATTACHMENTS, &mut heads)?
+                {
+                    go(reader, offset)?;
+                    if element(reader, end)?.is_some_and(|element| element.id == ATTACHMENTS) {
+                        go(reader, offset)?;
+                        continue;
+                    }
+                }
+            }
+            _ => {}
+        }
+        if item.unknown_size {
+            break;
+        }
+        go(reader, item.end)?;
+    }
+    Ok(fonts)
 }
 
 fn is_segment_child(id: u32) -> bool {

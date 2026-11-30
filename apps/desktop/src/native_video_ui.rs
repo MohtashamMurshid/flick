@@ -89,6 +89,39 @@ impl NativeVideo {
         let _ = bounds;
     }
 
+    /// Shows subtitle bitmaps over the video, each at bounds relative to
+    /// the video's top-left corner, in Core Animation layers of their own.
+    pub fn show_subtitles(
+        &self,
+        images: &[(&crate::native_subtitles::bitmap::Bitmap, Bounds<Pixels>)],
+    ) {
+        #[cfg(target_os = "macos")]
+        {
+            use crate::gpu_present::{CGPoint, CGRect, CGSize, SubtitleImage};
+            let images: Vec<_> = images
+                .iter()
+                .map(|(bitmap, bounds)| SubtitleImage {
+                    pixels: bitmap.pixels.clone(),
+                    width: bitmap.width as usize,
+                    height: bitmap.height as usize,
+                    frame: CGRect {
+                        origin: CGPoint {
+                            x: f64::from(f32::from(bounds.origin.x)),
+                            y: f64::from(f32::from(bounds.origin.y)),
+                        },
+                        size: CGSize {
+                            width: f64::from(f32::from(bounds.size.width)),
+                            height: f64::from(f32::from(bounds.size.height)),
+                        },
+                    },
+                })
+                .collect();
+            self.view.show_subtitles(&images);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = images;
+    }
+
     pub fn set_visible(&self, visible: bool) {
         #[cfg(target_os = "macos")]
         self.view.set_visible(visible);

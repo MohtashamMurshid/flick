@@ -460,8 +460,11 @@ impl PlayerProxy {
         self.send(Work::Seek(seconds.max(0.), exact))
     }
 
-    pub fn subtitle_frame(&self) -> (crate::subtitles::Display, Option<crate::subtitles::Wake>) {
-        self.native.subtitle_frame()
+    pub fn subtitle_frame(
+        &self,
+        frame: crate::subtitles::Frame,
+    ) -> (crate::subtitles::Display, Option<crate::subtitles::Wake>) {
+        self.native.subtitle_frame(frame)
     }
 
     pub fn watch_subtitle_boundary(
