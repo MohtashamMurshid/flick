@@ -76,8 +76,8 @@ jobs:
           xcrun --find metal
           xcrun --find metallib
 
-      - name: Install mpv and FFmpeg
-        run: brew install mpv ffmpeg
+      - name: Install mpv, libdvdnav, and FFmpeg
+        run: brew install mpv libdvdnav ffmpeg
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -242,13 +242,13 @@ jobs:
           ref: ${{ needs.macos.outputs.commit }}
           persist-credentials: false
 
-      - name: Install build dependencies, libmpv, and FFmpeg
+      - name: Install build dependencies, libmpv, libdvdnav, and FFmpeg
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
             build-essential pkg-config clang cmake \
             libfontconfig-dev libwayland-dev libx11-xcb-dev \
-            libxkbcommon-x11-dev libssl-dev libvulkan1 libmpv2 ffmpeg
+            libxkbcommon-x11-dev libssl-dev libvulkan1 libmpv2 libdvdnav4 ffmpeg
 
       - uses: dtolnay/rust-toolchain@stable
         with:

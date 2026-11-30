@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# Build Flick.app with libmpv and its dylib closure bundled, sign it, optionally
+# Build Flick.app with libmpv, libdvdnav, and their dylib closures, sign it, optionally
 # notarize it, and wrap it in a DMG. See docs/PACKAGING.md.
 #
 # Written for macOS's /bin/bash 3.2: no associative arrays, and no expansion of
-# arrays that may be empty. Nothing is downloaded; libmpv must already be
-# installed (for example with `brew install mpv`).
+# arrays that may be empty. Install the libraries with `brew install mpv libdvdnav`.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 repo_root=$(cd "$script_dir/.." && pwd -P)
 packaging_dir="$repo_root/packaging/macos"
 libmpv_names='libmpv.2.dylib libmpv.1.dylib libmpv.dylib'
+libdvdnav_name=libdvdnav.4.dylib
 
 usage() {
   cat <<'USAGE'
 Usage: scripts/package-macos.sh [options]
        scripts/package-macos.sh --verify PATH/TO/Flick.app
 
-Builds the release binary, assembles Flick.app with libmpv and every non-system
-dylib it needs in Contents/Frameworks, signs everything with the hardened
+Builds the release binary, assembles Flick.app with libmpv, libdvdnav and
+their non-system dylibs in Contents/Frameworks, signs everything with the hardened
 runtime, optionally notarizes and staples, and creates a compressed DMG.
 
 Options:
@@ -225,6 +225,14 @@ verify_closure() {
   done
   if ! $found_mpv; then
     printf 'missing: Contents/Frameworks has none of: %s\n' "$libmpv_names"
+    failures=$((failures + 1))
+  fi
+  if [[ ! -f $frameworks/$libdvdnav_name ]]; then
+    printf 'missing: Contents/Frameworks/%s\n' "$libdvdnav_name"
+    failures=$((failures + 1))
+  fi
+  if ! compgen -G "$frameworks/libdvdread.*.dylib" >/dev/null; then
+    printf 'missing: Contents/Frameworks has no libdvdread dylib\n'
     failures=$((failures + 1))
   fi
   for file in "$app"/Contents/MacOS/* "$frameworks"/*; do
@@ -599,6 +607,7 @@ Settings
   bundle id        $bundle_id
   architecture     $arch (host; Homebrew libraries are single-architecture)
   libmpv           ${libmpv:-PREFIX/lib/ one of: $libmpv_names}
+  libdvdnav        PREFIX/lib/$libdvdnav_name or beside libmpv
   prefix           $prefix_text
   signing          $(identity_label)
   entitlements     $entitlements
@@ -609,9 +618,9 @@ Settings
 Plan
   1. $( $skip_build && printf 'Use the existing %s' "$binary" || printf 'cargo build --locked --release --package flick (binary: %s)' "$binary")
   2. Stage Flick.app in a hidden directory inside the output directory.
-  3. Copy the binary to Contents/MacOS/flick and libmpv to Contents/Frameworks.
+  3. Copy the binary and bundle libmpv and libdvdnav in Contents/Frameworks.
   4. Walk LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, and LC_RPATH with
-     otool -l, starting from libmpv and the executable, and copy every non-system
+     otool -l, starting from both libraries and the executable, and copy every non-system
      dylib (anything outside /usr/lib and /System) into Contents/Frameworks.
   5. install_name_tool: set each dylib id to @rpath/NAME, point every bundled
      dependency at @loader_path/NAME (@executable_path/../Frameworks/NAME from the
@@ -691,12 +700,20 @@ libmpv=$(absolute_path "$libmpv")
 [[ -f $libmpv ]] || die "libmpv not found: $libmpv"
 libmpv_real=$(real_path "$libmpv")
 is_macho "$libmpv_real" || die "not a Mach-O library: $libmpv_real"
+libdvdnav=$(dirname "$libmpv")/$libdvdnav_name
+if [[ -n $prefix && -f $prefix/lib/$libdvdnav_name ]]; then
+  libdvdnav=$prefix/lib/$libdvdnav_name
+fi
+[[ -f $libdvdnav ]] || die "no $libdvdnav_name found. Install it (brew install libdvdnav)."
+libdvdnav_real=$(real_path "$libdvdnav")
+is_macho "$libdvdnav_real" || die "not a Mach-O library: $libdvdnav_real"
 if [[ -n $prefix ]]; then prefix=$(cd "$prefix" && pwd -P); fi
 cellar=''
 if [[ -n $prefix && -d $prefix/Cellar ]]; then cellar=$prefix/Cellar; fi
 
 log "Packaging Flick $version for $arch"
 note "libmpv: $libmpv -> $libmpv_real"
+note "libdvdnav: $libdvdnav -> $libdvdnav_real"
 note "signing: $(identity_label)"
 
 # ---------------------------------------------------------------- build
@@ -829,6 +846,7 @@ collect_dependencies() {
 
 executable_real=$(real_path "$binary")
 add_library "$libmpv_real"
+add_library "$libdvdnav_real"
 collect_dependencies "$executable_real"
 tab=$(printf '\t')
 index=1
@@ -839,7 +857,7 @@ while :; do
   index=$((index + 1))
 done
 library_count=$(wc -l < "$libs" | tr -d ' ')
-note "$library_count dylibs, including libmpv"
+note "$library_count dylibs, including libmpv and libdvdnav"
 
 log "Copying and relinking"
 while IFS=$'\t' read -r real name; do
@@ -1035,7 +1053,7 @@ licenses (Inter-OFL.txt, Geist-OFL.txt), and the icon licenses
 (Hugeicons-LICENSE.txt, Phosphor-LICENSE.txt, Lucide-LICENSE.txt,
 PostHog-Icons-LICENSE.txt, PostHog-LICENSE.txt).
 
-Contents/Frameworks holds libmpv and the libraries it needs, copied unmodified
+Contents/Frameworks holds libmpv, libdvdnav, and the libraries they need, copied unmodified
 except for install names and code signatures from $([[ -n $cellar ]] && printf 'the Homebrew installation in %s' "$prefix" || printf '%s' "$(dirname "$libmpv_real")").
 bundled-libraries/MANIFEST.tsv lists each library with its Homebrew formula,
 version, the license its formula declares, and its source URL. License files

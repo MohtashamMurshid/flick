@@ -60,7 +60,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | YouTube and other sites | Better | yt-dlp, kept current separately, where VLC's built-in Lua scripts often break. |
 | Torrents | Better | VLC has none; Flick downloads and plays while downloading. |
 | Blu-ray folders and ISOs | Partial | Main title through libbluray, as VLC; no BD-J menus. Encrypted discs need keys libbluray finds. |
-| DVD | Partial | A `VIDEO_TS` folder plays its main title; this libmpv has no libdvdnav, so there are no menus or title choice. |
+| DVD | Have | `VIDEO_TS` folders and DVD ISOs use the disc's menus, keyboard and mouse buttons, titles, chapters, and DVD subpictures. A folder plays its main title when libdvdnav is unavailable, including the Windows package as shipped. |
 | Audio CD | Have | macOS mounts it as a folder, which plays. |
 | Capture devices: cameras, microphones, screens | Partial | Listed in the command center and opened through AVFoundation. Not seen working live here: the test Mac's screen was locked and it has no camera. |
 | UPnP and DLNA media servers | Have | Network › Media Servers. |
@@ -153,9 +153,9 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 ## What is left
 
-Of 79 rows, Flick has or betters VLC in 71, has a smaller version of 7, and lacks 1. What would take it past VLC everywhere, by what each needs:
+Of 79 rows, Flick has or betters VLC in 72, has a smaller version of 6, and lacks 1. What would take it past VLC everywhere, by what each needs:
 
 1. **CPU for files only libmpv plays** (unsupported MKVs, AVI and WebM, active subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
-2. **DVD and Blu-ray menus**, which need libdvdnav and BD-J in the bundled libmpv and a menu interface, since mpv itself has none; and the video-wall filter.
+2. **Blu-ray menus**, which need BD-J and a menu interface, and the video-wall filter.
 3. **More languages** (eleven now, VLC about 100), and a full accessibility tree for screen readers (AccessKit in GPUI).
 4. **Mobile apps.**

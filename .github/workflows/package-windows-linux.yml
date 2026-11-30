@@ -88,13 +88,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install build dependencies, libmpv, and FFmpeg
+      - name: Install build dependencies, libmpv, libdvdnav, and FFmpeg
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
             build-essential pkg-config clang cmake shellcheck \
             libfontconfig-dev libwayland-dev libx11-xcb-dev \
-            libxkbcommon-x11-dev libssl-dev libvulkan1 libmpv2 ffmpeg
+            libxkbcommon-x11-dev libssl-dev libvulkan1 libmpv2 libdvdnav4 ffmpeg
 
       - name: Check the packaging script
         run: shellcheck scripts/package-linux.sh

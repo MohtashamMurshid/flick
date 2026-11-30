@@ -69,8 +69,8 @@ jobs:
           xcrun --find metal
           xcrun --find metallib
 
-      - name: Install mpv, FFmpeg, and ShellCheck
-        run: brew install mpv ffmpeg shellcheck
+      - name: Install mpv, libdvdnav, FFmpeg, and ShellCheck
+        run: brew install mpv libdvdnav ffmpeg shellcheck
 
       - name: Check the packaging scripts
         run: |
