@@ -67,7 +67,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | SMB streams | Better | SMB shares are found and mounted from Network, then play as folders. VLC 3.0.24 for macOS has no SMB access module. |
 | YouTube and other sites | Better | yt-dlp, kept current separately, where VLC's built-in Lua scripts often break. |
 | Torrents | Better | VLC has none; Flick downloads and plays while downloading. |
-| Blu-ray folders and ISOs | Partial | Main title through libbluray, as VLC; no BD-J menus. Encrypted discs need keys libbluray finds. |
+| Blu-ray folders and ISOs | Partial | HDMV menus through libbluray, as in VLC for macOS: First Play, the Top Menu, and pop-up menus drawn over the video, with keys, the pointer, titles, and chapters. Neither has BD-J (Java) menus; such a disc, or any disc without libbluray, plays its main title. Audio and subtitle streams a menu selects aren't followed yet, and only a generated disc has been tested. The Windows package has no libbluray. Encrypted discs need libaacs and keys libbluray finds. |
 | DVD | Have | `VIDEO_TS` folders and DVD ISOs use the disc's menus, keyboard and mouse buttons, titles, chapters, and DVD subpictures. A folder plays its main title when libdvdnav is unavailable, including the Windows package as shipped. |
 | Audio CD | Have | macOS mounts it as a folder, which plays. |
 | Capture devices: cameras, microphones, screens | Have | On macOS, Flick runs its own AVFoundation capture sessions for screens, cameras, and microphones, with or without the cursor, and with the microphone's sound beside a video device. Screen capture played, recorded, and converted at 1080p30 here; cameras and microphones weren't tried, since none is attached. libmpv's own capture input stopped after the first frame on a still screen. |
@@ -164,6 +164,6 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 Of 79 rows, Flick has or betters VLC in 75 and has a smaller version of 4. What would take it past VLC everywhere, by what each needs:
 
 1. **CPU for files only libmpv plays** (AVI, Vorbis audio, bitmap or styled subtitles, and libmpv-only effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
-2. **Blu-ray menus**, which need BD-J and a menu interface.
+2. **Blu-ray**: following the audio and subtitle streams a disc's menu selects, libbluray in the Windows package, a check on commercial discs, and BD-J menus, which VLC for macOS lacks too.
 3. **Screen readers beyond macOS**, and a mirrored window for right-to-left languages.
 4. **An iOS App Store release** and native apps for Android and tvOS.

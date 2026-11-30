@@ -24,12 +24,12 @@ impl Protocol {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .clone()
-                .ok_or_else(|| io::Error::other("No DVD is open"))?;
+                .ok_or_else(|| io::Error::other("No disc is open"))?;
             open(uri)
         })
     }
 
-    fn set(&self, opener: Option<Arc<StreamOpener>>) {
+    pub(crate) fn set(&self, opener: Option<Arc<StreamOpener>>) {
         *self.0.lock().unwrap_or_else(|error| error.into_inner()) = opener;
     }
 }

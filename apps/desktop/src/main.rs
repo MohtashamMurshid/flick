@@ -6,6 +6,9 @@ mod assets;
 mod av_engine;
 mod awake;
 mod benchmark;
+mod bluray_nav;
+mod bluray_overlay;
+mod bluray_player;
 #[cfg(target_os = "macos")]
 mod capture_mac;
 #[cfg(target_os = "macos")]

@@ -134,6 +134,7 @@ Declared licenses are not verified against each library's build configuration. A
 5. **Codec patents.** The bundled FFmpeg includes H.264 and HEVC encoders and decoders. Patent licensing for distribution in some countries is a separate question from copyright licensing.
 6. **LGPL relinking.** LGPL lets users replace the library. A user who swaps a dylib in a signed bundle breaks its signature and library validation. Whether that matters for the LGPL parts has not been assessed.
 7. **libdvdcss.** For DVD menus the bundle carries libdvdnav and libdvdread, and Homebrew builds libdvdread linked to libdvdcss, so the script copies libdvdcss too (GPL-2.0). It decrypts CSS-protected DVDs, as the copy VLC links into its DVD plugin does. Laws against circumventing copy protection, such as the DMCA in the United States, make distributing it a legal question in some countries. To leave it out, build libdvdread without libdvdcss and pass that prefix; Flick then plays only unencrypted DVDs.
+8. **libbluray and libaacs.** Blu-ray menus load the libbluray (LGPL-2.1) that libmpv already links, so it is in the bundle, and `--verify` checks for it. The script copies neither libaacs nor libbdplus: encrypted Blu-rays play only for someone who installs those and a keys file themselves.
 
 ## Distributing without a Developer ID
 

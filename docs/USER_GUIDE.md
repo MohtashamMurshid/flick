@@ -104,7 +104,11 @@ On macOS, **Video → Video wall** splits the picture across a grid of windows, 
 
 DVD navigation uses libdvdnav, which ships in the macOS app and is a dependency of the Linux Debian package. The Linux portable download uses the system's `libdvdnav4`. The Windows package plays the main title from `VIDEO_TS` folders unless a compatible `libdvdnav-4.dll` and its dependencies are installed beside Flick. A folder also falls back to the main title whenever libdvdnav is unavailable.
 
-Open Disc also plays the main title of a Blu-ray folder or ISO through libbluray, and opens an audio CD's mounted folder. Opening a ZIP, RAR, 7z, or tar archive plays the first video or song in it and queues the rest.
+Open Disc also opens a Blu-ray: a folder holding `BDMV`, the `BDMV` folder itself, or an ISO image. Flick runs the disc's menus, as VLC does: First Play, the Top Menu, and pop-up menus drawn over the video. While a menu shows, use the arrow keys and Enter, or move the pointer over a button and click it. **Playback → Blu-ray Top Menu** and **Blu-ray Pop-up Menu** call the disc's menus, and the Playback menu lists its titles and the playing title's chapters. The command center has the same commands, and the chapters appear under **Queue and Chapters**. Choose audio and subtitle tracks from Flick's own menus: a disc menu's language choices aren't followed yet.
+
+Menus written in Java (BD-J) aren't supported, as in VLC for macOS. Such a disc plays its main title, as does any disc when libbluray is missing. Encrypted Blu-rays need libaacs and a key for the disc, which Flick doesn't include; without them Flick says the disc is encrypted. libbluray ships in the macOS app and is a dependency of the Linux Debian package (`libbluray2`). The Windows package doesn't include it.
+
+Open Disc also opens an audio CD's mounted folder. Opening a ZIP, RAR, 7z, or tar archive plays the first video or song in it and queues the rest.
 
 On macOS, open **File → Open Capture Device…** or search the command center for **Capture from**. Choose a screen, camera, or microphone. Screens have an entry with and without the cursor. If a default microphone is available, choose a screen or camera entry with its name appended to capture both together. If macOS asks for permission, allow Screen Recording, Camera, or Microphone access in **System Settings → Privacy & Security**.
 

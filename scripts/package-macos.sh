@@ -11,6 +11,8 @@ repo_root=$(cd "$script_dir/.." && pwd -P)
 packaging_dir="$repo_root/packaging/macos"
 libmpv_names='libmpv.2.dylib libmpv.1.dylib libmpv.dylib'
 libdvdnav_name=libdvdnav.4.dylib
+# Blu-ray menus load the libbluray libmpv links against.
+libbluray_name=libbluray.4.dylib
 
 usage() {
   cat <<'USAGE'
@@ -233,6 +235,10 @@ verify_closure() {
   fi
   if ! compgen -G "$frameworks/libdvdread.*.dylib" >/dev/null; then
     printf 'missing: Contents/Frameworks has no libdvdread dylib\n'
+    failures=$((failures + 1))
+  fi
+  if [[ ! -f $frameworks/$libbluray_name ]]; then
+    printf 'missing: Contents/Frameworks/%s\n' "$libbluray_name"
     failures=$((failures + 1))
   fi
   for file in "$app"/Contents/MacOS/* "$frameworks"/*; do
