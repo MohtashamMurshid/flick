@@ -58,7 +58,7 @@ cat > "$stage/README" <<EOF
 Flick $version for Linux (x86_64)
 
 Flick plays through the system's libmpv. On Debian and Ubuntu:
-  sudo apt install libmpv2 libdvdnav4 libbluray2
+  sudo apt install libmpv2 libdvdnav4 libbluray3   # or libbluray2 on older releases
 then run ./flick. To add it to the application menu, copy flick.desktop to
 ~/.local/share/applications and flick.png to ~/.local/share/icons, and set
 Exec= to this folder's flick.
@@ -93,7 +93,13 @@ size=$(du -sk "$deb/usr" | cut -f1)
 # What the binary links, as Debian packages; libmpv is loaded at run time.
 linked=$(ldd target/release/flick | awk '/=> \//{print $3}' | xargs -r dpkg -S 2>/dev/null \
   | cut -d: -f1 | sort -u | paste -sd, - | sed 's/,/, /g')
-depends="libmpv2 | libmpv1, libdvdnav4, libbluray2${linked:+, $linked}"
+# libdvdnav and libbluray are loaded at run time too: depend on the packages
+# that provide them on this system, since their package names follow the
+# library's soname and newer releases changed libbluray's.
+provider() { dpkg -S "$1" 2>/dev/null | head -n 1 | cut -d: -f1; }
+dvdnav=$(provider 'libdvdnav.so.*')
+bluray=$(provider 'libbluray.so.*')
+depends="libmpv2 | libmpv1, ${dvdnav:-libdvdnav4}, ${bluray:-libbluray3 | libbluray2}${linked:+, $linked}"
 cat > "$deb/DEBIAN/control" <<EOF
 Package: flick
 Version: $version

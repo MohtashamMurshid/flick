@@ -244,24 +244,27 @@ impl Api {
             return Some(api);
         }
         #[cfg(target_os = "macos")]
-        let name = "libbluray.4.dylib";
+        let names: &[&str] = &["libbluray.4.dylib"];
         #[cfg(target_os = "windows")]
-        let name = "libbluray-2.dll";
+        let names: &[&str] = &["libbluray-2.dll"];
+        // Newer libbluray releases have a newer soname; try each.
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let name = "libbluray.so.2";
+        let names: &[&str] = &["libbluray.so.3", "libbluray.so.2", "libbluray.so"];
 
         let mut candidates = Vec::new();
-        if let Ok(exe) = std::env::current_exe()
-            && let Some(directory) = exe.parent()
-        {
+        for name in names {
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(directory) = exe.parent()
+            {
+                #[cfg(target_os = "macos")]
+                candidates.push(directory.join("../Frameworks").join(name));
+                candidates.push(directory.join(name));
+            }
+            candidates.push(PathBuf::from(name));
             #[cfg(target_os = "macos")]
-            candidates.push(directory.join("../Frameworks").join(name));
-            candidates.push(directory.join(name));
-        }
-        candidates.push(PathBuf::from(name));
-        #[cfg(target_os = "macos")]
-        for directory in ["/opt/homebrew/lib", "/usr/local/lib"] {
-            candidates.push(Path::new(directory).join(name));
+            for directory in ["/opt/homebrew/lib", "/usr/local/lib"] {
+                candidates.push(Path::new(directory).join(name));
+            }
         }
 
         for path in candidates {
