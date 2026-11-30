@@ -79,6 +79,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+enum StreamInput {
+    Url(String),
+    #[cfg(target_os = "macos")]
+    Capture(String, crate::capture_mac::Device),
+}
+
 /// Sets network properties before a load: the bearer header and cache
 /// tuning for a remote video, or no header and libmpv's defaults for local
 /// files, so nothing carries over from an earlier remote load.
@@ -596,6 +602,8 @@ pub struct Flick {
     teletext_page: u16,
     /// The SRT stream playing, received by Flick for libmpv.
     srt_relay: Option<crate::srt_relay::SrtRelay>,
+    #[cfg(target_os = "macos")]
+    last_capture: Option<(String, crate::capture_mac::Device)>,
     /// A video AVFoundation handed to libmpv, which plays it from now on.
     force_libmpv: Option<PathBuf>,
     /// Where AVFoundation left off, for libmpv once it loads.
@@ -1003,6 +1011,8 @@ impl Flick {
             gapless_next: None,
             announcer: Default::default(),
             srt_relay: None,
+            #[cfg(target_os = "macos")]
+            last_capture: None,
             teletext: None,
             teletext_page: 0x100,
             force_libmpv: None,
@@ -1562,8 +1572,7 @@ impl Flick {
         });
     }
 
-    /// What is playing. A local source counts only while `path` still names
-    /// it, because `library_files_ui` clears `path` on its own.
+    /// What is playing. A local source counts while `path` still names it.
     fn source(&self) -> Option<&Source> {
         match &self.source {
             Some(Source::Local(path)) if self.path.as_ref() != Some(path) => None,
@@ -1916,7 +1925,7 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.open_stream_with(url, Some(title), None, origin, window, cx)
+        self.open_stream_with(StreamInput::Url(url), Some(title), None, origin, window, cx)
     }
 
     /// Plays a queued playlist entry's stream, from its start time.
@@ -1928,12 +1937,12 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_stream_with(url, None, item, origin, window, cx);
+        self.open_stream_with(StreamInput::Url(url), None, item, origin, window, cx);
     }
 
     fn open_stream_with(
         &mut self,
-        url: String,
+        input: StreamInput,
         title: Option<String>,
         item: Option<&crate::queue::Item>,
         origin: player_ui::Origin,
@@ -1943,6 +1952,11 @@ impl Flick {
         if self.quitting {
             return false;
         }
+        let url = match &input {
+            StreamInput::Url(url) => url,
+            #[cfg(target_os = "macos")]
+            StreamInput::Capture(url, _) => url,
+        };
         // Opens still on their way, local or remote, must not replace this.
         self.open_generation = self.open_generation.wrapping_add(1);
         self.pending_open = None;
@@ -1950,16 +1964,16 @@ impl Flick {
         let title = item
             .and_then(|item| item.entry.title.clone())
             .or(title)
-            .unwrap_or_else(|| match flick_fetch::web_link(&url) {
+            .unwrap_or_else(|| match flick_fetch::web_link(url) {
                 Some(Ok(link)) => format!("{} video", link.site()),
-                _ if crate::streams::network_stream(&url).is_some() => crate::streams::title(&url),
+                _ if crate::streams::network_stream(url).is_some() => crate::streams::title(url),
                 _ => url.clone(),
             });
         self.persist();
         // libmpv has no SRT: Flick receives the stream and passes it on.
         self.srt_relay = None;
         let load_url = if url.starts_with("srt://") {
-            match crate::srt_relay::SrtRelay::start(&url) {
+            match crate::srt_relay::SrtRelay::start(url) {
                 Ok(relay) => {
                     let local = relay.local.clone();
                     self.srt_relay = Some(relay);
@@ -1967,7 +1981,10 @@ impl Flick {
                 }
                 Err(error) => {
                     self.open_refused(
-                        &Source::Stream { url, title },
+                        &Source::Stream {
+                            url: url.clone(),
+                            title,
+                        },
                         trf(
                             "Could not open this SRT stream. {0}",
                             &[&format!("{error:#}")],
@@ -1998,7 +2015,12 @@ impl Flick {
             let _ =
                 player.set_optional_property("script-opts", &format!("ytdl_hook-ytdl_path={path}"));
         }
-        let result = player.load(&load_url);
+        let url = url.clone();
+        let result = match input {
+            StreamInput::Url(_) => player.load(&load_url),
+            #[cfg(target_os = "macos")]
+            StreamInput::Capture(_, device) => player.load_capture(&load_url, device),
+        };
         let source = Source::Stream { url, title };
         let opened = match result {
             Ok(()) => {
@@ -2387,6 +2409,50 @@ impl Flick {
         if let Some(path) = &local {
             tracing::info!(path = %path.display(), "Opening video");
         }
+    }
+
+    /// Unloads playback and returns the acknowledgement from its owner.
+    fn stop_current_playback(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<tokio::sync::oneshot::Receiver<Result<(), String>>> {
+        let leaving_player = self.view == View::Player;
+        self.open_generation = self.open_generation.wrapping_add(1);
+        let stopped = self.player.as_ref().map(|player| player.stop_and_release());
+        self.set_source(None);
+        self.file_loaded = false;
+        self.pending_resume = 0.;
+        self.opened_at = None;
+        self.up_next = None;
+        self.was_eof = false;
+        self.streaming = false;
+        self.scrubbing = false;
+        self.scrub_target = None;
+        self.timeline_hover.clear();
+        self.open_state = player_ui::OpenState::Idle;
+        self.open_delay.reset();
+        self.buffering_delay.reset();
+        self.buffering_fade = crate::motion::Fade::at(0.);
+        self.preview_requests.reset();
+        if let Some(previews) = &self.previews {
+            previews.idle_close();
+        }
+        if let Some(image) = self.preview_image.take() {
+            let _ = window.drop_image(image);
+        }
+        self.close_pip(false, cx);
+        self.clear_frame(window, cx);
+        self.snapshot = PlaybackSnapshot::default();
+        self.view = View::Library;
+        self.menu = None;
+        window.set_window_title("Flick");
+        // As Back does: focus leaves the player with it, so shortcuts reach
+        // the library.
+        if leaving_player {
+            self.focus.focus(window);
+        }
+        stopped
     }
 
     /// Turns off repeat, subtitle delay, and picture adjustments for the
@@ -4503,6 +4569,13 @@ impl Flick {
             Source::Local(path) => self.open(path, origin, window, cx),
             Source::Remote(remote) => self.open_remote(remote, origin, window, cx),
             Source::Stream { url, title } => {
+                #[cfg(target_os = "macos")]
+                if let Some((_, device)) =
+                    self.last_capture.as_ref().filter(|(last, _)| *last == url)
+                {
+                    self.open_capture(device.clone(), origin, window, cx);
+                    return;
+                }
                 if let Some(path) = url.strip_prefix(dvd_ui::DVD_SOURCE) {
                     self.open_disc(PathBuf::from(path), window, cx);
                 } else {

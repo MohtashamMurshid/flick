@@ -10,9 +10,8 @@
 //!   `concat` protocol.
 //! - **Audio CD**: macOS mounts one as a folder of AIFF files, which plays
 //!   like any folder.
-//! - **Capture devices**: cameras, microphones, and screens through
-//!   FFmpeg's AVFoundation input (`av://avfoundation:<device>`), named as
-//!   macOS names them.
+//! - **Capture devices**: cameras, microphones, and screens through a
+//!   live AVFoundation capture session on macOS.
 
 use super::*;
 use crate::i18n::{tr, trf};
@@ -171,92 +170,20 @@ pub fn concat_url(parts: &[PathBuf]) -> String {
     format!("lavf://concat:{joined}")
 }
 
-/// [`capture_devices`], looked up at most every ten seconds, since the
-/// command center lists them each time it draws.
-pub fn capture_devices_cached() -> Vec<String> {
+/// Device discovery is cached because the command center lists these
+/// devices each time it draws.
+#[cfg(target_os = "macos")]
+pub fn capture_devices_cached() -> Vec<crate::capture_mac::Device> {
     use std::sync::Mutex;
-    static CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+    static CACHE: Mutex<Option<(Instant, Vec<crate::capture_mac::Device>)>> = Mutex::new(None);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     match &*cache {
         Some((at, devices)) if at.elapsed() < Duration::from_secs(10) => devices.clone(),
         _ => {
-            let devices = capture_devices();
+            let devices = crate::capture_mac::devices();
             *cache = Some((Instant::now(), devices.clone()));
             devices
         }
-    }
-}
-
-/// The name sent to FFmpeg differs from the screen label in the interface.
-pub fn capture_device_label(device: &str) -> std::borrow::Cow<'_, str> {
-    if let Some(index) = device.strip_prefix("Capture screen ") {
-        trf("Capture screen {0}", &[&index]).into()
-    } else {
-        device.into()
-    }
-}
-
-/// Cameras and screens to capture from, as FFmpeg's AVFoundation input
-/// names them; empty where there is no such input.
-pub fn capture_devices() -> Vec<String> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::devices()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Vec::new()
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod macos {
-    use objc2::rc::autoreleasepool;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    use std::ffi::CStr;
-
-    #[link(name = "AVFoundation", kind = "framework")]
-    unsafe extern "C" {}
-
-    /// Video capture devices by name, then each screen as FFmpeg numbers
-    /// them: `Capture screen 0` onward.
-    pub fn devices() -> Vec<String> {
-        autoreleasepool(|_| {
-            let mut names = Vec::new();
-            // SAFETY: standard AVFoundation and AppKit class methods; the
-            // arrays and strings are autoreleased and read inside the pool.
-            unsafe {
-                let video: *mut AnyObject =
-                    msg_send![class!(NSString), stringWithUTF8String: c"vide".as_ptr()];
-                let devices: *mut AnyObject =
-                    msg_send![class!(AVCaptureDevice), devicesWithMediaType: video];
-                if !devices.is_null() {
-                    let count: usize = msg_send![devices, count];
-                    for index in 0..count {
-                        let device: *mut AnyObject = msg_send![devices, objectAtIndex: index];
-                        let name: *mut AnyObject = msg_send![device, localizedName];
-                        if name.is_null() {
-                            continue;
-                        }
-                        let text: *const std::ffi::c_char = msg_send![name, UTF8String];
-                        if !text.is_null() {
-                            names.push(CStr::from_ptr(text).to_string_lossy().into_owned());
-                        }
-                    }
-                }
-                let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
-                let count: usize = if screens.is_null() {
-                    0
-                } else {
-                    msg_send![screens, count]
-                };
-                for index in 0..count {
-                    names.push(format!("Capture screen {index}"));
-                }
-            }
-            names
-        })
     }
 }
 
@@ -369,20 +296,74 @@ impl Flick {
         .detach();
     }
 
-    /// Plays what a capture device sees, by its AVFoundation name.
+    #[cfg(target_os = "macos")]
+    pub(super) fn is_capturing(&self) -> bool {
+        matches!(
+            self.source(),
+            Some(Source::Stream { url, .. }) if crate::capture_mac::is_capture(url)
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn stop_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_capturing() {
+            return;
+        }
+        self.stop_recording();
+        let Some(stopped) = self.stop_current_playback(window, cx) else {
+            return;
+        };
+        self.last_capture = None;
+        cx.spawn(async move |this, cx| {
+            if let Ok(Err(error)) = stopped.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(error);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "macos")]
     pub(super) fn open_capture(
         &mut self,
-        device: String,
+        device: crate::capture_mac::Device,
+        origin: player_ui::Origin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_titled_stream(
-            format!("av://avfoundation:{device}"),
-            capture_device_label(&device).into_owned(),
-            player_ui::Origin::Pointer,
-            window,
-            cx,
-        );
+        self.open_generation = self.open_generation.wrapping_add(1);
+        self.pending_open = None;
+        let request = self.open_generation;
+        cx.spawn_in(window, async move |this, cx| {
+            let authorized = device.authorize().await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.quitting || this.open_generation != request {
+                    return;
+                }
+                match authorized {
+                    Ok(()) => {
+                        let url = crate::capture_mac::session_url();
+                        let title = device.label.clone();
+                        this.last_capture = Some((url.clone(), device.clone()));
+                        this.open_stream_with(
+                            StreamInput::Capture(url, device),
+                            Some(title),
+                            None,
+                            origin,
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        this.error = Some(error.to_string());
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 }
 

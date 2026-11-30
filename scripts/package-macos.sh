@@ -480,6 +480,8 @@ write_info_plist() {
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Flick shows a camera you open as a capture device.</string>
+	<key>NSCameraUseContinuityCameraDeviceType</key>
+	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Flick plays the sound of a capture device you open.</string>
 	<key>CFBundleURLTypes</key>

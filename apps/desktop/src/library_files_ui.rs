@@ -544,42 +544,7 @@ impl Flick {
         if self.path.as_deref() != Some(path) {
             return None;
         }
-        let leaving_player = self.view == View::Player;
-        self.open_generation = self.open_generation.wrapping_add(1);
-        let stopped = self.player.as_ref().map(|player| player.stop_for_delete());
-        self.path = None;
-        self.file_loaded = false;
-        self.pending_resume = 0.;
-        self.opened_at = None;
-        self.up_next = None;
-        self.was_eof = false;
-        self.streaming = false;
-        self.scrubbing = false;
-        self.scrub_target = None;
-        self.timeline_hover.clear();
-        self.open_state = player_ui::OpenState::Idle;
-        self.open_delay.reset();
-        self.buffering_delay.reset();
-        self.buffering_fade = crate::motion::Fade::at(0.);
-        self.preview_requests.reset();
-        if let Some(previews) = &self.previews {
-            previews.idle_close();
-        }
-        if let Some(image) = self.preview_image.take() {
-            let _ = window.drop_image(image);
-        }
-        self.close_pip(false, cx);
-        self.clear_frame(window, cx);
-        self.snapshot = PlaybackSnapshot::default();
-        self.view = View::Library;
-        self.menu = None;
-        window.set_window_title("Flick");
-        // As Back does: focus leaves the player with it, so shortcuts reach
-        // the library.
-        if leaving_player {
-            self.focus.focus(window);
-        }
-        stopped
+        self.stop_current_playback(window, cx)
     }
 
     fn confirm_library_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {

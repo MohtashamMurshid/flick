@@ -62,7 +62,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | Blu-ray folders and ISOs | Partial | Main title through libbluray, as VLC; no BD-J menus. Encrypted discs need keys libbluray finds. |
 | DVD | Have | `VIDEO_TS` folders and DVD ISOs use the disc's menus, keyboard and mouse buttons, titles, chapters, and DVD subpictures. A folder plays its main title when libdvdnav is unavailable, including the Windows package as shipped. |
 | Audio CD | Have | macOS mounts it as a folder, which plays. |
-| Capture devices: cameras, microphones, screens | Partial | Listed in the command center and opened through AVFoundation. Not seen working live here: the test Mac's screen was locked and it has no camera. |
+| Capture devices: cameras, microphones, screens | Partial | On macOS, Flick captures through AVFoundation with cursor options and optional microphone audio for video. Screen playback, recording, and conversion were verified at 1080p30. Camera and microphone inputs await hardware verification. |
 | UPnP and DLNA media servers | Have | Network › Media Servers. |
 | SMB, AFP, NFS, WebDAV, SFTP shares | Have | Network › Shared Folders finds them and mounts them through the system. |
 | Internet radio | Have | Network › Internet Radio, from radio-browser.info, with favorites. |

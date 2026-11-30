@@ -637,12 +637,31 @@ impl Api {
     }
 }
 
+fn register_stream(
+    api: &Api,
+    handle: NonNull<c_void>,
+    protocol: &str,
+    opener: &Arc<StreamOpener>,
+) -> Result<()> {
+    let add = api
+        .stream_add
+        .context("This libmpv build cannot play from Flick streams")?;
+    let name = CString::new(protocol).context("Protocol name contains a NUL byte")?;
+    let user_data = std::ptr::from_ref(opener).cast_mut().cast();
+    // SAFETY: the handle is live; the caller keeps the opener at a stable
+    // address until after the core is destroyed.
+    api.check(
+        unsafe { add(handle.as_ptr(), name.as_ptr(), user_data, stream_open) },
+        &format!("Register {protocol} streams"),
+    )
+}
+
 /// Converts `input`, a path or a stream address, into `output` with
 /// libmpv's encoder, as VLC's Convert/Save does. `options` choose the
 /// encoders (`ovc`, `oac`, their `ovcopts` and `oacopts`, `vid=no` for
 /// sound alone). libmpv decodes and encodes as fast as it can, with
 /// hardware encoders where they are named. `progress` hears the percent
-/// done; setting `cancel` stops it, and the partial file is removed.
+/// done; setting `cancel` stops conversion. A stopped live capture is saved.
 pub fn encode(
     input: &str,
     output: &std::path::Path,
@@ -651,6 +670,13 @@ pub fn encode(
     progress: &mut dyn FnMut(f64),
 ) -> Result<()> {
     let api = Api::load()?;
+    #[cfg(target_os = "macos")]
+    let capture_opener =
+        crate::capture_mac::is_capture(input).then(|| Box::new(crate::capture_mac::opener()));
+    #[cfg(target_os = "macos")]
+    let live_capture = capture_opener.is_some();
+    #[cfg(not(target_os = "macos"))]
+    let live_capture = false;
     // SAFETY: the checked function pointer belongs to the loaded library.
     let handle =
         NonNull::new(unsafe { (api.create)() }).context("libmpv could not create an encoder")?;
@@ -685,6 +711,12 @@ pub fn encode(
     ] {
         set(name, value)?;
     }
+    #[cfg(target_os = "macos")]
+    if live_capture {
+        for (name, value) in crate::capture_mac::MPV_OPTIONS {
+            set(name, value)?;
+        }
+    }
     for (name, value) in options {
         set(name, value)?;
     }
@@ -693,6 +725,10 @@ pub fn encode(
         unsafe { (api.initialize)(handle.1.as_ptr()) },
         "Start the encoder",
     )?;
+    #[cfg(target_os = "macos")]
+    if let Some(opener) = &capture_opener {
+        register_stream(api, handle.1, crate::capture_mac::PROTOCOL, opener)?;
+    }
     let load = |args: &[&str]| -> Result<()> {
         let strings: Vec<CString> = args
             .iter()
@@ -724,7 +760,7 @@ pub fn encode(
                         "Could not convert this video: {}",
                         api.error(end.error)
                     )),
-                    _ if stopped => Err(anyhow::anyhow!("Conversion cancelled")),
+                    _ if stopped && !live_capture => Err(anyhow::anyhow!("Conversion cancelled")),
                     _ => Ok(()),
                 };
             }
@@ -1304,6 +1340,16 @@ impl Player {
 
     pub fn load(&self, path: &str) -> Result<()> {
         self.load_with_options(path, None)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn load_capture(&self, path: &str) -> Result<()> {
+        let options = crate::capture_mac::MPV_OPTIONS
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.load_with_options(path, Some(&options))
     }
 
     pub fn load_dvd_segment(&self, path: &str) -> Result<()> {
@@ -2145,19 +2191,8 @@ impl Player {
     /// Serves `protocol://…` URIs from streams made by `opener`, so they can
     /// be loaded like files.
     pub fn register_protocol(&self, protocol: &str, opener: Arc<StreamOpener>) -> Result<()> {
-        let add = self
-            .api
-            .stream_add
-            .context("This libmpv build cannot play from Flick streams")?;
-        let name = CString::new(protocol).context("Protocol name contains a NUL byte")?;
         let opener = Box::new(opener);
-        let user_data = (&*opener as *const Arc<StreamOpener>).cast_mut().cast();
-        // SAFETY: the handle is live; the boxed opener keeps a stable address
-        // and is kept until after the core is destroyed.
-        self.api.check(
-            unsafe { add(self.handle.as_ptr(), name.as_ptr(), user_data, stream_open) },
-            &format!("Register {protocol} streams"),
-        )?;
+        register_stream(self.api, self.handle, protocol, &opener)?;
         self.protocols.borrow_mut().push(opener);
         Ok(())
     }
