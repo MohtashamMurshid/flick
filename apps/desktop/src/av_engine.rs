@@ -6,9 +6,10 @@
 //! video AVFoundation decodes in hardware plays through AVPlayer on an
 //! AVPlayerLayer inside Flick's video layer. The MKV remuxer provides the
 //! video and default audio as HLS, and Flick overlays supported text
-//! subtitles. Effects, styled or bitmap subtitles and amplified volume
-//! hand playback back to libmpv at the same moment. See
-//! [`Native::take_fallback`].
+//! subtitles. For files, an audio tap applies volume above 100%, the
+//! equalizer, and stereo modes ([`crate::audio_tap`]). Unsupported effects
+//! and styled or bitmap subtitles hand playback back to libmpv at the same
+//! moment. See [`Native::take_fallback`].
 //!
 //! The engine lives in the player proxy and is driven from the main thread,
 //! where Flick's interface reads and controls it. libmpv stays loaded and
@@ -18,6 +19,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use crate::playback::{PlaybackSnapshot, PlayerEvent, VideoLayer};
+use crate::player_prefs::{AudioEffects, PlayerPreferences};
 use crate::video_adjust::LayerFilter;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -39,6 +41,7 @@ enum Meaning {
     Neutral,
     Pause(bool),
     Volume(f64),
+    VolumeLimit(f64),
     Mute(bool),
     Speed(f64),
     PitchCorrection(bool),
@@ -71,10 +74,12 @@ fn meaning(name: &str, value: &str) -> Meaning {
         "pause" => Meaning::Pause(value == "yes"),
         "mute" => Meaning::Mute(value == "yes"),
         "volume" => match number(value) {
-            // AVPlayer can't amplify.
-            Some(volume) if volume <= 100. => Meaning::Volume(volume.max(0.)),
+            Some(volume) => Meaning::Volume(volume.max(0.)),
             _ => Meaning::NeedsLibmpv,
         },
+        "volume-max" => number(value)
+            .filter(|limit| (100. ..=1000.).contains(limit))
+            .map_or(Meaning::Neutral, Meaning::VolumeLimit),
         "speed" => match number(value) {
             Some(speed) if (0.25..=4.).contains(&speed) => Meaning::Speed(speed),
             _ => Meaning::NeedsLibmpv,
@@ -115,7 +120,6 @@ enum Action {
     TogglePause,
     ToggleMute,
     Step(isize),
-    AddVolume(f64),
     AddSpeed(f64),
     AddChapter(i64),
     Screenshot(PathBuf),
@@ -154,7 +158,6 @@ fn action(args: &[&str]) -> Action {
         ["cycle", "mute"] => Action::ToggleMute,
         ["frame-step"] => Action::Step(1),
         ["frame-back-step"] => Action::Step(-1),
-        ["add", "volume", step] => number(step).map_or(Action::NeedsLibmpv, Action::AddVolume),
         ["add", "speed", step] => number(step).map_or(Action::NeedsLibmpv, Action::AddSpeed),
         ["add", "chapter", step] => step.parse().map_or(Action::NeedsLibmpv, Action::AddChapter),
         ["screenshot-to-file", path, ..] => Action::Screenshot(PathBuf::from(path)),
@@ -164,9 +167,12 @@ fn action(args: &[&str]) -> Action {
     }
 }
 
-/// mpv's volume is cubic, AVPlayer's linear: 50 in mpv is 0.125.
-fn amplitude(volume: f64) -> f32 {
-    ((volume / 100.).clamp(0., 1.)).powi(3) as f32
+pub fn uses_hls(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("mkv") || extension.eq_ignore_ascii_case("webm")
+        })
 }
 
 /// The engine slot in the player proxy.
@@ -236,7 +242,12 @@ impl Native {
 
     /// Plays `path` through AVPlayer from the start, with the volume, mute,
     /// speed, and repeat `from` had.
-    pub fn open(&self, path: &Path, from: &PlaybackSnapshot) -> anyhow::Result<()> {
+    pub fn open(
+        &self,
+        path: &Path,
+        from: &PlaybackSnapshot,
+        preferences: &PlayerPreferences,
+    ) -> anyhow::Result<()> {
         self.close();
         #[cfg(target_os = "macos")]
         {
@@ -244,14 +255,17 @@ impl Native {
                 .layer
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("There is no video layer"))?;
-            let engine = mac::Engine::open(path, layer, from)?;
+            let effects = preferences
+                .native_audio_effects()
+                .ok_or_else(|| anyhow::anyhow!("Audio settings require libmpv"))?;
+            let engine = mac::Engine::open(path, layer, from, effects, preferences.max_volume)?;
             engine.set_filters(self.filters.borrow().as_deref().unwrap_or_default());
             *self.engine.borrow_mut() = Some(engine);
             Ok(())
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (path, from);
+            let _ = (path, from, preferences);
             anyhow::bail!("AVFoundation is macOS only")
         }
     }
@@ -315,6 +329,38 @@ impl Native {
         *self.filters.borrow_mut() = filters;
     }
 
+    /// Updates the built-in audio settings when the app sends libmpv its af.
+    pub fn set_audio_effects(&self, effects: Option<AudioEffects>) {
+        #[cfg(target_os = "macos")]
+        {
+            let handover = self.engine.borrow_mut().as_mut().is_some_and(|engine| {
+                effects.is_none_or(|effects| !engine.set_audio_effects(effects))
+            });
+            if handover {
+                tracing::info!(name = "af", "Handing playback to libmpv");
+                self.need_libmpv(None);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = effects;
+    }
+
+    pub fn volume_after_step(&self, step: &str) -> Option<f64> {
+        #[cfg(target_os = "macos")]
+        {
+            let step = number(step)?;
+            self.engine
+                .borrow()
+                .as_ref()
+                .map(|engine| engine.volume_after_step(step))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = step;
+            None
+        }
+    }
+
     /// Applies a property to AVPlayer. Returns true for subtitle settings
     /// owned by the active engine, since its track IDs can differ from libmpv's.
     pub fn property(&self, name: &str, value: &str) -> bool {
@@ -372,7 +418,14 @@ impl Native {
             }
             return false;
         }
-        if meaning == Meaning::NeedsLibmpv {
+        #[cfg(target_os = "macos")]
+        let unsupported_volume = matches!(meaning, Meaning::Volume(volume) if self.engine
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|engine| !engine.prepare_volume(volume)));
+        #[cfg(not(target_os = "macos"))]
+        let unsupported_volume = false;
+        if meaning == Meaning::NeedsLibmpv || unsupported_volume {
             tracing::info!(name, value, "Handing playback to libmpv");
             self.need_libmpv(None);
         } else {
@@ -503,6 +556,16 @@ impl Native {
     pub fn poll_events(&self) -> Vec<PlayerEvent> {
         #[cfg(target_os = "macos")]
         {
+            if self
+                .engine
+                .borrow()
+                .as_ref()
+                .is_some_and(mac::Engine::unsupported_audio)
+            {
+                tracing::info!("Handing playback to libmpv for the audio format");
+                self.need_libmpv(None);
+                return Vec::new();
+            }
             let events = self
                 .engine
                 .borrow_mut()
@@ -601,11 +664,14 @@ fn codec_name(code: u32) -> String {
 
 #[cfg(target_os = "macos")]
 pub(crate) mod mac {
-    use super::{Action, LayerFilter, Meaning, Target, amplitude, codec_name};
+    use super::{Action, LayerFilter, Meaning, Target, codec_name, uses_hls};
+    use crate::audio_dsp::volume_amplitude;
+    use crate::audio_tap::Tap;
     use crate::gpu_present::CGSize;
     use crate::mkv_hls::{Mkv, Server};
     use crate::native_subtitles::{Subtitles, mov};
     use crate::playback::{Chapter, PlaybackSnapshot, PlayerEvent, Track, VideoLayer};
+    use crate::player_prefs::AudioEffects;
     use crate::subtitles::{Display, Wake};
     use anyhow::Context;
     use objc2::encode::{Encode, Encoding, RefEncode};
@@ -614,6 +680,7 @@ pub(crate) mod mac {
     use objc2::{class, msg_send};
     use std::ffi::{CStr, CString, c_void};
     use std::path::{Path, PathBuf};
+    use std::ptr::NonNull;
     use std::sync::Arc;
     use std::sync::Once;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -799,12 +866,14 @@ pub(crate) mod mac {
         })
     }
 
-    fn mkv_path(path: &Path) -> bool {
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                extension.eq_ignore_ascii_case("mkv") || extension.eq_ignore_ascii_case("webm")
-            })
+    /// Attaches the audio tap to the item's first sound track.
+    unsafe fn attach_tap(item: *mut AnyObject) -> Option<Tap> {
+        // SAFETY: guaranteed by the caller: a live AVPlayerItem.
+        unsafe {
+            let asset: *mut AnyObject = msg_send![item, asset];
+            let track = NonNull::new(*tracks(asset, "soun").first()?)?;
+            Tap::attach(NonNull::new(item)?, track)
+        }
     }
 
     fn hardware_decode_supported(codec: u32) -> bool {
@@ -829,7 +898,7 @@ pub(crate) mod mac {
     }
 
     pub fn can_play(path: &Path) -> bool {
-        if mkv_path(path) {
+        if uses_hls(path) {
             match open_mkv(path) {
                 Ok(_) => true,
                 Err(error) => {
@@ -901,6 +970,9 @@ pub(crate) mod mac {
         chapters: Vec<Chapter>,
         paused: bool,
         volume: f64,
+        volume_limit: f64,
+        audio_tap: Option<Tap>,
+        audio_effects: AudioEffects,
         muted: bool,
         speed: f64,
         pitch_correction: bool,
@@ -918,9 +990,11 @@ pub(crate) mod mac {
             path: &Path,
             host: &VideoLayer,
             from: &PlaybackSnapshot,
+            audio_effects: AudioEffects,
+            volume_limit: u32,
         ) -> anyhow::Result<Self> {
             let (mkv, timeline_offset, mut tracks, chapters, mkv_probe, mkv_subtitles) =
-                if mkv_path(path) {
+                if uses_hls(path) {
                     let mut mkv = open_mkv(path)?;
                     let video = mkv
                         .tracks
@@ -1003,6 +1077,24 @@ pub(crate) mod mac {
                     );
                     let item: *mut AnyObject =
                         msg_send![class!(AVPlayerItem), playerItemWithAsset: asset];
+                    let needs_tap = from.volume > 100. || !audio_effects.is_flat();
+                    let audio_tap = if needs_tap && mkv.is_none() && probe.audio.is_some() {
+                        attach_tap(item)
+                    } else {
+                        None
+                    };
+                    anyhow::ensure!(
+                        !needs_tap
+                            || (mkv.is_none()
+                                && (probe.audio.is_none()
+                                    || audio_tap
+                                        .as_ref()
+                                        .is_some_and(|tap| tap.supports(audio_effects)))),
+                        "Audio settings require libmpv for this file"
+                    );
+                    if let Some(tap) = &audio_tap {
+                        tap.set_effects(audio_effects);
+                    }
                     let _: *mut AnyObject = msg_send![item, retain];
                     if mkv.is_some() {
                         // Segments come from this computer as fast as asked:
@@ -1056,6 +1148,9 @@ pub(crate) mod mac {
                         // A load plays, as libmpv's does.
                         paused: false,
                         volume: from.volume,
+                        volume_limit: f64::from(volume_limit),
+                        audio_tap,
+                        audio_effects,
                         muted: from.muted,
                         speed: from.speed,
                         pitch_correction: true,
@@ -1128,11 +1223,69 @@ pub(crate) mod mac {
         }
 
         fn apply_sound(&self) {
+            if let Some(tap) = &self.audio_tap {
+                tap.set_volume(self.volume);
+            }
             // SAFETY: the player is live.
             unsafe {
-                let _: () = msg_send![self.player, setVolume: amplitude(self.volume)];
+                let _: () =
+                    msg_send![self.player, setVolume: volume_amplitude(self.volume.min(100.))];
                 let _: () = msg_send![self.player, setMuted: self.muted];
             }
+        }
+
+        fn can_process_audio(&self, effects: AudioEffects) -> bool {
+            self.probe.audio.is_none()
+                || self
+                    .audio_tap
+                    .as_ref()
+                    .is_some_and(|tap| tap.supports(effects))
+        }
+
+        /// Whether AVPlayer can play at `volume` with `effects`. The audio
+        /// tap is attached the first time they need it, so playback without
+        /// them keeps AVPlayer's own audio path. AVFoundation runs no taps
+        /// on HLS, which MKV and WebM play through.
+        fn prepare_audio(&mut self, volume: f64, effects: AudioEffects) -> bool {
+            if volume <= 100. && effects.is_flat() {
+                return true;
+            }
+            if self.audio_tap.is_none() && self.mkv.is_none() && self.probe.audio.is_some() {
+                // SAFETY: the item is live and retained, on the main thread.
+                self.audio_tap = autoreleasepool(|_| unsafe { attach_tap(self.item) });
+                if let Some(tap) = &self.audio_tap {
+                    tracing::debug!("Attached the AVFoundation audio tap");
+                    tap.set_effects(self.audio_effects);
+                    tap.set_volume(self.volume);
+                }
+            }
+            self.mkv.is_none() && self.can_process_audio(effects)
+        }
+
+        pub fn prepare_volume(&mut self, volume: f64) -> bool {
+            self.prepare_audio(volume, self.audio_effects)
+        }
+
+        pub fn set_audio_effects(&mut self, effects: AudioEffects) -> bool {
+            if !self.prepare_audio(self.volume, effects) {
+                return false;
+            }
+            self.audio_effects = effects;
+            if let Some(tap) = &self.audio_tap {
+                tap.set_effects(effects);
+            }
+            true
+        }
+
+        /// The tap found an audio format it can't process while the
+        /// settings need it.
+        pub fn unsupported_audio(&self) -> bool {
+            (self.volume > 100. || !self.audio_effects.is_flat())
+                && !self.can_process_audio(self.audio_effects)
+        }
+
+        pub fn volume_after_step(&self, step: f64) -> f64 {
+            (self.volume + step).clamp(0., self.volume_limit)
         }
 
         fn apply_rate(&self) {
@@ -1165,6 +1318,7 @@ pub(crate) mod mac {
                     self.volume = volume;
                     self.apply_sound();
                 }
+                Meaning::VolumeLimit(limit) => self.volume_limit = limit,
                 Meaning::Mute(muted) => {
                     self.muted = muted;
                     self.apply_sound();
@@ -1243,10 +1397,6 @@ pub(crate) mod mac {
                     unsafe {
                         let _: () = msg_send![self.item, stepByCount: count];
                     }
-                }
-                Action::AddVolume(step) => {
-                    let volume = (self.volume + step).clamp(0., 100.);
-                    self.apply(Meaning::Volume(volume));
                 }
                 Action::AddSpeed(step) => {
                     let speed = (self.speed + step).clamp(0.25, 4.);
@@ -1625,7 +1775,6 @@ mod tests {
             ("video-rotate", "90"),
             ("deinterlace", "yes"),
             ("contrast", "10"),
-            ("volume", "150"),
             ("speed", "8"),
             ("audio-delay", "0.2"),
             ("aid", "2"),
@@ -1634,6 +1783,7 @@ mod tests {
             assert_eq!(meaning(name, value), Meaning::NeedsLibmpv, "{name}={value}");
         }
         assert_eq!(meaning("volume", "50"), Meaning::Volume(50.));
+        assert_eq!(meaning("volume", "150"), Meaning::Volume(150.));
         assert_eq!(meaning("pause", "yes"), Meaning::Pause(true));
         assert_eq!(meaning("speed", "1.5"), Meaning::Speed(1.5));
         assert_eq!(
@@ -1682,10 +1832,7 @@ mod tests {
     }
 
     #[test]
-    fn volume_follows_mpvs_cubic_curve_and_codecs_are_named() {
-        assert_eq!(amplitude(100.), 1.);
-        assert!((amplitude(50.) - 0.125).abs() < 1e-6);
-        assert_eq!(amplitude(0.), 0.);
+    fn codecs_are_named() {
         assert_eq!(codec_name(u32::from_be_bytes(*b"avc1")), "h264");
         assert_eq!(codec_name(u32::from_be_bytes(*b"hvc1")), "hevc");
         assert_eq!(codec_name(u32::from_be_bytes(*b"aac ")), "aac");

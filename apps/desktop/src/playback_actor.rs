@@ -5,6 +5,7 @@ use crate::playback::{
     OperationId, OperationResult, PlaybackSnapshot, Player, PlayerEvent, RenderedFrames,
     StreamOpener, VideoLayer,
 };
+use crate::player_prefs::{AudioEffects, PlayerPreferences};
 use crate::{dvd_nav, dvd_player};
 use anyhow::{Result, anyhow, ensure};
 use std::{
@@ -380,20 +381,33 @@ impl PlayerProxy {
 
     /// Plays `path` through AVFoundation, with libmpv's file unloaded and
     /// its volume, mute, and speed carried over.
-    pub fn load_native(&self, path: &std::path::Path) -> Result<()> {
+    pub fn load_native(
+        &self,
+        path: &std::path::Path,
+        preferences: &PlayerPreferences,
+    ) -> Result<()> {
         let from = self.snapshot();
         {
             let mut state = self.shared.lock();
             state.transition(Work::Command(vec!["stop".into()]))?;
         }
         self.shared.wake.notify_one();
-        self.native.open(path, &from)
+        self.native.open(path, &from, preferences)
     }
 
     /// Has AVFoundation draw the picture adjustment as Core Image filters,
     /// or leaves it to libmpv with None; see `VideoAdjust::layer_filters`.
     pub fn set_native_filters(&self, filters: Option<Vec<crate::video_adjust::LayerFilter>>) {
         self.native.set_filters(filters);
+    }
+
+    /// Mirrors the full filter chain to libmpv, including when AVPlayer
+    /// can apply the built-in filters itself.
+    pub fn set_audio_filters(&self, chain: &str, effects: Option<AudioEffects>) -> Result<()> {
+        ensure!(!chain.contains('\0'), "Invalid playback property");
+        self.send(Work::Property("af".into(), chain.to_owned(), false))?;
+        self.native.set_audio_effects(effects);
+        Ok(())
     }
 
     /// AVFoundation's player object while it plays the file.
@@ -427,6 +441,11 @@ impl PlayerProxy {
             !args.is_empty() && !args.iter().any(|value| value.contains('\0')),
             "Invalid playback command"
         );
+        if let ["add", "volume", step] = args
+            && let Some(volume) = self.native.volume_after_step(step)
+        {
+            return self.set_property("volume", &volume.to_string());
+        }
         if let Some(result) = self.native.command(args) {
             return result;
         }
