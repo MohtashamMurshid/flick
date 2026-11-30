@@ -1131,6 +1131,7 @@
   "Thin": "Yupqa",
   "This .torrent file is too large to send": "Bu .torrent fayli yuborish uchun juda katta",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "Bu Blu-ray shifrlangan. Flick shifrlangan disklarni faqat libaacs va disk kaliti o‘rnatilganda ijro etadi.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "Bu Blu-ray menyulari uchun Java kerak. Ulardan foydalanish uchun Java ishga tushirish muhitini o‘rnating. Asosiy sarlavha ijro etilmoqda.",
   "This Computer": "Bu Kompyuter",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "Bu Flick Flick bilan ishlaydigan boshqa qurilmalardan yuklab olishni qabul qilmaydi. Uning egasi unga Sozlamalar → Masofaviy kutubxonalarda ruxsat berishi mumkin.",
   "This Flick's owner has not allowed that from other Flicks": "Bu Flick egasi Flick ishlayotgan boshqa qurilmalarda bunga ruxsat bermagan",

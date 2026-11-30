@@ -1131,6 +1131,7 @@
   "Thin": "薄",
   "This .torrent file is too large to send": "此 .torrent 文件太大，无法发送",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "此 Blu-ray 已加密。只有安装了 libaacs 和该光盘的密钥后，Flick 才能播放加密光盘。",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "此 Blu-ray 的菜单需要 Java。请安装 Java 运行时环境以使用菜单。正在播放主标题。",
   "This Computer": "这台电脑",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "此 Flick 不接受其他设备上 Flick 的下载请求。所有者可在“设置”→“远程资料库”中允许此操作。",
   "This Flick's owner has not allowed that from other Flicks": "此 Flick 的所有者未允许其他设备上的 Flick 执行此操作。",

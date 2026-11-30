@@ -1131,6 +1131,7 @@
   "Thin": "पातळ बाह्यरेखा",
   "This .torrent file is too large to send": "ही .torrent फाइल पाठवण्यासाठी खूप मोठी आहे",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "ही Blu-ray एन्क्रिप्ट केलेली आहे. libaacs आणि डिस्कची की इंस्टॉल असेल तेव्हाच Flick एन्क्रिप्ट केलेल्या डिस्क प्ले करते.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "या Blu-ray च्या मेनूंना Java आवश्यक आहे. ते वापरण्यासाठी Java रनटाइम इंस्टॉल करा. मुख्य शीर्षक प्ले होत आहे.",
   "This Computer": "हा संगणक",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "हे Flick इतर Flicks कडील डाउनलोड विनंत्या अवरोधित करते. त्याचा मालक या विनंत्यांना “सेटिंग्ज” → “दूरस्थ लायब्ररी” मध्ये अनुमती देऊ शकतो.",
   "This Flick's owner has not allowed that from other Flicks": "या Flick च्या मालकाने इतर Flicks कडून परवानगी दिली नाही",

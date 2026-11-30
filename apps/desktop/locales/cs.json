@@ -1131,6 +1131,7 @@
   "Thin": "Tenký",
   "This .torrent file is too large to send": "Tento soubor .torrent je pro odeslání příliš velký",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "Tento Blu-ray je šifrovaný. Flick přehrává šifrované disky, jen když je nainstalována knihovna libaacs a klíč k disku.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "Nabídky tohoto Blu-ray vyžadují Javu. Chcete-li je používat, nainstalujte běhové prostředí Java. Přehrává se hlavní titul.",
   "This Computer": "Tento počítač",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "Tento Flick nepřijímá stahování z jiných aplikací Flick. Jeho majitel to může povolit v Nastavení → Vzdálené knihovny.",
   "This Flick's owner has not allowed that from other Flicks": "Vlastník tohoto Flicku to z jiných aplikací Flick nepovolil",

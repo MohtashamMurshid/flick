@@ -5,15 +5,29 @@ use crate::{
     bluray_overlay::Picture,
     dvd_player::Protocol,
     dvd_spu::Osd,
-    playback::{Chapter, PlaybackSnapshot, Player},
+    playback::{Chapter, PlaybackSnapshot, Player, Track},
 };
 use anyhow::Result;
 use serde_json::Value;
 use std::{io::Write, sync::Arc};
 
+/// libmpv draws overlays in order of their ids: text subtitles, then the
+/// menus over them, as a disc's graphics planes stack.
 const OVERLAY: &str = "13";
+const TEXT_OVERLAY: &str = "12";
 /// The transport stream's null packets.
 const NULL_PID: i64 = 0x1fff;
+/// Flick's menu ids for the disc's text subtitle streams, which aren't in
+/// the stream libmpv plays: this plus libbluray's stream number.
+pub const TEXT_TRACK: i64 = 1 << 33;
+
+/// libbluray's stream number of one of those track ids.
+fn text_track(id: &str) -> Option<u32> {
+    let number = id.parse::<i64>().ok()?.checked_sub(TEXT_TRACK)?;
+    u32::try_from(number)
+        .ok()
+        .filter(|&number| number > 0 && number < 0x1000)
+}
 
 /// libmpv's tracks, from `track-list`.
 pub(crate) fn tracks(player: &Player) -> Vec<Value> {
@@ -79,6 +93,7 @@ pub struct Playback {
     protocol: Arc<Protocol>,
     segment: Option<u64>,
     overlays: Overlay,
+    text: Overlay,
     presentation: Option<Presentation>,
     /// The segment and stream choice last applied to libmpv's tracks.
     streams: Option<(u64, u64)>,
@@ -91,7 +106,8 @@ impl Playback {
             disc,
             protocol,
             segment: None,
-            overlays: Overlay::default(),
+            overlays: Overlay::new(OVERLAY),
+            text: Overlay::new(TEXT_OVERLAY),
             presentation: None,
             streams: None,
         }
@@ -121,8 +137,16 @@ impl Playback {
     }
 
     /// Tells the disc about a track the viewer chose in Flick's menu, so its
-    /// commands see the same choice, as VLC does.
-    pub fn choose_track(&self, player: &Player, name: &str, value: &str) {
+    /// commands see the same choice, as VLC does. Returns the value for
+    /// libmpv: a text subtitle stream is Flick's to draw, so libmpv shows
+    /// no subtitle track for it.
+    pub fn choose_track(&self, player: &Player, name: &str, value: &str) -> String {
+        if let Some(number) = text_track(value) {
+            if name == "sid" {
+                self.disc.command(bluray_nav::Command::TextSubtitle(number));
+            }
+            return "no".into();
+        }
         let command = match (name, value) {
             ("sid", "no") => Some(bluray_nav::Command::Subtitle(None)),
             ("aid" | "sid", _) => {
@@ -139,6 +163,7 @@ impl Playback {
         if let Some(command) = command {
             self.disc.command(command);
         }
+        value.to_owned()
     }
 
     pub fn error(&self) -> Option<(bool, String)> {
@@ -168,13 +193,17 @@ impl Playback {
             .disc
             .present(segment, snapshot.position, snapshot.eof)?;
         self.follow_streams(player, segment, presentation.streams);
-        let osd = if presentation.info.menu || presentation.picture.is_some() {
+        let osd = if presentation.info.menu
+            || presentation.picture.is_some()
+            || presentation.text.is_some()
+        {
             player
                 .diagnostic_property("osd-dimensions")
                 .and_then(|value| serde_json::from_str::<Osd>(&value).ok())
         } else {
             None
         };
+        self.text.update(player, presentation.text.clone(), osd);
         self.overlays
             .update(player, presentation.picture.clone(), osd);
         let view = View {
@@ -208,6 +237,28 @@ impl Playback {
                 track.language = language.clone();
             }
         }
+        // Text subtitles, which Flick draws, after libmpv's PG tracks.
+        let streams = presentation.streams;
+        snapshot.tracks.extend(
+            presentation
+                .text_streams
+                .iter()
+                .map(|(number, language)| Track {
+                    id: TEXT_TRACK + i64::from(*number),
+                    kind: "sub".into(),
+                    title: if language.is_empty() {
+                        crate::i18n::trf("Track {0}", &[number])
+                    } else {
+                        String::new()
+                    },
+                    language: language.clone(),
+                    selected: streams.text
+                        && streams.subtitles_on
+                        && streams.subtitle_number == *number,
+                    codec: Some("hdmv_text_subtitle".into()),
+                    ..Track::default()
+                }),
+        );
         let info = &presentation.info;
         snapshot.eof &= presentation.terminal;
         if info.interactive() || info.duration <= 0. {
@@ -253,6 +304,7 @@ impl Playback {
 
     pub fn clear(&mut self, player: &Player) {
         self.overlays.clear(player);
+        self.text.clear(player);
     }
 }
 
@@ -262,16 +314,24 @@ impl Drop for Playback {
     }
 }
 
-#[derive(Default)]
 struct Overlay {
+    id: &'static str,
     current: Option<(Arc<Picture>, Osd)>,
     file: Option<tempfile::NamedTempFile>,
 }
 
 impl Overlay {
+    fn new(id: &'static str) -> Self {
+        Self {
+            id,
+            current: None,
+            file: None,
+        }
+    }
+
     fn clear(&mut self, player: &Player) {
         if self.file.is_some() {
-            let _ = player.command(&["overlay-remove", OVERLAY]);
+            let _ = player.command(&["overlay-remove", self.id]);
         }
         self.current = None;
         self.file = None;
@@ -300,7 +360,7 @@ impl Overlay {
             let path = file.path().to_string_lossy();
             player.command(&[
                 "overlay-add",
-                OVERLAY,
+                self.id,
                 &image.x.to_string(),
                 &image.y.to_string(),
                 &path,
@@ -318,7 +378,7 @@ impl Overlay {
             Err(error) => {
                 tracing::warn!(%error, "Blu-ray menu overlay failed");
                 if self.file.is_some() {
-                    let _ = player.command(&["overlay-remove", OVERLAY]);
+                    let _ = player.command(&["overlay-remove", self.id]);
                     self.file = None;
                 }
             }
@@ -330,7 +390,10 @@ impl Overlay {
 mod tests {
     use super::*;
     use crate::{
-        bluray_nav::{ButtonInput, tests::fixture},
+        bluray_nav::{
+            ButtonInput,
+            tests::{bdj_fixture, fixture, fixture_in},
+        },
         playback::{PlayerEvent, VideoFrame},
     };
     use anyhow::{Context, ensure};
@@ -676,6 +739,242 @@ mod tests {
              Flick's English and subtitles-off choices reached libbluray"
         );
         Ok(())
+    }
+
+    /// The render's band for the fixture's text subtitles: plane rows 660
+    /// to 840.
+    fn text_band(frame: &VideoFrame) -> impl Iterator<Item = (usize, [u8; 3])> + '_ {
+        let (from, to) = (75 + 660 * 450 / 1080, 75 + 840 * 450 / 1080);
+        (from..to).flat_map(move |y| {
+            (0..800).map(move |x| {
+                let at = (y * frame.width as usize + x) * 4;
+                let [b, g, r, _] = frame.pixels[at..at + 4].try_into().unwrap();
+                (x, [r, g, b])
+            })
+        })
+    }
+
+    /// White text of the fixture's text subtitles.
+    fn text_pixels(frame: &VideoFrame) -> usize {
+        text_band(frame)
+            .filter(|(_, rgb)| rgb.iter().all(|&c| c > 235))
+            .count()
+    }
+
+    /// The columns of the yellow second line of the two-line dialog:
+    /// "Line two" is narrower than "Ligne deux".
+    fn yellow_extent(frame: &VideoFrame) -> (usize, usize) {
+        text_band(frame)
+            .filter(|(_, [r, g, b])| *r > 230 && (180..235).contains(g) && *b < 80)
+            .fold((usize::MAX, 0), |(from, to), (x, _)| {
+                (from.min(x), to.max(x))
+            })
+    }
+
+    fn harness(disc: Arc<Navigator>) -> Result<Harness> {
+        let protocol = Arc::new(Protocol::default());
+        let player = Player::new()?;
+        player.register_protocol(bluray_nav::PROTOCOL, protocol.opener())?;
+        Ok(Harness {
+            bluray: Playback::new(disc, protocol),
+            player,
+            loaded: false,
+        })
+    }
+
+    #[test]
+    #[ignore = "requires libbluray, libmpv and FLICK_TEST_BLURAY"]
+    fn real_bluray_libmpv_draws_and_switches_text_subtitles() -> Result<()> {
+        // In French, the disc turns on its French text subtitles for Extras.
+        let disc = Arc::new(fixture_in("fr")?);
+        let mut run = harness(disc.clone())?;
+        let output = std::env::var_os("FLICK_TEST_BLURAY_PICTURES").map(PathBuf::from);
+        if let Some(output) = &output {
+            std::fs::create_dir_all(output)?;
+        }
+        run.wait(|_, view, _, _| view.info.menu)?;
+        disc.command(bluray_nav::Command::Title(2));
+        // The second dialog, from 1.6 s, in a frame drawn well after it
+        // began: each frame is rendered before the overlay is updated.
+        let (extras, _, frame, snapshot) = run
+            .wait(|_, view, frame, snapshot| {
+                let line = yellow_extent(frame);
+                view.info.title == 2 && snapshot.position >= 1.8 && line.1 > line.0
+            })
+            .context("French text subtitles in the frame")?;
+        run.player.set_property("pause", "yes")?;
+        let french_line = yellow_extent(&frame);
+        if let Some(output) = &output {
+            save_frame(&frame, &output.join("textst-libmpv-fra.png"))?;
+        }
+        // Flick's list: the PG track from libmpv, then the two text
+        // streams, named from the disc, with French chosen and libmpv
+        // drawing no subtitle of its own.
+        let mut subtitles = snapshot
+            .tracks
+            .iter()
+            .filter(|track| track.kind == "sub")
+            .map(|track| (track.id, track.language.as_str(), track.selected))
+            .collect::<Vec<_>>();
+        let pg = subtitles.remove(0);
+        assert_eq!((pg.1, pg.2), ("eng", false));
+        assert_eq!(
+            subtitles,
+            [
+                (TEXT_TRACK + 2, "eng", false),
+                (TEXT_TRACK + 3, "fra", true)
+            ]
+        );
+        assert_eq!(source(&run.player, "sub"), None);
+
+        // Paused inside the two-line dialog: English, off, and French again.
+        let english = (TEXT_TRACK + 2).to_string();
+        assert_eq!(run.bluray.choose_track(&run.player, "sid", &english), "no");
+        let (_, _, frame, snapshot) = run
+            .wait(|segment, _, frame, snapshot| {
+                let line = yellow_extent(frame);
+                segment == extras
+                    && line.1 > line.0
+                    && line.1 - line.0 + 10 < french_line.1 - french_line.0
+                    && snapshot
+                        .tracks
+                        .iter()
+                        .any(|track| track.id == TEXT_TRACK + 2 && track.selected)
+            })
+            .context("English")?;
+        if let Some(output) = &output {
+            save_frame(&frame, &output.join("textst-libmpv-eng.png"))?;
+        }
+        let paused_at = snapshot.position;
+        assert_eq!(run.bluray.choose_track(&run.player, "sid", "no"), "no");
+        run.wait(|segment, _, frame, snapshot| {
+            segment == extras
+                && text_pixels(frame) == 0
+                && snapshot
+                    .tracks
+                    .iter()
+                    .all(|track| !track.selected || track.kind != "sub")
+        })
+        .context("off")?;
+        let french = (TEXT_TRACK + 3).to_string();
+        run.bluray.choose_track(&run.player, "sid", &french);
+        let (_, _, _, snapshot) = run
+            .wait(|segment, _, frame, _| segment == extras && yellow_extent(frame) == french_line)
+            .context("French again")?;
+        assert!(
+            (snapshot.position - paused_at).abs() < 0.05,
+            "still paused in the same dialog: {} and {paused_at}",
+            snapshot.position
+        );
+        println!(
+            "libmpv: Flick drew the disc's French text subtitles over Extras; its list showed \
+             the PG track and text streams eng and fra; English, off, and French again showed \
+             in the next frame while paused at {paused_at:.2} s"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires libbluray, its Java classes, Java, libmpv and FLICK_TEST_BLURAY_BDJ"]
+    fn real_bluray_libmpv_composites_the_bdj_menu() -> Result<()> {
+        let disc = Arc::new(bdj_fixture().map_err(|error| anyhow::anyhow!("{error:?}"))?);
+        let mut run = harness(disc.clone())?;
+        let output = std::env::var_os("FLICK_TEST_BLURAY_PICTURES").map(PathBuf::from);
+        if let Some(output) = &output {
+            std::fs::create_dir_all(output)?;
+        }
+        // The Java menu's yellow Play button and grey Extras button.
+        let fill = |frame: &VideoFrame, x: u32| color(frame, x, 700);
+        let yellow = |[r, g, b]: [u8; 3]| r > 240 && (185..220).contains(&g) && b < 60;
+        let grey =
+            |[r, g, b]: [u8; 3]| (140..165).contains(&r) && (150..175).contains(&g) && b > 160;
+        let (menu, view, frame, snapshot) = run
+            .wait(|_, view, frame, _| {
+                view.info.menu && yellow(fill(frame, 400)) && grey(fill(frame, 1300))
+            })
+            .context("the BD-J menu in the frame")?;
+        assert!(view.info.bdj());
+        assert_eq!(snapshot.duration, 0., "a menu shows no timeline");
+        if let Some(output) = &output {
+            save_frame(&frame, &output.join("bdj-menu.png"))?;
+        }
+        // The pointer through the window's letterbox: Extras.
+        let osd = view.osd.context("Missing OSD geometry")?;
+        let (x, y) = osd
+            .dvd_point(
+                1300. / 1920.,
+                0.5 + 0.75 * (700. / 1080. - 0.5),
+                (1920, 1080),
+            )
+            .context("Extras outside the video")?;
+        disc.button(ButtonInput::Hover(x as u16, y as u16));
+        run.wait(|segment, _, frame, _| segment == menu && yellow(fill(frame, 1300)))
+            .context("hover Extras")?;
+        disc.button(ButtonInput::Activate);
+        let (_, view, frame, snapshot) = run
+            .wait(|segment, view, _, snapshot| {
+                segment != menu && !view.info.menu && snapshot.position >= 0.5
+            })
+            .context("Extras playing")?;
+        assert!(
+            !yellow(fill(&frame, 1300)) && !grey(fill(&frame, 400)),
+            "the menu is gone"
+        );
+        assert_eq!(snapshot.duration, 4.);
+        assert!(view.info.bdj() && !view.info.interactive());
+        if let Some(output) = &output {
+            save_frame(&frame, &output.join("bdj-extras.png"))?;
+        }
+        println!(
+            "libmpv: the BD-J menu composited over playlist 0; the pointer chose Extras and \
+             Return played it with a 4 s timeline"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires libbluray, libmpv, FLICK_TEST_BLURAY_BDJ, and JAVA_HOME pointing nowhere"]
+    fn real_bluray_bdj_without_java_plays_the_main_title() -> Result<()> {
+        let java = std::env::var_os("JAVA_HOME").map(PathBuf::from);
+        ensure!(
+            java.as_ref().is_some_and(|java| !java.exists()),
+            "Run with JAVA_HOME set to a folder that doesn't exist"
+        );
+        // libbluray finds no Java, so Flick doesn't run the menus...
+        match bdj_fixture() {
+            Err(bluray_nav::OpenError::NeedsJava) => {}
+            other => anyhow::bail!("expected NeedsJava, got {:?}", other.map(|_| ())),
+        }
+        // ...and plays the main title through libmpv's own Blu-ray input,
+        // as the app does after its notice.
+        let device = std::env::var("FLICK_TEST_BLURAY_BDJ")?;
+        let player = Player::new()?;
+        player.set_property("bluray-device", &device)?;
+        player.load("bd://")?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            for event in player.poll_events() {
+                if let PlayerEvent::Failed(error) = event {
+                    anyhow::bail!("{error}");
+                }
+            }
+            let snapshot = player.cached_snapshot();
+            let frame = player.render(800, 600)?;
+            if snapshot.position >= 0.5 && frame.as_ref().is_some_and(|frame| frame.picture) {
+                ensure!(
+                    (snapshot.duration - 4.).abs() < 0.1,
+                    "a four-second title, not the menu: {}",
+                    snapshot.duration
+                );
+                println!(
+                    "BD-J without Java: NeedsJava; libmpv played a {} s title",
+                    snapshot.duration
+                );
+                return Ok(());
+            }
+            ensure!(Instant::now() < deadline, "The main title didn't play");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

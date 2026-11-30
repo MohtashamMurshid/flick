@@ -1131,6 +1131,7 @@
   "Thin": "సన్నని రూపురేఖలు",
   "This .torrent file is too large to send": "ఈ .torrent ఫైల్ పంపడానికి చాలా పెద్దది",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "ఈ Blu-ray ఎన్‌క్రిప్ట్ చేయబడింది. libaacs మరియు డిస్క్ కీ ఇన్‌స్టాల్ అయి ఉన్నప్పుడు మాత్రమే Flick ఎన్‌క్రిప్ట్ చేసిన డిస్క్‌లను ప్లే చేస్తుంది.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "ఈ Blu-ray మెనూలకు Java అవసరం. వాటిని ఉపయోగించడానికి Java రన్‌టైమ్‌ను ఇన్‌స్టాల్ చేయండి. ప్రధాన టైటిల్ ప్లే అవుతోంది.",
   "This Computer": "ఈ కంప్యూటర్",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "ఇది Flick ఇతర Flicks నుండి డౌన్‌లోడ్ అభ్యర్థనలను బ్లాక్ చేస్తుంది. దాని యజమాని ఈ అభ్యర్థనలను “సెట్టింగ్‌లు” → “రిమోట్ లైబ్రరీలు”లో అనుమతించవచ్చు.",
   "This Flick's owner has not allowed that from other Flicks": "ఈ Flick యజమాని ఇతర Flicks నుండి అనుమతించలేదు",

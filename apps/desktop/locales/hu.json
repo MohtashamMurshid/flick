@@ -1131,6 +1131,7 @@
   "Thin": "Vékony",
   "This .torrent file is too large to send": "Ez a .torrent fájl túl nagy a küldéshez",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "Ez a Blu-ray titkosított. A Flick csak akkor játssza le a titkosított lemezeket, ha a libaacs és a lemezhez tartozó kulcs telepítve van.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "A Blu-ray menüihez Java szükséges. A használatukhoz telepítsen egy Java futtatókörnyezetet. A fő cím lejátszása.",
   "This Computer": "Ez a számítógép",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "Ez a Flick nem fogadja el a letöltéseket más Flick-alkalmazásokból. A tulajdonosa engedélyezheti a Beállítások → Távoli könyvtárak menüpontban.",
   "This Flick's owner has not allowed that from other Flicks": "Ennek a Flick-nek a tulajdonosa nem engedélyezte ezt más Flick-alkalmazásokból",

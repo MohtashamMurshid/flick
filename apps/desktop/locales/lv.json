@@ -1131,6 +1131,7 @@
   "Thin": "Tievs",
   "This .torrent file is too large to send": "Šis .torrent fails ir pārāk liels, lai to nosūtītu",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "Šis Blu-ray ir šifrēts. Flick atskaņo šifrētus diskus tikai tad, ja ir instalēta libaacs un diska atslēga.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "Šī Blu-ray izvēlnēm ir nepieciešama Java. Lai tās izmantotu, instalējiet Java izpildlaika vidi. Tiek atskaņots galvenais nosaukums.",
   "This Computer": "Šis dators",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "Šis Flick nepieņem lejupielādes no citiem Flicks. Tās īpašnieks var to atļaut sadaļā Iestatījumi → Attālās bibliotēkas.",
   "This Flick's owner has not allowed that from other Flicks": "Šī Flick īpašnieks to nav atļāvis no citiem Flick",

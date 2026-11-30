@@ -1131,6 +1131,7 @@
   "Thin": "얇은",
   "This .torrent file is too large to send": "이 .torrent 파일은 너무 커서 보낼 수 없습니다.",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "이 Blu-ray는 암호화되어 있습니다. Flick은 libaacs와 디스크 키가 설치된 경우에만 암호화된 디스크를 재생합니다.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "이 Blu-ray의 메뉴에는 Java가 필요합니다. 메뉴를 사용하려면 Java 런타임을 설치하세요. 메인 타이틀을 재생합니다.",
   "This Computer": "이 컴퓨터",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "이 Flick은 다른 기기의 Flick에서 다운로드 요청을 받지 않습니다. 소유자가 설정 → 원격 라이브러리에서 허용할 수 있습니다.",
   "This Flick's owner has not allowed that from other Flicks": "이 Flick의 소유자가 다른 기기의 Flick에서 이 작업을 수행하도록 허용하지 않았습니다.",

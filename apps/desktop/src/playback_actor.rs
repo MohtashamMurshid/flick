@@ -1448,10 +1448,7 @@ impl Disc {
     fn choose_track(&self, player: &Player, name: &str, value: &str) -> String {
         match self {
             Self::Dvd(dvd) => dvd.choose_track(player, name, value),
-            Self::Bluray(bluray) => {
-                bluray.choose_track(player, name, value);
-                value.to_owned()
-            }
+            Self::Bluray(bluray) => bluray.choose_track(player, name, value),
         }
     }
 

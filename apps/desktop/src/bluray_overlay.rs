@@ -2,9 +2,11 @@
 //! disc's Interactive Graphics (menus) and Presentation Graphics streams
 //! and sends drawing commands: palette-indexed, run-length encoded bitmaps
 //! placed on a plane the size of the disc's graphics (1920 × 1080 on HD
-//! discs). Flick keeps each plane as premultiplied BGRA, shows a plane's
-//! contents at FLUSH, composites the menu plane over the subtitle plane,
-//! and scales the result onto libmpv's displayed video rectangle.
+//! discs). BD-J (Java) menus draw ARGB pixels instead, through a second
+//! callback, on the same interactive plane. Flick keeps each plane as
+//! premultiplied BGRA, shows a plane's contents at FLUSH, composites the
+//! menu plane over the subtitle plane, and scales the result onto libmpv's
+//! displayed video rectangle.
 
 use crate::dvd_spu::{Osd, Overlay};
 use std::sync::Arc;
@@ -70,6 +72,56 @@ pub struct Drawing<'a> {
     pub runs: Option<&'a [Run]>,
 }
 
+/// libbluray's `bd_argb_overlay_cmd_e`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgbCommand {
+    Init,
+    Close,
+    Draw,
+    Flush,
+}
+
+impl ArgbCommand {
+    pub fn from_raw(raw: u8) -> Option<Self> {
+        Some(match raw {
+            0 => Self::Init,
+            1 => Self::Close,
+            3 => Self::Draw,
+            6 => Self::Flush,
+            _ => return None,
+        })
+    }
+}
+
+/// One BD-J drawing command. For a draw, `pixels` holds `height` lines
+/// `stride` pixels apart, each `width` pixels of `0xAARRGGBB`, not
+/// premultiplied, as Java's ARGB images are.
+pub struct ArgbDrawing<'a> {
+    pub plane: u8,
+    pub command: ArgbCommand,
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+    pub stride: usize,
+    pub pixels: Option<&'a [u32]>,
+}
+
+/// How many pixels a BD-J drawing spans in its source buffer.
+pub fn argb_len(width: u16, height: u16, stride: usize) -> usize {
+    match height {
+        0 => 0,
+        _ => (usize::from(height) - 1) * stride + usize::from(width),
+    }
+}
+
+/// Premultiplied BGRA of a Java ARGB pixel.
+fn premultiply(argb: u32) -> [u8; 4] {
+    let [a, r, g, b] = argb.to_be_bytes();
+    let scale = |channel: u8| ((u16::from(channel) * u16::from(a) + 127) / 255) as u8;
+    [scale(b), scale(g), scale(r), a]
+}
+
 /// How many elements a bitmap of `width` × `height` uses, read the way
 /// VLC's overlay code does: each line ends once it is full, and an
 /// end-of-line marker that follows is a zero-length run. Returns `None`
@@ -108,7 +160,7 @@ impl Rect {
         self.y + self.height
     }
 
-    fn union(self, other: Self) -> Self {
+    pub(crate) fn union(self, other: Self) -> Self {
         let x = self.x.min(other.x);
         let y = self.y.min(other.y);
         Self {
@@ -135,7 +187,7 @@ impl Rect {
 
 /// Convert a palette to premultiplied BGRA. HD graphics use BT.709 and SD
 /// graphics BT.601, as their video does.
-fn bgra(palette: &[PaletteEntry; 256], hd: bool) -> [[u8; 4]; 256] {
+pub(crate) fn bgra(palette: &[PaletteEntry; 256], hd: bool) -> [[u8; 4]; 256] {
     let (rv, gu, gv, bu) = if hd {
         (1.793, 0.213, 0.533, 2.112)
     } else {
@@ -215,6 +267,25 @@ impl Plane {
         }
     }
 
+    fn draw_argb(&mut self, rect: Rect, stride: usize, argb: &[u32]) {
+        let Some(clipped) = rect.clip(self.width, self.height) else {
+            return;
+        };
+        for row in 0..clipped.height {
+            let source =
+                usize::from(row + clipped.y - rect.y) * stride + usize::from(clipped.x - rect.x);
+            let Some(line) = argb.get(source..source + usize::from(clipped.width)) else {
+                break;
+            };
+            let start =
+                usize::from(clipped.y + row) * usize::from(self.width) + usize::from(clipped.x);
+            for (pixel, &value) in self.pixels[start..start + line.len()].iter_mut().zip(line) {
+                *pixel = premultiply(value);
+            }
+        }
+        self.extent = Some(self.extent.map_or(clipped, |extent| extent.union(clipped)));
+    }
+
     /// The drawn part of the plane, if any of it is visible.
     fn snapshot(&self) -> Option<Layer> {
         let rect = self.extent?;
@@ -262,13 +333,27 @@ impl PartialEq for Picture {
 }
 
 impl Picture {
+    /// A picture of `rect` on a plane of `size`, from premultiplied BGRA.
+    pub fn new(id: u64, size: (u16, u16), rect: Rect, pixels: Vec<[u8; 4]>) -> Self {
+        debug_assert_eq!(
+            pixels.len(),
+            usize::from(rect.width) * usize::from(rect.height)
+        );
+        Self {
+            id,
+            size,
+            rect,
+            pixels,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn pixel(&self, x: u16, y: u16) -> [u8; 4] {
-        Layer {
-            rect: self.rect,
-            pixels: self.pixels.clone(),
+        let rect = self.rect;
+        if x < rect.x || y < rect.y || x >= rect.right() || y >= rect.bottom() {
+            return [0; 4];
         }
-        .at(x, y)
+        self.pixels[usize::from(y - rect.y) * usize::from(rect.width) + usize::from(x - rect.x)]
     }
 
     /// Scale onto libmpv's displayed video. Each output pixel averages the
@@ -404,6 +489,44 @@ impl Planes {
             }
         }
         false
+    }
+
+    /// Applies a BD-J command. BD-J draws only on the interactive plane;
+    /// its background plane would be behind the video, which an overlay
+    /// can't reach. Returns whether the shown picture changed.
+    pub fn apply_argb(&mut self, drawing: &ArgbDrawing) -> bool {
+        if drawing.plane != PLANE_IG {
+            return false;
+        }
+        let index = 1;
+        match drawing.command {
+            ArgbCommand::Init => {
+                self.planes[index] = Some(Plane::new(drawing.width, drawing.height));
+                self.shown[index] = None;
+                self.composite()
+            }
+            ArgbCommand::Close => {
+                self.planes[index] = None;
+                self.shown[index] = None;
+                self.composite()
+            }
+            ArgbCommand::Draw => {
+                if let (Some(plane), Some(pixels)) = (&mut self.planes[index], drawing.pixels) {
+                    let rect = Rect {
+                        x: drawing.x,
+                        y: drawing.y,
+                        width: drawing.width,
+                        height: drawing.height,
+                    };
+                    plane.draw_argb(rect, drawing.stride, pixels);
+                }
+                false
+            }
+            ArgbCommand::Flush => {
+                self.shown[index] = self.planes[index].as_ref().and_then(Plane::snapshot);
+                self.composite()
+            }
+        }
     }
 
     /// Composite IG over PG into the smallest rectangle holding both.
@@ -649,6 +772,128 @@ mod tests {
         assert_eq!(mixed[3], 255);
         assert!(mixed[0] > 100 && mixed[2] > 240, "{mixed:?}");
         assert_eq!(picture.pixel(2, 0), [255; 4]);
+    }
+
+    fn argb(
+        planes: &mut Planes,
+        command: ArgbCommand,
+        rect: Rect,
+        stride: usize,
+        pixels: Option<&[u32]>,
+    ) -> bool {
+        planes.apply_argb(&ArgbDrawing {
+            plane: PLANE_IG,
+            command,
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            stride,
+            pixels,
+        })
+    }
+
+    #[test]
+    fn draws_bdj_argb_with_alpha_and_shows_it_at_flush() {
+        let mut planes = Planes::default();
+        let full = Rect {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 4,
+        };
+        assert!(!argb(&mut planes, ArgbCommand::Init, full, 0, None));
+        // libbluray passes the dirty rectangle's first pixel and the
+        // plane's stride: a 2 × 2 region at (5, 1) of an 8-pixel-wide
+        // plane, with the plane's remaining pixels between its lines.
+        let source = [
+            0xff_ff_00_00, // opaque red
+            0x80_ff_ff_ff, // half-transparent white
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+            0x00_12_34_56, // fully transparent, whatever its color
+            0xff_00_00_ff, // opaque blue
+        ];
+        let rect = Rect {
+            x: 5,
+            y: 1,
+            width: 2,
+            height: 2,
+        };
+        assert_eq!(argb_len(2, 2, 8), source.len());
+        assert!(!argb(
+            &mut planes,
+            ArgbCommand::Draw,
+            rect,
+            8,
+            Some(&source)
+        ));
+        assert!(planes.picture().is_none(), "nothing shows before FLUSH");
+        assert!(argb(&mut planes, ArgbCommand::Flush, full, 0, None));
+        let picture = planes.picture().unwrap();
+        assert_eq!((picture.size, picture.rect), ((8, 4), rect));
+        assert_eq!(picture.pixel(5, 1), [0, 0, 255, 255]);
+        assert_eq!(picture.pixel(6, 1), [128, 128, 128, 128], "premultiplied");
+        assert_eq!(picture.pixel(5, 2), [0; 4]);
+        assert_eq!(picture.pixel(6, 2), [255, 0, 0, 255]);
+
+        // Drawing past the plane's edge is clipped.
+        let edge = Rect {
+            x: 7,
+            y: 3,
+            width: 3,
+            height: 1,
+        };
+        argb(
+            &mut planes,
+            ArgbCommand::Draw,
+            edge,
+            3,
+            Some(&[0xff_ff_ff_ff; 3]),
+        );
+        argb(&mut planes, ArgbCommand::Flush, full, 0, None);
+        let picture = planes.picture().unwrap();
+        assert_eq!(picture.pixel(7, 3), [255; 4]);
+
+        // Over subtitles, scaled like the HDMV menus.
+        command(&mut planes, PLANE_PG, Command::Init, 8, 4);
+        draw(
+            &mut planes,
+            PLANE_PG,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            &[run(1, 1)],
+        );
+        command(&mut planes, PLANE_PG, Command::Flush, 0, 0);
+        assert_eq!(planes.picture().unwrap().rect, full);
+        let overlay = planes.picture().unwrap().overlay(osd(16, 8, 0, 0)).unwrap();
+        assert_eq!((overlay.width, overlay.height), (16, 8));
+
+        // Erasing everything hides the picture; CLOSE drops the plane.
+        let clear = [0u32; 32];
+        argb(&mut planes, ArgbCommand::Draw, full, 8, Some(&clear));
+        argb(&mut planes, ArgbCommand::Flush, full, 0, None);
+        assert_eq!(planes.picture().unwrap().rect.width, 1, "only the subtitle");
+        assert!(argb(&mut planes, ArgbCommand::Close, full, 0, None));
+        // The background plane, behind the video, is ignored.
+        assert!(!planes.apply_argb(&ArgbDrawing {
+            plane: 2,
+            command: ArgbCommand::Init,
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 4,
+            stride: 0,
+            pixels: None,
+        }));
     }
 
     fn osd(w: i32, h: i32, ml: i32, mt: i32) -> Osd {

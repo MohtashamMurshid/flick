@@ -1131,6 +1131,7 @@
   "Thin": "Delgado",
   "This .torrent file is too large to send": "Este ficheiro .torrent é demasiado grande para enviar",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "Este Blu-ray está cifrado. Flick só reproduce discos cifrados cando están instalados libaacs e unha chave para o disco.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "Os menús deste Blu-ray necesitan Java. Instala un ambiente de execución de Java para usalos. Reprodúcese o título principal.",
   "This Computer": "Este ordenador",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "Este Flick non acepta descargas doutras Flick instancias. O seu propietario pode permitilo en Configuración → Bibliotecas remotas.",
   "This Flick's owner has not allowed that from other Flicks": "O propietario deste Flick non permitiu iso doutros Flick instancias",

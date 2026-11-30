@@ -1131,6 +1131,7 @@
   "Thin": "Dun",
   "This .torrent file is too large to send": "Dit .torrent-bestand is te groot om te verzenden",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "Deze Blu-ray is versleuteld. Flick speelt versleutelde discs alleen af als libaacs en een sleutel voor de disc zijn geïnstalleerd.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "De menu's van deze Blu-ray hebben Java nodig. Installeer een Java-runtime om ze te gebruiken. De hoofdtitel wordt afgespeeld.",
   "This Computer": "Deze computer",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "Deze Flick accepteert geen downloadverzoeken van andere Flick-installaties. De eigenaar kan dit toestaan via Instellingen → Externe bibliotheken.",
   "This Flick's owner has not allowed that from other Flicks": "De eigenaar van deze Flick-installatie staat deze handeling vanaf andere apparaten met Flick niet toe.",

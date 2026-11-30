@@ -1131,6 +1131,7 @@
   "Thin": "I hollë",
   "This .torrent file is too large to send": "Ky skedar .torrent është shumë i madh për t'u dërguar",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "Ky Blu-ray është i enkriptuar. Flick luan disqe të enkriptuara vetëm kur janë instaluar libaacs dhe një çelës për diskun.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "Menutë e këtij Blu-ray-i kërkojnë Java. Instaloni një mjedis ekzekutimi Java për t'i përdorur. Po luhet titulli kryesor.",
   "This Computer": "Ky Kompjuter",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "Ky Flick nuk pranon shkarkime nga Flick të tjera. Pronari i tij mund ta lejojë atë te Cilësimet → Bibliotekat në distancë.",
   "This Flick's owner has not allowed that from other Flicks": "Pronari i këtij Flick nuk e ka lejuar atë nga Flicks të tjera",

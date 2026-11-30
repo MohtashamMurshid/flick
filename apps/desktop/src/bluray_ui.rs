@@ -1,4 +1,4 @@
-//! Open Blu-ray discs with their HDMV menus off the UI thread, and route
+//! Open Blu-ray discs with their HDMV or BD-J menus off the UI thread, and route
 //! the keys and pointer on the video surface to libbluray.
 
 use super::*;
@@ -11,8 +11,9 @@ use std::path::Path;
 pub(super) const BLURAY_SOURCE: &str = "flickbd://source/";
 
 impl Flick {
-    /// Plays a Blu-ray folder or image with its menus, as VLC does. Without
-    /// libbluray, or when the disc's menus need BD-J, plays its main title.
+    /// Plays a Blu-ray folder or image with its menus, as VLC does: HDMV
+    /// menus, and BD-J menus when a Java runtime is installed. Otherwise,
+    /// or without libbluray, plays its main title.
     pub(super) fn open_bluray(
         &mut self,
         device: &Path,
@@ -87,6 +88,14 @@ impl Flick {
             }
             Err(OpenError::MissingLibrary) => {
                 self.open_bluray_title(&device, &name, window, cx);
+            }
+            Err(OpenError::NeedsJava) => {
+                tracing::info!("The Blu-ray's BD-J menus need a Java runtime");
+                if self.open_bluray_title(&device, &name, window, cx) {
+                    self.show_status(tr(
+                        "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.",
+                    ));
+                }
             }
             Err(OpenError::NoMenus(reason)) => {
                 tracing::info!(%reason, "Playing the Blu-ray's main title");

@@ -1131,6 +1131,7 @@
   "Thin": "subțire",
   "This .torrent file is too large to send": "Acest fișier .torrent este prea mare pentru a fi trimis",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "Acest Blu-ray este criptat. Flick redă discuri criptate doar când sunt instalate libaacs și o cheie pentru disc.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "Meniurile acestui Blu-ray necesită Java. Instalați un mediu de rulare Java pentru a le folosi. Se redă titlul principal.",
   "This Computer": "Acest computer",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "Acest Flick nu acceptă descărcări din alte aplicații Flick. Proprietarul său îl poate permite în Setări → Biblioteci la distanță.",
   "This Flick's owner has not allowed that from other Flicks": "Proprietarul acestui Flick nu a permis acest lucru din alte aplicații Flick",

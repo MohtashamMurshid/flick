@@ -1131,6 +1131,7 @@
   "Thin": "Ohut",
   "This .torrent file is too large to send": "Tämä .torrent-tiedosto on liian suuri lähetettäväksi",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "Tämä Blu-ray on salattu. Flick toistaa salattuja levyjä vain, kun libaacs ja levyn avain on asennettu.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "Tämän Blu-rayn valikot tarvitsevat Javan. Asenna Java-ajoympäristö, jotta voit käyttää niitä. Toistetaan pääosa.",
   "This Computer": "Tämä tietokone",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "Tämä Flick ei hyväksy latauksia muista Flick-sovelluksista. Sen omistaja voi sallia sen kohdassa Asetukset → Etäkirjastot.",
   "This Flick's owner has not allowed that from other Flicks": "Tämän Flickin omistaja ei ole sallinut sitä muilta Flick-sovelluksilta",

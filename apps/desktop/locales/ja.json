@@ -1131,6 +1131,7 @@
   "Thin": "薄い",
   "This .torrent file is too large to send": "この .torrent ファイルは大きすぎて送信できません",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "この Blu-ray は暗号化されています。Flick が暗号化されたディスクを再生できるのは、libaacs とディスクのキーがインストールされている場合だけです。",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "この Blu-ray のメニューには Java が必要です。使用するには Java ランタイムをインストールしてください。メインタイトルを再生します。",
   "This Computer": "このコンピュータ",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "この Flick はほかの端末の Flick からダウンロードを受け付けません。所有者は「設定」→「リモートライブラリ」で許可できます。",
   "This Flick's owner has not allowed that from other Flicks": "この Flick の所有者は、ほかの端末の Flick からのこの操作を許可していません。",

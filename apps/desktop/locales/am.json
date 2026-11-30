@@ -1131,6 +1131,7 @@
   "Thin": "ቀጭን",
   "This .torrent file is too large to send": "ይህ .torrent ፋይል ለመላክ በጣም ትልቅ ነው",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "ይህ Blu-ray የተመሰጠረ ነው። Flick የተመሰጠሩ ዲስኮችን የሚያጫውተው libaacs እና ለዲስኩ ቁልፍ ሲጫኑ ብቻ ነው።",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "የዚህ Blu-ray ምናሌዎች Java ያስፈልጋቸዋል። እነሱን ለመጠቀም የJava runtime ይጫኑ። ዋናው ርዕስ እየተጫወተ ነው።",
   "This Computer": "ይህ ኮምፒውተር",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "ይህ Flick ከሌሎች Flicks ውርዶችን አይቀበልም። ባለቤቱ በቅንብሮች → የርቀት ቤተ-መጽሐፍት ውስጥ ሊፈቅድለት ይችላል።",
   "This Flick's owner has not allowed that from other Flicks": "የዚህ Flick ባለቤት ያንን ከሌላ ፍሊክስ አልፈቀደም",

@@ -1131,6 +1131,7 @@
   "Thin": "نازک",
   "This .torrent file is too large to send": "این فایل .torrent برای ارسال خیلی بزرگ است",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "این Blu-ray رمزگذاری شده است. Flick دیسک‌های رمزگذاری‌شده را فقط زمانی پخش می‌کند که libaacs و کلیدی برای دیسک نصب شده باشد.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "منوهای این Blu-ray به Java نیاز دارند. برای استفاده از آن‌ها یک محیط اجرای Java نصب کنید. عنوان اصلی پخش می‌شود.",
   "This Computer": "این کامپیوتر",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "این Flick بارگیری از Flicks دیگر را نمی پذیرد. مالک آن می‌تواند در تنظیمات → کتابخانه‌های راه دور به آن اجازه دهد.",
   "This Flick's owner has not allowed that from other Flicks": "مالک این Flick اجازه آن را از سایر Flicks نداده است",

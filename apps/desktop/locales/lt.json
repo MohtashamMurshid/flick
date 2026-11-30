@@ -1131,6 +1131,7 @@
   "Thin": "Plonas",
   "This .torrent file is too large to send": "Šis .torrent failas per didelis siųsti",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "Šis Blu-ray diskas užšifruotas. Flick leidžia užšifruotus diskus tik tada, kai įdiegta libaacs ir disko raktas.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "Šio Blu-ray meniu reikia Java. Norėdami juos naudoti, įdiekite Java vykdymo aplinką. Leidžiamas pagrindinis pavadinimas.",
   "This Computer": "Šis Kompiuteris",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "Šis „Flick“ nepriima atsisiuntimo užklausų iš kitų įrenginių su „Flick“. Savininkas gali tai leisti skiltyje Nuostatos → Nuotolinės bibliotekos.",
   "This Flick's owner has not allowed that from other Flicks": "Šio „Flick“ savininkas to neleido kitiems „Flicks“.",

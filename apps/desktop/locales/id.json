@@ -1131,6 +1131,7 @@
   "Thin": "Tipis",
   "This .torrent file is too large to send": "Berkas .torrent ini terlalu besar untuk dikirim",
   "This Blu-ray is encrypted. Flick plays encrypted discs only when libaacs and a key for the disc are installed.": "Blu-ray ini dienkripsi. Flick hanya memutar disk terenkripsi jika libaacs dan kunci untuk disk tersebut terpasang.",
+  "This Blu-ray's menus need Java. Install a Java runtime to use them. Playing the main title.": "Menu Blu-ray ini memerlukan Java. Instal runtime Java untuk menggunakannya. Memutar judul utama.",
   "This Computer": "Komputer ini",
   "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.": "Flick ini tidak menerima download dari perangkat lain yang menjalankan Flick. Pemiliknya dapat mengizinkannya di Pengaturan → Perpustakaan Jarak Jauh.",
   "This Flick's owner has not allowed that from other Flicks": "Pemilik Flick ini tidak mengizinkannya dari perangkat lain yang menjalankan Flick",
