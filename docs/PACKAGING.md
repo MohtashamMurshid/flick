@@ -7,7 +7,8 @@
 ## Requirements
 
 - macOS with full Xcode, as for any [native build](VALIDATION.md#macos), and the pinned Rust toolchain.
-- libmpv for the build machine's architecture. Homebrew's is the default: `brew install mpv`. The script copies from an existing installation and never downloads anything.
+- libmpv for the build machine's architecture. Homebrew's is the default: `brew install mpv`. The script copies the libraries from an existing installation.
+- A JDK, 8 to 21, for libbluray's Java classes, which BD-J (Java) Blu-ray menus need and neither Homebrew nor MSYS2 ships. `scripts/build-libbluray-jar.sh` builds them from libbluray's release source with Apache Ant: it downloads libbluray's source, and Ant unless `ant` is on the `PATH`, both pinned by SHA-512, and finds the JDK through `JAVA_HOME`, `/usr/libexec/java_home`, or the `PATH`. That is the only download. To skip it, pass `--bdj-classes` (or set `FLICK_BDJ_CLASSES`) to a folder that already holds `libbluray-j2se-VERSION.jar` and `libbluray-awt-j2se-VERSION.jar` for the bundled libbluray's version.
 - For distribution: a Developer ID Application certificate and notarization credentials. Without them the app is signed ad hoc, which suits CI and local testing only.
 
 ## Usage
@@ -64,13 +65,14 @@ Exactly one complete notarization set, or none, must be present. Partial or conf
 3. Starting from libmpv and the executable, reads `LC_LOAD_DYLIB`, `LC_LOAD_WEAK_DYLIB`, `LC_REEXPORT_DYLIB`, and `LC_RPATH` with `otool -l`. It resolves absolute, `@rpath/`, and `@loader_path/` install names and copies every library outside `/usr/lib` and `/System` into `Contents/Frameworks`. Each file is named after its install name, such as `libavcodec.61.dylib` and `libmpv.2.dylib`. Framework binaries, such as Python's from VapourSynth, get a `.dylib` suffix. The copies are flat: two different libraries with the same name stop the script.
 4. Rewrites install names with `install_name_tool`. Each library's id becomes `@rpath/NAME`, and each dependency on a bundled library becomes `@loader_path/NAME`, so no rpath is needed. Rpaths outside the OS are deleted. The executable links nothing outside the OS today; if it ever does, those references become `@executable_path/../Frameworks/NAME`. `dylibbundler` is not used.
 5. Checks that every binary includes the host architecture. It sets `LSMinimumSystemVersion` to the highest `LC_BUILD_VERSION` minimum found in the bundle.
-6. Fails unless every dependency resolves inside the bundle or the OS, no rpath points elsewhere, and `otool -L` lists no `/opt/homebrew` or `/usr/local` path.
-7. Writes `Info.plist`, `PkgInfo`, and `Flick.icns`, built with `sips` and `iconutil` from `packaging/macos/Flick-icon-1024.png`.
-8. Copies license texts into `Contents/Resources/Licenses` (see [licenses](#licenses-and-what-the-bundle-ships)).
-9. Clears extended attributes and signs each dylib with `codesign --options runtime`, then the app with the entitlements. It then runs `codesign --verify --deep --strict` and checks that every binary has the hardened runtime flag. Developer ID signatures get a secure timestamp, which contacts Apple's timestamp server.
-10. With credentials, zips the app with `ditto`, submits it with `xcrun notarytool submit --wait`, staples the app, and checks it with `spctl`. If Apple rejects it, the script prints `notarytool log`.
-11. Creates a UDZO DMG with `hdiutil`, containing `Flick.app` and an `/Applications` link. `hdiutil` sometimes reports "Resource busy" on CI, so it retries twice. With Developer ID it signs the DMG, and with credentials it notarizes and staples it too. The app is stapled as well, so it passes Gatekeeper offline after being copied out.
-12. Prints a summary with sizes, minimum macOS, library count, signing, notarization, the license manifest, and warnings.
+6. Copies libbluray's Java classes into `Contents/Frameworks`, beside libbluray, where libbluray looks for them, under the name the bundled libbluray asks for (it names `libbluray-j2se-1.5.0.jar` in its binary). They are built by `scripts/build-libbluray-jar.sh` or taken from `--bdj-classes`. Java itself is not bundled: as in VLC, BD-J menus run with a Java runtime the user installs.
+7. Fails unless every dependency resolves inside the bundle or the OS, no rpath points elsewhere, `otool -L` lists no `/opt/homebrew` or `/usr/local` path, and the Java classes are present.
+8. Writes `Info.plist`, `PkgInfo`, and `Flick.icns`, built with `sips` and `iconutil` from `packaging/macos/Flick-icon-1024.png`.
+9. Copies license texts into `Contents/Resources/Licenses` (see [licenses](#licenses-and-what-the-bundle-ships)).
+10. Clears extended attributes and signs each file in `Contents/Frameworks` with `codesign --options runtime`, the jars as data (their signatures are kept in extended attributes, which a DMG preserves), then the app with the entitlements. It then runs `codesign --verify --deep --strict` and checks that every binary has the hardened runtime flag. Developer ID signatures get a secure timestamp, which contacts Apple's timestamp server.
+11. With credentials, zips the app with `ditto`, submits it with `xcrun notarytool submit --wait`, staples the app, and checks it with `spctl`. If Apple rejects it, the script prints `notarytool log`.
+12. Creates a UDZO DMG with `hdiutil`, containing `Flick.app` and an `/Applications` link. `hdiutil` sometimes reports "Resource busy" on CI, so it retries twice. With Developer ID it signs the DMG, and with credentials it notarizes and staples it too. The app is stapled as well, so it passes Gatekeeper offline after being copied out.
+13. Prints a summary with sizes, minimum macOS, library count, signing, notarization, the license manifest, and warnings.
 
 ### How Flick finds the bundled libmpv
 
@@ -128,13 +130,13 @@ Declared licenses are not verified against each library's build configuration. A
 ### Open questions before public distribution
 
 1. **Flick's own license.** Resolved: Flick's source is under the MIT License (`LICENSE`), and `Cargo.toml` declares it. Flick calls libmpv in-process through `dlopen`. With Homebrew's GPL libmpv and GPLv3 FFmpeg, the FSF's view is that the shipped combination must be distributable under GPLv3-compatible terms. MIT is compatible, so the source license does not block distribution, but a bundle with GPL libraries is distributed under the GPL's terms as a whole. Items 2 to 6 still apply; item 4 is the way to avoid the GPL altogether.
-2. **Corresponding source.** GPL and LGPL require offering the exact source of the shipped binaries, including Homebrew's patches and build flags. That means a source archive beside each release or a written offer. The manifest records source URLs, but the script does not archive sources, since it never downloads anything. Nothing provides them yet.
+2. **Corresponding source.** GPL and LGPL require offering the exact source of the shipped binaries, including Homebrew's patches and build flags. That means a source archive beside each release or a written offer. The manifest records source URLs, but the script does not archive sources; it downloads only libbluray's source, to build its Java classes, and discards it. Nothing provides them yet.
 3. **Rust dependencies.** The executable statically links hundreds of crates under MIT, Apache-2.0, and other licenses. Their notices are not collected yet. A tool such as `cargo-about` could generate them; it is not installed or run here.
 4. **An LGPL-only build.** mpv with `-Dgpl=false -Dlua=disabled`, plus an FFmpeg built without `--enable-gpl`, x264, or x265, would avoid the GPL question. It would also drop both executable-memory entitlements. It means building those libraries instead of using Homebrew's. Pass the result with `--prefix` or `--libmpv`.
 5. **Codec patents.** The bundled FFmpeg includes H.264 and HEVC encoders and decoders. Patent licensing for distribution in some countries is a separate question from copyright licensing.
 6. **LGPL relinking.** LGPL lets users replace the library. A user who swaps a dylib in a signed bundle breaks its signature and library validation. Whether that matters for the LGPL parts has not been assessed.
 7. **libdvdcss.** For DVD menus the bundle carries libdvdnav and libdvdread, and Homebrew builds libdvdread linked to libdvdcss, so the script copies libdvdcss too (GPL-2.0). It decrypts CSS-protected DVDs, as the copy VLC links into its DVD plugin does. Laws against circumventing copy protection, such as the DMCA in the United States, make distributing it a legal question in some countries. To leave it out, build libdvdread without libdvdcss and pass that prefix; Flick then plays only unencrypted DVDs.
-8. **libbluray and libaacs.** Blu-ray menus load the libbluray (LGPL-2.1) that libmpv already links, so it is in the bundle, and `--verify` checks for it. The script copies neither libaacs nor libbdplus: encrypted Blu-rays play only for someone who installs those and a keys file themselves.
+8. **libbluray and libaacs.** Blu-ray menus load the libbluray (LGPL-2.1) that libmpv already links, so it is in the bundle, and `--verify` checks for it. Its Java classes, built from libbluray's own release source, are under the same license; `Licenses/README.txt` says where they come from, and their source is libbluray's release tarball. The script copies neither libaacs nor libbdplus: encrypted Blu-rays play only for someone who installs those and a keys file themselves.
 
 ## Distributing without a Developer ID
 
@@ -165,14 +167,15 @@ With a Developer ID later, set the `MACOS_*` secrets below. CI and the release w
 
 `.github/workflows/release.yml` packages each release the same way, from the merged release pull request, and attaches the DMG to the GitHub release. [Releasing](RELEASING.md) describes it.
 
-The `macos-package` job in `.github/workflows/package-macos.yml` runs on `macos-latest`. It takes about 11 minutes, most of it the release build, so it runs only for pull requests and merges that change the packaging (`scripts/package-macos.sh`, `scripts/make-test-video.sh`, `packaging/macos/`, `apps/desktop/src/playback.rs`, `apps/desktop/src/smoke.rs`, or the workflow), and when started by hand from the Actions tab:
+The `macos-package` job in `.github/workflows/package-macos.yml` runs on `macos-latest`. It takes about 11 minutes, most of it the release build, so it runs only for pull requests and merges that change the packaging (`scripts/package-macos.sh`, `scripts/build-libbluray-jar.sh`, `scripts/make-test-video.sh`, `packaging/macos/`, `apps/desktop/src/playback.rs`, `apps/desktop/src/smoke.rs`, or the workflow), and when started by hand from the Actions tab:
 
 1. Installs mpv, FFmpeg, and ShellCheck with Homebrew. It lints the scripts, checks them with macOS's `/bin/bash` 3.2, and runs a dry run.
-2. Packages ad hoc with `/bin/bash`. It runs `--verify`, `codesign --verify --deep --strict`, and an `otool -L` check for Homebrew paths, then prints the entitlements, Info.plist, Frameworks, and license manifest.
-3. When the secrets below are set, imports the certificate into a temporary keychain and packages again with the Developer ID, notarizing when the notary secrets exist too.
-4. Generates a fixture with `scripts/make-test-video.sh`. It then moves Homebrew's `Cellar` and `opt` directories aside, so any leftover Homebrew reference fails to load.
-5. With an empty environment, so no `FLICK_MPV_LIBRARY` and no `DYLD_*`, and with `FLICK_AUDIO=null`, runs `flick --smoke-test` from the ad-hoc app and from the mounted DMG. It also runs from the Developer ID app when one was built.
-6. Restores Homebrew and deletes the keychain, then uploads the DMG and license manifest as `flick-macos-adhoc`, and the signed DMG as `flick-macos-signed` when built.
+2. Installs Temurin 17 with `actions/setup-java` and builds libbluray's Java classes once with `scripts/build-libbluray-jar.sh`, for both packaging runs (`FLICK_BDJ_CLASSES`). `release.yml` does the same.
+3. Packages ad hoc with `/bin/bash`. It runs `--verify`, `codesign --verify --deep --strict`, and an `otool -L` check for Homebrew paths, then prints the entitlements, Info.plist, Frameworks, and license manifest.
+4. When the secrets below are set, imports the certificate into a temporary keychain and packages again with the Developer ID, notarizing when the notary secrets exist too.
+5. Generates a fixture with `scripts/make-test-video.sh`. It then moves Homebrew's `Cellar` and `opt` directories aside, so any leftover Homebrew reference fails to load.
+6. With an empty environment, so no `FLICK_MPV_LIBRARY` and no `DYLD_*`, and with `FLICK_AUDIO=null`, runs `flick --smoke-test` from the ad-hoc app and from the mounted DMG. It also runs from the Developer ID app when one was built.
+7. Restores Homebrew and deletes the keychain, then uploads the DMG and license manifest as `flick-macos-adhoc`, and the signed DMG as `flick-macos-signed` when built.
 
 | Secret | Contents |
 | --- | --- |
@@ -206,7 +209,7 @@ bash packaging/macos/test-package-script.sh
 
 `package-macos.yml` and `release.yml` build the DMG on an Intel runner (`macos-15-intel`) as well, from Homebrew's `/usr/local`, with the same checks: no Homebrew paths left, and the DMG plays a generated video with Homebrew's libraries hidden. The release publishes `Flick-macOS-x86_64.dmg` beside `Flick-macOS-arm64.dmg`, and the install script picks by the Mac's hardware.
 
-`scripts/package-windows.ps1` builds `flick.exe` and packs it in a zip with `libmpv-2.dll` from shinchiro's mpv-winbuild-cmake release `20261111`, pinned by SHA-256 (one DLL with FFmpeg built in), its license, and a notice naming the sources of the bundled libraries. Flick finds the DLL beside itself. `scripts/package-linux.sh` builds a tarball and a `.deb` that use the system's libmpv (`libmpv2`); the `.deb` depends on it and on the libraries the binary links, read with `ldd` and `dpkg -S`. `package-windows-linux.yml` runs both on pull requests that change them, and each packed Flick plays a generated video headless with `--smoke-test`.
+`scripts/package-windows.ps1` builds `flick.exe` and packs it in a zip with `libmpv-2.dll` from shinchiro's mpv-winbuild-cmake release `20261111`, pinned by SHA-256 (one DLL with FFmpeg built in), its license, and a notice naming the sources of the bundled libraries. Flick finds the DLL beside itself. The disc libraries come from MSYS2 (`scripts/fetch-windows-disc-libraries.ps1`), and libbluray's Java classes from `scripts/build-libbluray-jar.ps1`, which builds them as the shell script does, with 7-Zip for the `.tar.xz`, beside `libbluray-4.dll`; `-BdjClasses` takes a folder of jars built elsewhere. The Windows jobs install Temurin 17 for it and fail unless `flick --probe-disc-libraries` reports the jars (`bdj_classes`) inside the unzipped package. `scripts/package-linux.sh` builds a tarball and a `.deb` that use the system's libmpv (`libmpv2`); the `.deb` depends on it and on the libraries the binary links, read with `ldd` and `dpkg -S`, and recommends `libbluray-bdj`, Debian's package of libbluray's Java classes. `package-windows-linux.yml` runs both on pull requests that change them, and each packed Flick plays a generated video headless with `--smoke-test`.
 
 In `release.yml`, only the Apple-silicon DMG can hold back a release: the Intel, Windows, and Linux jobs may fail without stopping it, and the publish step attaches whichever were built.
 
