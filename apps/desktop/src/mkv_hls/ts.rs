@@ -17,6 +17,7 @@ use super::packets::{
     AudioFormat, AudioStream, Demux, Description, Read, Stamp, Unit, VideoCodec, VideoStream,
 };
 use super::{SubtitleScan, SubtitleTrack};
+use crate::ffmpeg_rt::Parameters;
 use crate::native_subtitles::{Update, bitmap, dvb, pgs};
 use crate::playback::Track;
 use crate::subtitles::Format;
@@ -212,6 +213,8 @@ pub struct Es {
     pub pid: u16,
     pub kind: Kind,
     pub language: String,
+    /// Blu-ray TrueHD, which carries an AC-3 version on the same PID.
+    pub core: bool,
 }
 
 fn descriptors(mut data: &[u8], mut visit: impl FnMut(u8, &[u8])) {
@@ -283,7 +286,7 @@ pub fn pmt(section: &[u8]) -> Vec<Es> {
                 private.get_or_insert(Kind::Audio(Some(Framing::Dolby), "eac3"));
             }
             0x7b | 0x73 => {
-                private.get_or_insert(Kind::Audio(None, "dts"));
+                private.get_or_insert(Kind::Audio(Some(Framing::Dts), "dts"));
             }
             0x7f => {
                 private.get_or_insert(Kind::Audio(None, "ac4"));
@@ -303,8 +306,10 @@ pub fn pmt(section: &[u8]) -> Vec<Es> {
             (0x81, _) => Kind::Audio(Some(Framing::Dolby), "ac3"),
             (0x87, _) => Kind::Audio(Some(Framing::Dolby), "eac3"),
             (0x80, true) => Kind::Audio(None, "pcm_bluray"),
-            (0x82 | 0x85 | 0x86 | 0xa2, true) => Kind::Audio(None, "dts"),
-            (0x83, true) => Kind::Audio(None, "truehd"),
+            // FFmpeg writes DTS and TrueHD with these types outside Blu-ray
+            // too, and its demuxer finds them there by their content.
+            (0x82, _) | (0x85 | 0x86 | 0xa2, true) => Kind::Audio(Some(Framing::Dts), "dts"),
+            (0x83, _) => Kind::Audio(Some(Framing::TrueHd), "truehd"),
             (0x84 | 0xa1, true) => Kind::Audio(Some(Framing::Dolby), "eac3"),
             (0x90, true) => Kind::Pgs,
             (0x92, true) => Kind::OtherSubtitle("hdmv_text_subtitle"),
@@ -312,7 +317,7 @@ pub fn pmt(section: &[u8]) -> Vec<Es> {
                 (Some(kind), _) => kind,
                 (None, b"AC-3") => Kind::Audio(Some(Framing::Dolby), "ac3"),
                 (None, b"EAC3") => Kind::Audio(Some(Framing::Dolby), "eac3"),
-                (None, b"DTS1" | b"DTS2" | b"DTS3") => Kind::Audio(None, "dts"),
+                (None, b"DTS1" | b"DTS2" | b"DTS3") => Kind::Audio(Some(Framing::Dts), "dts"),
                 (None, b"Opus") => Kind::Audio(None, "opus"),
                 _ => continue,
             },
@@ -320,6 +325,7 @@ pub fn pmt(section: &[u8]) -> Vec<Es> {
         };
         streams.push(Es {
             pid,
+            core: hdmv && stream_type == 0x83,
             kind,
             language: lang,
         });
@@ -353,6 +359,68 @@ fn pes_header(data: &[u8]) -> Option<(usize, Option<i64>, Option<i64>)> {
     let pts = if flags & 2 != 0 { time(9) } else { None };
     let dts = if flags == 3 { time(14) } else { None };
     (end <= data.len()).then_some((end, pts, dts))
+}
+
+/// A PES header's stream_id_extension (ISO/IEC 13818-1 2.4.3.7), which
+/// tells the AC-3 frames a Blu-ray TrueHD stream carries (0x76) from its
+/// own (0x72).
+fn pes_extension_id(data: &[u8]) -> Option<u8> {
+    if data.len() < 9 || data[..3] != [0, 0, 1] || data[7] & 1 == 0 {
+        return None;
+    }
+    let flags = data[7];
+    let mut at = 9;
+    at += match flags >> 6 {
+        2 => 5,
+        3 => 10,
+        _ => 0,
+    };
+    for (bit, size) in [(5, 6), (4, 3), (3, 1), (2, 1), (1, 2)] {
+        if flags & (1 << bit) != 0 {
+            at += size;
+        }
+    }
+    let extension = *data.get(at)?;
+    at += 1;
+    if extension & 0x80 != 0 {
+        at += 16; // private data
+    }
+    if extension & 0x40 != 0 {
+        at += 1 + usize::from(*data.get(at)?); // pack header
+    }
+    if extension & 0x20 != 0 {
+        at += 2; // packet sequence counter
+    }
+    if extension & 0x10 != 0 {
+        at += 2; // P-STD buffer
+    }
+    if extension & 1 == 0 || data.get(at)? & 0x7f == 0 {
+        return None;
+    }
+    let id = *data.get(at + 1)?;
+    (id & 0x80 == 0).then_some(id)
+}
+
+/// Which PES of a Blu-ray TrueHD PID a stream takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Core {
+    /// All of them: any other stream.
+    All,
+    /// The TrueHD stream, without the AC-3 frames carried beside it.
+    Skip,
+    /// The AC-3 frames: a track of their own, as FFmpeg lists them.
+    Only,
+}
+
+impl Core {
+    fn takes(self, pes: &[u8]) -> bool {
+        let core = pes_extension_id(pes) == Some(0x76);
+        match self {
+            Self::All => true,
+            Self::Skip => !core,
+            Self::Only => core,
+        }
+    }
 }
 
 /// A 33-bit timestamp unwrapped against a reference, to within half the
@@ -560,20 +628,6 @@ fn sei_has_recovery_point(nal: &[u8]) -> bool {
     false
 }
 
-/// Whether Dolby audio carries E-AC-3 dependent substreams (7.1), which
-/// AVPlayer's single-substream `ec-3` entry leaves out.
-fn has_dependent_substream(data: &[u8]) -> bool {
-    let mut at = super::frames::resync(Framing::Dolby, data).unwrap_or(data.len());
-    while let Ok(frame) = super::frames::dolby(&data[at..]) {
-        let header = &data[at..];
-        if header[5] >> 3 > 10 && header[2] >> 6 == 1 {
-            return true;
-        }
-        at += frame.len;
-    }
-    false
-}
-
 struct VideoPes {
     offset: u64,
     stamp: Option<(usize, i64)>,
@@ -590,6 +644,7 @@ struct Key {
 
 struct AudioScan {
     pid: u16,
+    core: Core,
     /// PES starts: offset, epoch, unwrapped PTS.
     pes: Vec<(u64, usize, i64)>,
     first: Vec<u8>,
@@ -698,17 +753,28 @@ impl Scan {
             .collect();
         match audio.first().map(|es| &es.kind) {
             Some(Kind::Audio(Some(_), _)) => {}
+            Some(Kind::Audio(None, name)) if decoder_name(name).is_some() => {}
             Some(Kind::Audio(None, name)) => bail!("Unsupported audio codec {name}"),
             _ => bail!("Missing audio"),
         }
-        for (index, es) in audio.iter().enumerate() {
-            self.roles.insert(es.pid, Role::Audio(index));
-            self.audio.push(AudioScan {
+        for es in audio {
+            self.roles.insert(es.pid, Role::Audio(self.audio.len()));
+            let truehd = es.core;
+            let scan = |core| AudioScan {
                 pid: es.pid,
+                core,
                 pes: Vec::new(),
                 first: Vec::new(),
                 collecting: false,
-            });
+            };
+            if truehd {
+                // Blu-ray TrueHD carries an AC-3 version beside it, which
+                // FFmpeg, and so libmpv, lists as the next track.
+                self.audio.push(scan(Core::Skip));
+                self.audio.push(scan(Core::Only));
+            } else {
+                self.audio.push(scan(Core::All));
+            }
         }
         self.streams = Some(streams);
         Ok(())
@@ -793,7 +859,19 @@ impl Scan {
         }
     }
 
-    fn audio_packet(&mut self, index: usize, offset: u64, packet: &Packet<'_>) {
+    fn audio_packet(&mut self, mut index: usize, offset: u64, packet: &Packet<'_>) {
+        if self.audio[index].core != Core::All {
+            // The TrueHD stream or the AC-3 one beside it on the same PID.
+            if packet.start {
+                self.audio[index].collecting = false;
+                self.audio[index + 1].collecting = false;
+                if !self.audio[index].core.takes(packet.payload) {
+                    index += 1;
+                }
+            } else if self.audio[index + 1].collecting {
+                index += 1;
+            }
+        }
         let scan = &mut self.audio[index];
         if packet.start {
             scan.collecting = false;
@@ -882,13 +960,15 @@ impl Scan {
             cuts[index].start = start;
             cuts[index].audio_end = ends;
         }
-        let audio_es = streams
-            .iter()
-            .filter(|es| matches!(es.kind, Kind::Audio(..)));
         let mut audio = Vec::new();
-        for (es, (scan, pes)) in audio_es.zip(self.audio.iter().zip(&audio_pes)) {
-            let (framing, name) = match &es.kind {
-                Kind::Audio(framing, name) => (*framing, *name),
+        for (scan, pes) in self.audio.iter().zip(&audio_pes) {
+            let es = streams
+                .iter()
+                .find(|es| es.pid == scan.pid && matches!(es.kind, Kind::Audio(..)))
+                .context("Missing audio stream")?;
+            let (framing, name) = match (&es.kind, scan.core) {
+                (_, Core::Only) => (Some(Framing::Dolby), "ac3"),
+                (Kind::Audio(framing, name), _) => (*framing, *name),
                 _ => unreachable!(),
             };
             let first = framing.and_then(|framing| first_frame(framing, &scan.first));
@@ -900,23 +980,33 @@ impl Scan {
                         _ => name,
                     }
                 }
-                (Some(Framing::Dolby), Some(first)) if first[5] >> 3 > 10 => "eac3",
+                // E-AC-3, or an AC-3 core with E-AC-3's dependent
+                // substreams, as FFmpeg names them.
+                (Some(Framing::Dolby), Some(first))
+                    if first[5] >> 3 > 10
+                        || super::frames::dolby(first)
+                            .ok()
+                            .and_then(|frame| first.get(frame.len..))
+                            .is_some_and(super::frames::is_dependent) =>
+                {
+                    "eac3"
+                }
                 (Some(Framing::Dolby), Some(_)) => "ac3",
                 _ => name,
             };
+            let decoder = audio_decoder(framing, codec, first.as_deref(), &scan.first);
             let format = match (framing, first) {
-                (Some(Framing::Dolby), Some(_)) if has_dependent_substream(&scan.first) => {
-                    AudioFormat::Other
-                }
                 (Some(framing), Some(first)) => AudioFormat::Frames {
                     framing,
                     first,
                     config: None,
                 },
+                (None, _) if decoder.is_some() => AudioFormat::Units,
                 _ => AudioFormat::Other,
             };
             audio.push(AudioStream {
                 format,
+                decoder,
                 codec: codec.into(),
                 language: es.language.clone(),
                 title: String::new(),
@@ -983,7 +1073,11 @@ impl Scan {
                 geometry,
                 codec,
                 video: video_pid,
-                audio: self.audio.iter().map(|scan| scan.pid).collect(),
+                audio: self
+                    .audio
+                    .iter()
+                    .map(|scan| (scan.pid, scan.core))
+                    .collect(),
                 timing,
                 cuts,
                 times,
@@ -996,20 +1090,89 @@ impl Scan {
                 scan,
                 chapters: Vec::new(),
                 duration,
+                precision: NS / CLOCK,
             },
         ))
     }
 }
 
 /// The first whole frame of an audio PES payload; for LATM, every frame
-/// from the first, since the first with a configuration can come later.
+/// from the first, since the first with a configuration can come later;
+/// for Dolby, with the dependent substreams that follow it.
 fn first_frame(framing: Framing, data: &[u8]) -> Option<Vec<u8>> {
     let at = super::frames::resync(framing, data)?;
     if framing == Framing::Latm {
         return Some(data[at..].to_vec());
     }
     let frame = super::frames::frame(framing, &data[at..]).ok()?;
-    data.get(at..at + frame.len).map(<[u8]>::to_vec)
+    let mut end = at + frame.len;
+    while framing == Framing::Dolby
+        && let Some(rest) = data.get(end..)
+        && super::frames::is_dependent(rest)
+        && let Ok(next) = super::frames::dolby(rest)
+        && end + next.len <= data.len()
+    {
+        end += next.len;
+    }
+    data.get(at..end).map(<[u8]>::to_vec)
+}
+
+/// libavcodec's decoder for a stream libmpv names `name`, for the streams
+/// a transport stream carries and Flick can frame.
+pub fn decoder_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "dts" => "dca",
+        "truehd" => "truehd",
+        "pcm_bluray" => "pcm_bluray",
+        // FFmpeg's E-AC-3 decoder decodes AC-3 too, and an AC-3 core with
+        // a dependent E-AC-3 substream as Blu-ray has.
+        "ac3" | "eac3" => "eac3",
+        "mp1" => "mp1float",
+        "mp2" => "mp2float",
+        "mp3" => "mp3float",
+        "aac" => "aac",
+        "aac_latm" => "aac_latm",
+        _ => return None,
+    })
+}
+
+/// The decoder and its parameters for a stream, from its first frame (or,
+/// for Blu-ray LPCM, its first PES's header).
+fn audio_decoder(
+    framing: Option<Framing>,
+    name: &str,
+    first: Option<&[u8]>,
+    data: &[u8],
+) -> Option<Parameters> {
+    let decoder = decoder_name(name)?;
+    let (rate, channels, bits) = match (framing, first) {
+        (None, _) => {
+            let header = super::frames::lpcm(data).ok()?;
+            (header.rate, header.channels, header.bits)
+        }
+        (Some(Framing::Adts), Some(first)) => {
+            let header = super::frames::adts(first).ok()?;
+            (header.frame.rate, u16::from(header.channels), 0)
+        }
+        (Some(Framing::Mpeg), Some(first)) => {
+            let header = super::frames::mpeg(first).ok()?;
+            (header.frame.rate, header.channels, 0)
+        }
+        (Some(Framing::Latm), Some(first)) => {
+            let mux = super::frames::latm_config(first).ok()?;
+            (mux.rate, mux.channels, 0)
+        }
+        (Some(framing), Some(first)) => (super::frames::frame(framing, first).ok()?.rate, 2, 0),
+        (Some(_), None) => return None,
+    };
+    Some(Parameters {
+        decoder,
+        rate,
+        channels,
+        bits,
+        block_align: 0,
+        extradata: Vec::new(),
+    })
 }
 
 struct Cut {
@@ -1029,7 +1192,8 @@ pub struct Ts {
     geometry: Geometry,
     codec: Codec,
     video: u16,
-    audio: Vec<u16>,
+    /// Each audio stream's PID, and which of its PES it takes.
+    audio: Vec<(u16, Core)>,
     timing: Arc<Timing>,
     cuts: Vec<Cut>,
     times: Vec<i64>,
@@ -1073,7 +1237,7 @@ impl Demux for Ts {
         &self.times
     }
 
-    fn read(&mut self, number: usize, audio: usize) -> Result<Read> {
+    fn read(&mut self, number: usize, with_video: bool, audio: Option<usize>) -> Result<Read> {
         let cut = &self.cuts[number];
         let (first_video, video_end) = (
             cut.video,
@@ -1081,12 +1245,19 @@ impl Demux for Ts {
                 .get(number + 1)
                 .map_or(u64::MAX, |next| next.video),
         );
-        let audio_end = cut.audio_end[audio];
-        let (video_pid, audio_pid) = (self.video, self.audio[audio]);
+        let audio_end = audio.map_or(0, |audio| cut.audio_end[audio]);
+        let (audio_pid, core) = audio.map_or((u16::MAX, Core::All), |audio| self.audio[audio]);
+        let video_pid = self.video;
         let timing = self.timing.clone();
         let mut read = Read::default();
         let (mut video, mut sound): (Option<Collect>, Option<Collect>) = (None, None);
-        let (mut video_done, mut audio_done) = (false, false);
+        let (mut video_done, mut audio_done) = (!with_video, audio.is_none());
+        // Video alone starts at its keyframe; audio can be muxed before it.
+        let from = if audio.is_none() {
+            cut.video
+        } else {
+            cut.start
+        };
         let mut bytes = 0usize;
         let mut error = None;
         let finish = |collect: Option<Collect>, pid: u16, key: bool| -> Option<Unit> {
@@ -1099,7 +1270,7 @@ impl Demux for Ts {
                 key,
             })
         };
-        packets(&mut self.file, self.geometry, cut.start, |offset, raw| {
+        packets(&mut self.file, self.geometry, from, |offset, raw| {
             let Some(packet) = parse(raw) else {
                 return Ok(true);
             };
@@ -1129,7 +1300,8 @@ impl Demux for Ts {
                     }
                     return Ok(!(video_done && audio_done));
                 }
-                if is_video && offset < first_video {
+                if (is_video && offset < first_video) || (!is_video && !core.takes(packet.payload))
+                {
                     return Ok(true);
                 }
                 let Some((at, pts, _)) = pes_header(packet.payload) else {
@@ -1685,7 +1857,7 @@ pub(super) mod tests {
         assert_eq!(description.audio.len(), 1);
         assert_eq!(description.audio[0].language, "nor");
         assert_eq!(description.audio[0].codec, "aac");
-        let read = ts.read(1, 0).unwrap();
+        let read = ts.read(1, true, Some(0)).unwrap();
         assert_eq!(read.video.len(), 120);
         assert!(read.video[0].key && !read.video[1].key && read.video[30].key);
         assert_eq!(read.video[0].stamp, Stamp::Frame(4 * NS + ticks_ns(3000)));
@@ -1697,16 +1869,17 @@ pub(super) mod tests {
         };
         assert!(first_audio <= 4 * NS + ticks_ns(3000));
         assert!(last_audio + 3 * 21_333_333 >= 8 * NS + ticks_ns(3000));
-        let last = ts.read(2, 0).unwrap();
+        let last = ts.read(2, true, Some(0)).unwrap();
         assert_eq!(last.video.len(), 60);
         // The packet core makes decodable fragments from it.
         let mut remux =
             crate::mkv_hls::packets::Remux::new(description, Box::new(ts), stream.len() as u64)
                 .unwrap();
         assert_eq!(remux.segments(), 3);
-        assert!(remux.playlist().contains("#EXTINF:4.033333,\n0.m4s"));
+        let (cuts, end) = remux.timeline();
+        assert!(super::super::playlist(&cuts, end, "").contains("#EXTINF:4.033333,\n0.m4s"));
         for number in 0..3 {
-            let fragment = remux.fragment(number).unwrap();
+            let fragment = remux.fragment(super::super::Part::Main, number).unwrap();
             assert_eq!(&fragment[4..8], b"moof");
         }
     }

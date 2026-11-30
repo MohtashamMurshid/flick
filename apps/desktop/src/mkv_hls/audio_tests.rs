@@ -196,9 +196,9 @@ fn real_audio_is_copied_or_decoded_and_cut_exactly() -> Result<()> {
     for (name, source, audio, codec, layout) in CASES {
         let path = fixture(folder.path(), name, source, audio)?;
         let mut mkv = Mkv::open(&path).with_context(|| name.to_owned())?;
-        assert_eq!(&mkv.audio.codec, codec, "{name}");
+        assert_eq!(&mkv.main_audio().codec, codec, "{name}");
         assert!(mkv.index.boundaries.len() >= 4, "{name}: needs segments");
-        let init = mp4::init(&mkv.video, &mkv.audio, mkv.audio_start);
+        let init = mkv.main_init();
         let forward = whole(&mut mkv)?;
         // Backwards, each request starts a new decoding run.
         let mut backward: Vec<_> = (0..forward.len())
@@ -240,14 +240,14 @@ fn real_audio_is_copied_or_decoded_and_cut_exactly() -> Result<()> {
         assert_eq!(probe(&served, "channel_layout")?, layout, "{name}");
         let ours = decode(&served)?;
         let theirs = decode(&path)?;
-        let channels = usize::from(mkv.audio.channels);
+        let channels = usize::from(mkv.main_audio().channels);
         // Where FFmpeg's first sample sits in ours: the time the timeline
         // was shifted by, from where the served audio starts (decoded
         // audio starts with the video), give or take what millisecond
         // timestamps can't pin down (a few samples for TrueHD's frames).
         let served_start: f64 = probe(&served, "start_time")?.parse()?;
-        let expected = crate::audio_transcode::ticks(mkv.shift, mkv.audio.rate)
-            - (served_start * f64::from(mkv.audio.rate)).round() as i64;
+        let expected = crate::audio_transcode::ticks(mkv.shift, mkv.main_audio().rate)
+            - (served_start * f64::from(mkv.main_audio().rate)).round() as i64;
         let window = 48_000 * channels;
         let matches = |shift: i64| {
             let skip = 48_000 * channels;
@@ -269,7 +269,7 @@ fn real_audio_is_copied_or_decoded_and_cut_exactly() -> Result<()> {
         // of encoder priming that Matroska's rounded times can't place
         // exactly. Copied audio keeps its priming (MP3's), as it was.
         assert!(
-            mkv.decoded.is_none()
+            !mkv.main_decoded()
                 || ours[..offset.saturating_sub(48 * channels)]
                     .iter()
                     .all(|&sample| sample == 0.),
@@ -280,7 +280,7 @@ fn real_audio_is_copied_or_decoded_and_cut_exactly() -> Result<()> {
         // trims from Matroska (MP3's, under a frame).
         let extra = ours.len() as i64 - theirs.len() as i64;
         assert!(
-            extra == 0 || mkv.decoded.is_none() && (0..2048 * channels as i64).contains(&extra),
+            extra == 0 || !mkv.main_decoded() && (0..2048 * channels as i64).contains(&extra),
             "{name}: {extra} more samples than FFmpeg"
         );
         let worst = ours
@@ -296,7 +296,7 @@ fn real_audio_is_copied_or_decoded_and_cut_exactly() -> Result<()> {
                 .find(|t| t.kind == "audio")
                 .and_then(|t| t.codec.clone())
                 .unwrap_or_default(),
-            String::from_utf8_lossy(&mkv.audio.codec),
+            String::from_utf8_lossy(&mkv.main_audio().codec),
             expected
         );
     }
@@ -343,7 +343,7 @@ fn real_avplayer_plays_copied_and_decoded_audio() -> Result<()> {
         ],
         &webm,
     )?;
-    assert_eq!(Mkv::open(&webm)?.audio.codec, *b"fpcm");
+    assert_eq!(Mkv::open(&webm)?.main_audio().codec, *b"fpcm");
     super::tests::check_avplayer(&tester, &webm)
 }
 
@@ -381,7 +381,7 @@ fn avfoundation_offsets(
     fragments: &[Vec<u8>],
 ) -> Result<Vec<f64>> {
     let path = folder.join("served.mp4");
-    let init = mp4::init(&mkv.video, &mkv.audio, mkv.audio_start);
+    let init = mkv.main_init();
     std::fs::write(&path, [vec![init], fragments.to_vec()].concat().concat())?;
     let output = Command::new(tool).arg(&path).output()?;
     ensure!(
@@ -393,7 +393,7 @@ fn avfoundation_offsets(
     if let Some(dump) = std::env::var_os("FLICK_AUDIO_TEST_DUMP") {
         let name = format!(
             "sync-{}-{}.mp4",
-            mkv.audio.codec.escape_ascii(),
+            mkv.main_audio().codec.escape_ascii(),
             fragments.len()
         );
         std::fs::copy(&path, Path::new(&dump).join(name))?;
@@ -524,7 +524,7 @@ fn real_beeps_stay_on_their_flashes() -> Result<()> {
         let from_seek = worst(&after, &reference[reference.len() - after.len()..]);
         eprintln!(
             "{name} ({}): AVFoundation {:+.2} ms, FFmpeg {:+.2} ms, {:.3} ms from the expected difference, {:.3} ms after a seek",
-            mkv.audio.codec.escape_ascii(),
+            mkv.main_audio().codec.escape_ascii(),
             ours[0] * 1e3,
             (reference[0] - f64::from(expected) / 48_000.) * 1e3,
             from_start * 1e3,
@@ -636,7 +636,7 @@ fn real_samples_serve_the_same_in_any_order() -> Result<()> {
         let largest = forward
             .iter()
             .zip(&backward)
-            .map(|(a, b)| largest_difference(&mkv.audio, a, b))
+            .map(|(a, b)| largest_difference(mkv.main_audio(), a, b))
             .fold(0., f64::max);
         if largest > 0. {
             differing.push(path.display().to_string());
@@ -649,14 +649,14 @@ fn real_samples_serve_the_same_in_any_order() -> Result<()> {
                 .find(|track| track.kind == "audio" && track.selected)
                 .and_then(|track| track.codec.clone())
                 .unwrap_or_default(),
-            mkv.audio.codec.escape_ascii(),
-            mkv.audio.channels,
-            mkv.audio.rate,
+            mkv.main_audio().codec.escape_ascii(),
+            mkv.main_audio().channels,
+            mkv.main_audio().rate,
             forward.len(),
             20. * largest.log10()
         );
         if let Some(dump) = std::env::var_os("FLICK_AUDIO_TEST_DUMP") {
-            let init = mp4::init(&mkv.video, &mkv.audio, mkv.audio_start);
+            let init = mkv.main_init();
             let name = path.with_extension("mp4");
             std::fs::write(
                 Path::new(&dump).join(name.file_name().context("Unnamed sample")?),

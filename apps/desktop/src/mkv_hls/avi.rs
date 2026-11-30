@@ -19,6 +19,7 @@ use super::nal::{self, Codec, ParameterSets, PocCounter};
 use super::packets::{
     AudioFormat, AudioStream, Demux, Description, Read, Stamp, Unit, VideoCodec, VideoStream,
 };
+use crate::ffmpeg_rt::Parameters;
 use crate::playback::Track;
 use anyhow::{Context, Result, bail, ensure};
 use std::fs::File;
@@ -183,13 +184,53 @@ fn audio_codec(stream: &Stream) -> (Option<Framing>, &'static str, Option<Vec<u8
                 (Some(Framing::Adts), "aac", None)
             }
         }
-        0x0001 => (None, "pcm_s16le", None),
+        0x0001 => (
+            None,
+            match u16_at(&stream.format, 14) {
+                8 => "pcm_u8",
+                24 => "pcm_s24le",
+                32 => "pcm_s32le",
+                _ => "pcm_s16le",
+            },
+            None,
+        ),
+        0x0003 if u16_at(&stream.format, 14) == 64 => (None, "pcm_f64le", None),
         0x0003 => (None, "pcm_f32le", None),
-        0x2001 => (None, "dts", None),
+        0x2001 => (Some(Framing::Dts), "dts", None),
         0x0160..=0x0163 => (None, "wmav2", None),
         0x566f | 0x674f | 0x6750 | 0x6751 => (None, "vorbis", None),
         _ => (None, "unknown", None),
     }
+}
+
+/// libavcodec's decoder for an AVI audio stream and its parameters, from
+/// its WAVEFORMATEX, for the codecs Flick can frame.
+fn audio_decoder(stream: &Stream, name: &str, config: Option<&[u8]>) -> Option<Parameters> {
+    let decoder = match name {
+        "dts" => "dca",
+        "mp2" => "mp2float",
+        "mp3" => "mp3float",
+        "ac3" => "eac3",
+        "aac" => "aac",
+        "pcm_u8" => "pcm_u8",
+        "pcm_s16le" => "pcm_s16le",
+        "pcm_s24le" => "pcm_s24le",
+        "pcm_s32le" => "pcm_s32le",
+        "pcm_f32le" => "pcm_f32le",
+        "pcm_f64le" => "pcm_f64le",
+        _ => return None,
+    };
+    let format = &stream.format;
+    let channels = u16_at(format, 2);
+    let rate = u32_at(format, 4);
+    (channels > 0 && rate > 0).then(|| Parameters {
+        decoder,
+        rate,
+        channels,
+        bits: u16_at(format, 14),
+        block_align: u32::from(u16_at(format, 12)),
+        extradata: config.unwrap_or_default().to_vec(),
+    })
 }
 
 impl Avi {
@@ -369,6 +410,7 @@ impl Avi {
                 (Some(_), Some(&chunk)) => Some(read_chunk(&mut avi.file, chunk)?),
                 _ => None,
             };
+            let decoder = audio_decoder(&stream, name, config.as_deref());
             let format = match (framing, first) {
                 (Some(Framing::Raw), Some(first)) => AudioFormat::Frames {
                     framing: Framing::Raw,
@@ -383,6 +425,7 @@ impl Avi {
                     },
                     None => AudioFormat::Other,
                 },
+                (None, _) if decoder.is_some() => AudioFormat::Units,
                 _ => AudioFormat::Other,
             };
             if stream.scale > 0 && stream.rate > 0 {
@@ -392,6 +435,7 @@ impl Avi {
             }
             audio.push(AudioStream {
                 format,
+                decoder,
                 codec: name.into(),
                 language: String::new(),
                 title: stream.name.clone(),
@@ -416,6 +460,7 @@ impl Avi {
             scan: None,
             chapters: Vec::new(),
             duration,
+            precision: 1000,
         };
         Ok((avi, description))
     }
@@ -623,14 +668,18 @@ impl Demux for Avi {
         &self.times
     }
 
-    fn read(&mut self, number: usize, audio: usize) -> Result<Read> {
+    fn read(&mut self, number: usize, video: bool, audio: Option<usize>) -> Result<Read> {
         let from = self.cut_frames[number];
         let to = self
             .cut_frames
             .get(number + 1)
             .copied()
             .unwrap_or(self.video.chunks.len());
-        let slots = self.pictures(from, to)?;
+        let slots = if video {
+            self.pictures(from, to)?
+        } else {
+            Vec::new()
+        };
         let mut read = Read::default();
         for (index, slot) in slots {
             let chunk = self.video.chunks[index];
@@ -641,6 +690,9 @@ impl Demux for Avi {
                 key: index == from || (chunk.key && self.is_idr_chunk(chunk)?),
             });
         }
+        let Some(audio) = audio else {
+            return Ok(read);
+        };
         // Audio chunks overlapping the segment, with a frame of margin.
         let start = self.times[number] as f64 - 0.2 * NS;
         let end = self
@@ -874,7 +926,7 @@ mod tests {
             assert_eq!(avi.delay, 1);
             assert_eq!(avi.cuts(), [1_000_000_000, 6_000_000_000]);
             assert_eq!(description.audio[0].codec, "mp3");
-            let read = avi.read(0, 0).unwrap();
+            let read = avi.read(0, true, Some(0)).unwrap();
             let stamps: Vec<_> = read
                 .video
                 .iter()

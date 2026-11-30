@@ -26,6 +26,8 @@ mod ts;
 
 pub(crate) use subtitles::SubtitleTrack;
 
+use crate::audio_transcode::CHUNK_FRAMES;
+use crate::ffmpeg_rt::Parameters;
 use crate::playback::{Chapter, Track};
 use anyhow::{Context, Result, anyhow, ensure};
 use axum::Router;
@@ -40,6 +42,7 @@ use mp4::{Audio, Sample, VIDEO_TIMESCALE, Video, ticks};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::BufReader;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
@@ -48,17 +51,49 @@ const NS_PER_SECOND: i64 = 1_000_000_000;
 const MAX_FRAGMENT: usize = 256 * 1024 * 1024;
 const MAX_CACHED_FRAGMENT: usize = 32 * 1024 * 1024;
 
+/// How a Matroska audio track is served.
+enum MkvState {
+    Copied(Audio),
+    /// To be decoded, with this decoder, once asked for.
+    Waiting(Parameters),
+    Decoded(Audio, Box<audio::Decoded>),
+}
+
+/// A Matroska audio track AVPlayer can play.
+struct MkvAudio {
+    /// libmpv's ID for the track.
+    id: i64,
+    track: u64,
+    language: String,
+    /// Matroska's CodecDelay, rounded as block times are, in ns.
+    delay: i64,
+    /// The first block's time, less the delay, in ns before the shift.
+    first: i64,
+    state: MkvState,
+}
+
+impl MkvAudio {
+    fn entry(&self) -> Option<&Audio> {
+        match &self.state {
+            MkvState::Copied(audio) | MkvState::Decoded(audio, _) => Some(audio),
+            MkvState::Waiting(_) => None,
+        }
+    }
+}
+
 pub struct Mkv {
     reader: Reader,
     index: Index,
     video: Video,
     hevc: Option<codecs::HevcHeaders>,
-    audio: Audio,
-    /// Audio AVPlayer can't play, decoded to PCM.
-    decoded: Option<audio::Decoded>,
+    /// The audio tracks AVPlayer can play, in libmpv's order.
+    audio: Vec<MkvAudio>,
+    /// The one that plays first: the default track.
+    main: usize,
+    /// Whether the audio tracks are served as alternate renditions; else
+    /// the main one is in the video's segments.
+    renditions: bool,
     video_track: u64,
-    audio_track: u64,
-    audio_start: i64,
     duration_ns: i64,
     shift: i64,
     pub tracks: Vec<Track>,
@@ -108,18 +143,18 @@ impl Mkv {
             .find(|track| track.flag_default())
             .or_else(|| audio_tracks().next())
             .context("Missing audio track")?;
-        let decoder = audio::decoder(source_audio);
         ensure!(
-            codecs::supported_audio(source_audio.codec_id()) || decoder.is_some(),
+            codecs::supported_audio(source_audio.codec_id())
+                || audio::decoder(source_audio).is_some(),
             "Unsupported MKV audio codec"
         );
         let video_track = source_video.track_number().get();
         let audio_track = source_audio.track_number().get();
         let mut reader = Reader::new(file)?;
         let index = Index::open(&mut reader, video_track, scale, duration_ns)?;
-        let (mut first, first_video) = index.blocks(&mut reader, 0)?;
         let mut vp9_keyframe = Vec::new();
         if source_video.codec_id() == "V_VP9" {
+            let (mut first, first_video) = index.blocks(&mut reader, 0)?;
             while let Some(block) = first.next()? {
                 if block.start == first_video {
                     let mut frames = first.frames(&block)?;
@@ -128,57 +163,121 @@ impl Mkv {
                     break;
                 }
             }
-            (first, _) = index.blocks(&mut reader, 0)?;
         }
         let mut video = video(source_video, &vp9_keyframe)?;
         let hevc = (video.codec == *b"hvc1")
             .then(|| codecs::HevcHeaders::new(&mut video.config))
             .transpose()?;
-        let (audio_ns, delay, audio) = loop {
-            let block = first.next()?.context("First MKV fragment has no audio")?;
-            if block.track == audio_track {
-                let frame = first
-                    .frames(&block)?
-                    .into_iter()
-                    .next()
-                    .context("Missing audio frame")?;
-                let (audio, delay) = audio::choose(source_audio, &frame, decoder.is_some(), scale)?;
-                let pts = index
-                    .nanos(block.timestamp)?
-                    .checked_sub(delay)
-                    .context("Invalid audio CodecDelay")?;
-                break (pts, delay, audio);
-            }
-        };
-        // tfdt uses unsigned decode times. Preserve the relative start
-        // times even when CodecDelay places the first sound before zero.
-        let shift = audio_ns
-            .min(0)
-            .checked_neg()
-            .context("Invalid audio start")?;
+        // Each playable track's first block, and so how it is served.
+        let candidates: Vec<&TrackEntry> = audio_tracks()
+            .filter(|track| {
+                codecs::supported_audio(track.codec_id()) || audio::decoder(track).is_some()
+            })
+            .collect();
+        let numbers: Vec<u64> = candidates
+            .iter()
+            .map(|track| track.track_number().get())
+            .collect();
+        let firsts = first_blocks(&mut reader, &index, &numbers)?;
         ensure!(
-            duration_ns.checked_add(shift).is_some(),
-            "Audio CodecDelay is too large"
+            firsts.contains_key(&audio_track),
+            "First MKV fragment has no audio"
         );
-        let (audio, decoded) = match (audio, decoder) {
-            (Some(audio), _) => (audio, None),
-            (None, parameters) => {
-                let decoded = audio::Decoded::open(
-                    parameters.context("Missing audio decoder")?,
-                    &mut reader,
-                    &index,
-                    audio_track,
-                    delay,
-                    shift,
-                    // The first block's time: what decodes before it is
-                    // priming. Some decoders (Vorbis in FFmpeg 9.0) drop
-                    // it themselves; then nothing precedes it.
-                    audio_ns + delay + shift,
-                )?;
-                (decoded.audio(), Some(decoded))
+        let mut audio = Vec::new();
+        let mut shift = 0;
+        // The default track first: its start sets the shift the others use.
+        let ordered = candidates
+            .iter()
+            .filter(|track| track.track_number().get() == audio_track)
+            .chain(
+                candidates
+                    .iter()
+                    .filter(|track| track.track_number().get() != audio_track),
+            );
+        for track in ordered {
+            let number = track.track_number().get();
+            let main = number == audio_track;
+            let Some((timestamp, frame)) = firsts.get(&number) else {
+                tracing::debug!(track = number, "An MKV audio track has no early block");
+                continue;
+            };
+            let decoder = audio::decoder(track);
+            let chosen = audio::choose(track, frame, decoder.is_some(), scale);
+            let (entry, delay) = match chosen {
+                Ok(chosen) => chosen,
+                Err(error) if !main => {
+                    tracing::debug!(%error, track = number, "An MKV audio track can't be served");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let first = index
+                .nanos(*timestamp)?
+                .checked_sub(delay)
+                .context("Invalid audio CodecDelay")?;
+            if main {
+                // tfdt uses unsigned decode times. Preserve the relative
+                // start times even when CodecDelay places the first sound
+                // before zero.
+                shift = first.min(0).checked_neg().context("Invalid audio start")?;
+                ensure!(
+                    duration_ns.checked_add(shift).is_some(),
+                    "Audio CodecDelay is too large"
+                );
+            } else if first + shift < 0 {
+                tracing::debug!(track = number, "An MKV audio track starts too early");
+                continue;
             }
-        };
-        let audio_start = ticks(audio_ns + shift, audio.rate)?;
+            let state = match (entry, decoder) {
+                (Some(entry), _) => MkvState::Copied(entry),
+                (None, Some(parameters)) if main => {
+                    let decoded = audio::Decoded::open(
+                        parameters,
+                        &mut reader,
+                        &index,
+                        number,
+                        delay,
+                        shift,
+                        // The first block's time: what decodes before it is
+                        // priming. Some decoders (Vorbis in FFmpeg 9.0) drop
+                        // it themselves; then nothing precedes it.
+                        first + delay + shift,
+                    )?;
+                    MkvState::Decoded(decoded.audio(), Box::new(decoded))
+                }
+                (None, Some(parameters)) => {
+                    if crate::ffmpeg_rt::Decoder::new(&parameters).is_err() {
+                        continue;
+                    }
+                    MkvState::Waiting(parameters)
+                }
+                (None, None) => anyhow::bail!("Missing audio decoder"),
+            };
+            let id = mkv
+                .tracks()
+                .iter()
+                .filter(|other| other.track_type() == TrackType::Audio)
+                .position(|other| other.track_number().get() == number)
+                .context("Missing audio track")?;
+            audio.push(MkvAudio {
+                id: i64::try_from(id + 1)?,
+                track: number,
+                language: track
+                    .language_bcp47()
+                    .or_else(|| track.language())
+                    .unwrap_or("")
+                    .into(),
+                delay,
+                first,
+                state,
+            });
+        }
+        // In libmpv's order, as AVPlayer lists the renditions.
+        audio.sort_by_key(|track| track.id);
+        let main = audio
+            .iter()
+            .position(|track| track.track == audio_track)
+            .context("Missing audio track")?;
         let mut chapters = mkv
             .chapters()
             .and_then(|editions| editions.first())
@@ -235,11 +334,10 @@ impl Mkv {
             index,
             video,
             hevc,
+            renditions: audio.len() > 1,
             audio,
-            decoded,
+            main,
             video_track,
-            audio_track,
-            audio_start,
             duration_ns,
             shift,
             tracks,
@@ -277,36 +375,157 @@ impl Mkv {
             .map_or(0., |ns| NS_PER_SECOND as f64 / ns as f64)
     }
 
-    fn playlist(&self) -> String {
-        playlist(
+    /// The default track's sample entry.
+    #[cfg(test)]
+    fn main_audio(&self) -> &Audio {
+        self.audio[self.main]
+            .entry()
+            .expect("The main audio track opens with the file")
+    }
+
+    /// Whether the default track is decoded.
+    #[cfg(test)]
+    fn main_decoded(&self) -> bool {
+        matches!(self.audio[self.main].state, MkvState::Decoded(..))
+    }
+
+    /// Where the audio track starts, in its ticks on the shifted timeline.
+    fn audio_start(&self, track: &MkvAudio) -> Result<i64> {
+        let entry = track.entry().context("Audio is open")?;
+        ticks(track.first + self.shift, entry.rate)
+    }
+
+    /// The main init segment of a single-track stream, as for the tests.
+    #[cfg(test)]
+    fn main_init(&self) -> Vec<u8> {
+        let track = &self.audio[self.main];
+        mp4::init(
+            &self.video,
+            self.main_audio(),
+            self.audio_start(track).unwrap_or_default(),
+        )
+    }
+
+    /// Opens audio track `index` for serving, once.
+    fn open_audio(&mut self, index: usize) -> Result<()> {
+        let track = &mut self.audio[index];
+        let MkvState::Waiting(parameters) = &track.state else {
+            return Ok(());
+        };
+        let decoded = audio::Decoded::open(
+            parameters.clone(),
+            &mut self.reader,
+            &self.index,
+            track.track,
+            track.delay,
+            self.shift,
+            track.first + track.delay + self.shift,
+        )?;
+        track.state = MkvState::Decoded(decoded.audio(), Box::new(decoded));
+        Ok(())
+    }
+
+    /// The track a part's audio comes from.
+    fn audio_index(&self, part: Part) -> Result<Option<usize>> {
+        Ok(match part {
+            Part::Main if self.renditions => None,
+            Part::Main => Some(self.main),
+            Part::Audio(index) => {
+                ensure!(
+                    self.renditions && index < self.audio.len(),
+                    "No such audio rendition"
+                );
+                Some(index)
+            }
+        })
+    }
+
+    fn renditions(&self) -> Vec<Rendition> {
+        if !self.renditions {
+            return Vec::new();
+        }
+        self.audio
+            .iter()
+            .enumerate()
+            .map(|(index, track)| Rendition {
+                id: track.id,
+                language: track.language.clone(),
+                default: index == self.main,
+            })
+            .collect()
+    }
+
+    fn timeline(&self) -> (Vec<i64>, i64) {
+        (
             self.index
                 .boundaries
                 .iter()
                 .skip(1)
-                .map(|cue| cue.time + self.shift),
+                .map(|cue| cue.time + self.shift)
+                .collect(),
             self.duration_ns + self.shift,
         )
     }
 
+    fn init(&mut self, part: Part) -> Result<Vec<u8>> {
+        let audio = self.audio_index(part)?;
+        if let Some(index) = audio {
+            self.open_audio(index)?;
+        }
+        let audio = match audio {
+            Some(index) => {
+                let track = &self.audio[index];
+                Some((
+                    track.entry().context("Audio is open")?,
+                    self.audio_start(track)?,
+                ))
+            }
+            None => None,
+        };
+        let video = (part == Part::Main).then_some(&self.video);
+        Ok(mp4::init_parts(video, audio))
+    }
+
+    /// The main fragment of a single-track stream, as for the tests.
+    #[cfg(test)]
     fn fragment(&mut self, number: usize) -> Result<Vec<u8>> {
+        self.fragment_part(Part::Main, number)
+    }
+
+    fn fragment_part(&mut self, part: Part, number: usize) -> Result<Vec<u8>> {
+        ensure!(number < self.index.boundaries.len(), "No such segment");
+        let audio_index = self.audio_index(part)?;
+        if let Some(index) = audio_index {
+            self.open_audio(index)?;
+        }
+        let with_video = part == Part::Main;
         let start = self.index.boundaries[number].time;
         let end = self
             .index
             .boundaries
             .get(number + 1)
             .map_or(self.duration_ns, |cue| cue.time);
+        let audio_track = audio_index.map(|index| &self.audio[index]);
+        let copied = audio_track.and_then(|track| match &track.state {
+            MkvState::Copied(entry) => Some((track.track, entry)),
+            _ => None,
+        });
+        let audio_start = audio_track
+            .map(|track| self.audio_start(track))
+            .transpose()?;
         let (mut blocks, first_block) = self.index.blocks(&mut self.reader, number)?;
         let (mut video, mut audio) = (Vec::<Sample>::new(), Vec::<Sample>::new());
         let mut bytes = 0;
-        let mut audio_samples = self.audio.samples;
+        let mut audio_samples = copied.map_or(CHUNK_FRAMES as u32, |(_, entry)| entry.samples);
+        let audio_delay = audio_track.map_or(0, |track| track.delay);
         while let Some(block) = blocks.next()? {
-            if block.track != self.video_track
-                && (block.track != self.audio_track || self.decoded.is_some())
-            {
+            let is_video = with_video && block.track == self.video_track;
+            let copied = copied.filter(|(track, _)| block.track == *track);
+            if !is_video && copied.is_none() {
                 continue;
             }
             let time = self.index.nanos(block.timestamp)?;
-            if block.track == self.video_track {
+            if is_video {
                 // Pictures preceding the random access point in presentation
                 // order can reference the previous GOP (HEVC RASL). Leave
                 // these out at HLS cuts, retaining them within a segment.
@@ -329,35 +548,35 @@ impl Mkv {
                     )?,
                     key: block.key,
                 });
-            } else {
+            } else if let Some((_, entry)) = copied {
                 let ns = time
-                    .checked_sub(self.audio.delay)
+                    .checked_sub(audio_delay)
                     .and_then(|time| time.checked_add(self.shift))
                     .context("Audio time overflow")?;
-                let pts = ticks(ns, self.audio.rate)?;
+                let pts = ticks(ns, entry.rate)?;
                 // MKV commonly stores milliseconds. Align timestamps with
                 // codec frames to remove rounding jitter across fragments.
                 // Opus packets can span varying multiples of 2.5 ms.
                 let mut pts = audio_time(
                     pts,
-                    self.audio_start,
-                    if self.audio.codec == *b"Opus" {
+                    audio_start.unwrap_or_default(),
+                    if entry.codec == *b"Opus" {
                         120
                     } else {
-                        self.audio.samples
+                        entry.samples
                     },
                     self.index.nanos(1)?,
-                    self.audio.rate,
+                    entry.rate,
                 )?;
                 for data in blocks.frames(&block)? {
                     bytes += data.len();
-                    if self.audio.codec == *b"ec-3" {
+                    if entry.codec == *b"ec-3" {
                         let header = codecs::eac3(&data)?;
-                        ensure!(header.rate == self.audio.rate, "E-AC-3 rate changed");
+                        ensure!(header.rate == entry.rate, "E-AC-3 rate changed");
                         audio_samples = header.samples;
-                    } else if self.audio.codec == *b"Opus" {
+                    } else if entry.codec == *b"Opus" {
                         audio_samples = codecs::opus_samples(&data)?;
-                    } else if let Some(samples) = audio::frame_samples(&self.audio, &data)? {
+                    } else if let Some(samples) = audio::frame_samples(entry, &data)? {
                         audio_samples = samples;
                     }
                     audio.push(Sample {
@@ -373,14 +592,16 @@ impl Mkv {
             ensure!(bytes <= MAX_FRAGMENT, "MKV fragment is too large");
         }
         ensure!(
-            video.first().is_some_and(|sample| sample.key),
+            !with_video || video.first().is_some_and(|sample| sample.key),
             "Fragment must start with a keyframe"
         );
-        if let Some(decoded) = &mut self.decoded {
+        let last = number + 1 == self.index.boundaries.len();
+        if let Some(index) = audio_index
+            && let MkvState::Decoded(_, decoded) = &mut self.audio[index].state
+        {
             // Decoded audio starts with the video, even in the first
             // segment: AVFoundation starts each track at its own first
             // time, so tracks that start apart would play apart.
-            let last = number + 1 == self.index.boundaries.len();
             (audio, audio_samples) = decoded.segment(
                 &mut self.reader,
                 &self.index,
@@ -388,34 +609,74 @@ impl Mkv {
                 (!last).then_some(end + self.shift),
             )?;
         }
+        let seek_preroll = audio_index.and_then(|index| {
+            self.audio[index]
+                .entry()
+                .and_then(|entry| entry.seek_preroll)
+        });
+        let rate = audio_index
+            .and_then(|index| self.audio[index].entry())
+            .map(|entry| entry.rate);
+        let empty_start = match rate {
+            Some(rate) if !with_video => Some(ticks(start + self.shift, rate)?),
+            _ => None,
+        };
         let end = ticks(end + self.shift, VIDEO_TIMESCALE)?;
-        mp4::fragment(
+        mp4::fragment_parts(
             u32::try_from(number + 1)?,
-            &video,
-            end,
-            &audio,
-            audio_samples,
-            self.audio.seek_preroll,
+            with_video.then_some((video.as_slice(), end)),
+            audio_index.map(|_| mp4::AudioRun {
+                samples: &audio,
+                last: audio_samples,
+                seek_preroll,
+                start: empty_start,
+            }),
         )
     }
 }
 
+/// The first block of each of `tracks`, with its first frame, from the
+/// first few segments.
+fn first_blocks(
+    reader: &mut Reader,
+    index: &Index,
+    tracks: &[u64],
+) -> Result<std::collections::HashMap<u64, (i64, Vec<u8>)>> {
+    let mut found = std::collections::HashMap::new();
+    for number in 0..index.boundaries.len().min(3) {
+        let (mut blocks, _) = index.blocks(reader, number)?;
+        while let Some(block) = blocks.next()? {
+            if tracks.contains(&block.track) && !found.contains_key(&block.track) {
+                let frame = blocks
+                    .frames(&block)?
+                    .into_iter()
+                    .next()
+                    .context("Missing audio frame")?;
+                found.insert(block.track, (block.timestamp, frame));
+                if found.len() == tracks.len() {
+                    return Ok(found);
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// A VOD playlist of segments starting at 0 and at each of `cuts` (ns),
-/// ending at `end`.
-fn playlist(cuts: impl Iterator<Item = i64>, end: i64) -> String {
-    let cuts: Vec<i64> = cuts.collect();
+/// ending at `end`, named `{prefix}init.mp4` and `{prefix}{n}.m4s`.
+fn playlist(cuts: &[i64], end: i64, prefix: &str) -> String {
     let starts = std::iter::once(0).chain(cuts.iter().copied());
     let ends = cuts.iter().copied().chain(std::iter::once(end));
     let durations: Vec<_> = starts.zip(ends).map(|(start, end)| end - start).collect();
     let target = durations.iter().copied().max().unwrap_or_default() as u64;
     let target = target.div_ceil(NS_PER_SECOND as u64);
     let mut playlist = format!(
-        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"init.mp4\"\n"
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"{prefix}init.mp4\"\n"
     );
     for (i, duration) in durations.into_iter().enumerate() {
         let _ = writeln!(
             playlist,
-            "#EXTINF:{:.6},\n{i}.m4s",
+            "#EXTINF:{:.6},\n{prefix}{i}.m4s",
             duration as f64 / NS_PER_SECOND as f64
         );
     }
@@ -423,48 +684,175 @@ fn playlist(cuts: impl Iterator<Item = i64>, end: i64) -> String {
     playlist
 }
 
-/// What the HLS server serves: a playlist, an initialization segment, and
+/// A multivariant playlist: the video, and each audio track as an
+/// alternate rendition AVPlayer can switch to, in order.
+fn master(renditions: &[Rendition], bitrate: f64) -> String {
+    let mut playlist = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+    for (index, rendition) in renditions.iter().enumerate() {
+        // A language tag only when it names one: letters, digits and
+        // hyphens, and not "undetermined".
+        let language = Some(rendition.language.as_str())
+            .filter(|language| {
+                !language.is_empty()
+                    && *language != "und"
+                    && language
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+            .map(|language| format!("LANGUAGE=\"{language}\","))
+            .unwrap_or_default();
+        let default = if rendition.default { "YES" } else { "NO" };
+        let _ = writeln!(
+            playlist,
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"{}\",{language}DEFAULT={default},AUTOSELECT={default},URI=\"a{index}.m3u8\"",
+            rendition.id
+        );
+    }
+    let _ = writeln!(
+        playlist,
+        "#EXT-X-STREAM-INF:BANDWIDTH={},AUDIO=\"audio\"\nvideo.m3u8",
+        (bitrate.max(1.) as u64).max(1)
+    );
+    playlist
+}
+
+#[cfg(test)]
+#[test]
+fn renditions_make_a_multivariant_playlist() {
+    let renditions = [
+        Rendition {
+            id: 1,
+            language: "en-US".into(),
+            default: false,
+        },
+        Rendition {
+            id: 3,
+            language: "und".into(),
+            default: true,
+        },
+        Rendition {
+            id: 4,
+            language: "x\",URI=\"evil".into(),
+            default: false,
+        },
+    ];
+    assert_eq!(
+        master(&renditions, 4_000_000.4),
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n\
+         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"1\",LANGUAGE=\"en-US\",DEFAULT=NO,AUTOSELECT=NO,URI=\"a0.m3u8\"\n\
+         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"3\",DEFAULT=YES,AUTOSELECT=YES,URI=\"a1.m3u8\"\n\
+         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"4\",DEFAULT=NO,AUTOSELECT=NO,URI=\"a2.m3u8\"\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=4000000,AUDIO=\"audio\"\nvideo.m3u8\n"
+    );
+    let audio = playlist(&[4_000_000_000], 9_500_000_000, "a1-");
+    assert!(audio.contains(
+        "#EXT-X-MAP:URI=\"a1-init.mp4\"\n#EXTINF:4.000000,\na1-0.m4s\n#EXTINF:5.500000,\na1-1.m4s\n"
+    ));
+    assert_eq!(request("index.m3u8"), Some(Request::Index));
+    assert_eq!(request("video.m3u8"), Some(Request::Video));
+    assert_eq!(request("a2.m3u8"), Some(Request::Playlist(2)));
+    assert_eq!(request("init.mp4"), Some(Request::Init(Part::Main)));
+    assert_eq!(request("a1-init.mp4"), Some(Request::Init(Part::Audio(1))));
+    assert_eq!(request("7.m4s"), Some(Request::Fragment(Part::Main, 7)));
+    assert_eq!(
+        request("a0-12.m4s"),
+        Some(Request::Fragment(Part::Audio(0), 12))
+    );
+    for bad in [
+        "a.m3u8",
+        "a1-x.m4s",
+        "x.m4s",
+        "a1-2.mp4",
+        "../init.mp4",
+        "a-1-2.m4s",
+    ] {
+        assert_eq!(request(bad), None, "{bad}");
+    }
+}
+
+/// What a request is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    /// The video, with the audio when there are no renditions.
+    Main,
+    /// Audio rendition `n`, in the order [`Source::renditions`] gives.
+    Audio(usize),
+}
+
+/// An audio track served as an HLS alternate rendition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rendition {
+    /// libmpv's ID for the track.
+    pub id: i64,
+    pub language: String,
+    /// Whether it plays first.
+    pub default: bool,
+}
+
+/// What the HLS server serves: playlists, initialization segments, and
 /// fragments made on request.
 pub trait Source: Send + 'static {
-    fn playlist(&self) -> String;
-    fn init(&self) -> Vec<u8>;
+    /// Where segments after the first start, and where the last ends, in
+    /// ns.
+    fn timeline(&self) -> (Vec<i64>, i64);
     fn segments(&self) -> usize;
-    fn fragment(&mut self, number: usize) -> Result<Vec<u8>>;
+    /// Audio tracks served as alternate renditions; none when the one
+    /// track is in the video's segments.
+    fn renditions(&self) -> Vec<Rendition>;
+    fn bitrate(&self) -> f64;
+    fn init(&mut self, part: Part) -> Result<Vec<u8>>;
+    fn fragment(&mut self, part: Part, number: usize) -> Result<Vec<u8>>;
 }
 
 impl Source for Mkv {
-    fn playlist(&self) -> String {
-        Mkv::playlist(self)
-    }
-
-    fn init(&self) -> Vec<u8> {
-        mp4::init(&self.video, &self.audio, self.audio_start)
+    fn timeline(&self) -> (Vec<i64>, i64) {
+        Mkv::timeline(self)
     }
 
     fn segments(&self) -> usize {
         self.index.boundaries.len()
     }
 
-    fn fragment(&mut self, number: usize) -> Result<Vec<u8>> {
-        Mkv::fragment(self, number)
+    fn renditions(&self) -> Vec<Rendition> {
+        Mkv::renditions(self)
+    }
+
+    fn bitrate(&self) -> f64 {
+        self.bitrate
+    }
+
+    fn init(&mut self, part: Part) -> Result<Vec<u8>> {
+        Mkv::init(self, part)
+    }
+
+    fn fragment(&mut self, part: Part, number: usize) -> Result<Vec<u8>> {
+        self.fragment_part(part, number)
     }
 }
 
 impl Source for packets::Remux {
-    fn playlist(&self) -> String {
-        packets::Remux::playlist(self)
-    }
-
-    fn init(&self) -> Vec<u8> {
-        packets::Remux::init(self)
+    fn timeline(&self) -> (Vec<i64>, i64) {
+        packets::Remux::timeline(self)
     }
 
     fn segments(&self) -> usize {
         packets::Remux::segments(self)
     }
 
-    fn fragment(&mut self, number: usize) -> Result<Vec<u8>> {
-        packets::Remux::fragment(self, number)
+    fn renditions(&self) -> Vec<Rendition> {
+        packets::Remux::renditions(self)
+    }
+
+    fn bitrate(&self) -> f64 {
+        self.bitrate
+    }
+
+    fn init(&mut self, part: Part) -> Result<Vec<u8>> {
+        packets::Remux::init(self, part)
+    }
+
+    fn fragment(&mut self, part: Part, number: usize) -> Result<Vec<u8>> {
+        packets::Remux::fragment(self, part, number)
     }
 }
 
@@ -624,17 +1012,10 @@ impl Local {
 }
 
 impl Source for Local {
-    fn playlist(&self) -> String {
+    fn timeline(&self) -> (Vec<i64>, i64) {
         match self {
-            Self::Mkv(mkv) => Source::playlist(mkv.as_ref()),
-            Self::Packets(remux) => Source::playlist(remux.as_ref()),
-        }
-    }
-
-    fn init(&self) -> Vec<u8> {
-        match self {
-            Self::Mkv(mkv) => Source::init(mkv.as_ref()),
-            Self::Packets(remux) => Source::init(remux.as_ref()),
+            Self::Mkv(mkv) => Source::timeline(mkv.as_ref()),
+            Self::Packets(remux) => Source::timeline(remux.as_ref()),
         }
     }
 
@@ -645,10 +1026,28 @@ impl Source for Local {
         }
     }
 
-    fn fragment(&mut self, number: usize) -> Result<Vec<u8>> {
+    fn renditions(&self) -> Vec<Rendition> {
         match self {
-            Self::Mkv(mkv) => Source::fragment(mkv.as_mut(), number),
-            Self::Packets(remux) => Source::fragment(remux.as_mut(), number),
+            Self::Mkv(mkv) => Source::renditions(mkv.as_ref()),
+            Self::Packets(remux) => Source::renditions(remux.as_ref()),
+        }
+    }
+
+    fn bitrate(&self) -> f64 {
+        Local::bitrate(self)
+    }
+
+    fn init(&mut self, part: Part) -> Result<Vec<u8>> {
+        match self {
+            Self::Mkv(mkv) => Source::init(mkv.as_mut(), part),
+            Self::Packets(remux) => Source::init(remux.as_mut(), part),
+        }
+    }
+
+    fn fragment(&mut self, part: Part, number: usize) -> Result<Vec<u8>> {
+        match self {
+            Self::Mkv(mkv) => Source::fragment(mkv.as_mut(), part, number),
+            Self::Packets(remux) => Source::fragment(remux.as_mut(), part, number),
         }
     }
 }
@@ -748,24 +1147,74 @@ fn track_codec(track: &TrackEntry) -> &str {
 
 #[derive(Clone)]
 struct StateData {
-    playlist: Bytes,
+    /// The playlist AVPlayer opens: the media playlist, or with
+    /// renditions, the multivariant one.
+    index: Bytes,
+    /// With renditions, the video's media playlist and each audio one's.
+    video: Bytes,
+    audio: Arc<Vec<Bytes>>,
+    /// Fragments asked for of each audio rendition.
+    requests: Arc<Vec<AtomicUsize>>,
     init: Bytes,
     stream: Arc<Mutex<Stream>>,
 }
 
 struct Stream {
     source: Box<dyn Source>,
-    cached: Option<(usize, Bytes)>,
+    /// The last fragment served of the video and of audio.
+    cached: [Option<((Part, usize), Bytes)>; 2],
+}
+
+/// A request's file, by name.
+#[derive(Debug, PartialEq, Eq)]
+enum Request {
+    Index,
+    Video,
+    Playlist(usize),
+    Init(Part),
+    Fragment(Part, usize),
+}
+
+/// Names: `index.m3u8`, and with renditions `video.m3u8`; `init.mp4` and
+/// `{n}.m4s` for the video (and muxed audio); `a{k}.m3u8`, `a{k}-init.mp4`
+/// and `a{k}-{n}.m4s` for audio rendition `k`.
+fn request(name: &str) -> Option<Request> {
+    match name {
+        "index.m3u8" => return Some(Request::Index),
+        "video.m3u8" => return Some(Request::Video),
+        "init.mp4" => return Some(Request::Init(Part::Main)),
+        _ => {}
+    }
+    if let Some(rest) = name.strip_prefix('a') {
+        if let Some(stem) = rest.strip_suffix(".m3u8") {
+            return stem.parse().ok().map(Request::Playlist);
+        }
+        let (track, rest) = rest.split_once('-')?;
+        let part = Part::Audio(track.parse().ok()?);
+        if rest == "init.mp4" {
+            return Some(Request::Init(part));
+        }
+        return Some(Request::Fragment(
+            part,
+            rest.strip_suffix(".m4s")?.parse().ok()?,
+        ));
+    }
+    Some(Request::Fragment(
+        Part::Main,
+        name.strip_suffix(".m4s")?.parse().ok()?,
+    ))
 }
 
 pub struct Server {
     url: String,
+    renditions: Vec<Rendition>,
+    requests: Arc<Vec<AtomicUsize>>,
     task: JoinHandle<()>,
     runtime: Option<Runtime>,
 }
 
 impl Server {
-    pub fn start(source: impl Source) -> Result<Self> {
+    pub fn start(mut source: impl Source) -> Result<Self> {
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -776,12 +1225,28 @@ impl Server {
         for byte in token {
             let _ = write!(prefix, "{byte:02x}");
         }
+        let (cuts, end) = source.timeline();
+        let renditions = source.renditions();
+        let video = Bytes::from(playlist(&cuts, end, ""));
+        let requests: Arc<Vec<AtomicUsize>> =
+            Arc::new(renditions.iter().map(|_| AtomicUsize::new(0)).collect());
         let state = StateData {
-            playlist: Bytes::from(source.playlist()),
-            init: Bytes::from(source.init()),
+            requests: requests.clone(),
+            index: if renditions.is_empty() {
+                video.clone()
+            } else {
+                Bytes::from(master(&renditions, source.bitrate()))
+            },
+            video,
+            audio: Arc::new(
+                (0..renditions.len())
+                    .map(|index| Bytes::from(playlist(&cuts, end, &format!("a{index}-"))))
+                    .collect(),
+            ),
+            init: Bytes::from(source.init(Part::Main)?),
             stream: Arc::new(Mutex::new(Stream {
                 source: Box::new(source),
-                cached: None,
+                cached: [None, None],
             })),
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -803,6 +1268,8 @@ impl Server {
         });
         Ok(Self {
             url: format!("http://{address}{prefix}/index.m3u8"),
+            renditions,
+            requests,
             task,
             runtime: Some(runtime),
         })
@@ -811,10 +1278,30 @@ impl Server {
     pub fn url(&self) -> &str {
         &self.url
     }
+
+    /// The audio tracks served as alternate renditions, in the order
+    /// AVPlayer lists them; none when one track is muxed with the video.
+    pub fn renditions(&self) -> &[Rendition] {
+        &self.renditions
+    }
+
+    /// How many fragments of each rendition AVPlayer has asked for.
+    pub fn audio_requests(&self) -> Vec<usize> {
+        self.requests
+            .iter()
+            .map(|count| count.load(Ordering::Relaxed))
+            .collect()
+    }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
+        if !self.renditions.is_empty() {
+            tracing::debug!(
+                fragments = ?self.audio_requests(),
+                "Audio renditions served"
+            );
+        }
         self.task.abort();
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
@@ -822,61 +1309,89 @@ impl Drop for Server {
     }
 }
 
-async fn serve(State(state): State<StateData>, Path(file): Path<String>) -> Response {
-    tracing::trace!(file, "HLS request");
-    match file.as_str() {
-        "index.m3u8" => (
+async fn serve(State(state): State<StateData>, Path(name): Path<String>) -> Response {
+    tracing::trace!(name, "HLS request");
+    let playlist = |data: Bytes| {
+        (
             [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
-            state.playlist,
+            data,
         )
-            .into_response(),
-        "init.mp4" => ([(header::CONTENT_TYPE, "video/mp4")], state.init).into_response(),
-        file => {
-            let Some(number) = file
-                .strip_suffix(".m4s")
-                .and_then(|stem| stem.parse::<usize>().ok())
-            else {
-                return StatusCode::NOT_FOUND.into_response();
-            };
-            match tokio::task::spawn_blocking(move || {
-                let mut stream = state
-                    .stream
-                    .lock()
-                    .map_err(|_| anyhow!("HLS stream cache is poisoned"))?;
-                if number >= stream.source.segments() {
-                    return Ok(None);
-                }
-                if let Some((cached, data)) = &stream.cached
-                    && *cached == number
-                {
-                    return Ok(Some(data.clone()));
-                }
-                let data = Bytes::from(stream.source.fragment(number)?);
-                if data.len() <= MAX_CACHED_FRAGMENT {
-                    stream.cached = Some((number, data.clone()));
-                }
-                Ok::<_, anyhow::Error>(Some(data))
-            })
-            .await
+            .into_response()
+    };
+    let request = match request(&name) {
+        Some(Request::Index) => return playlist(state.index),
+        Some(Request::Video) if !state.audio.is_empty() => return playlist(state.video),
+        Some(Request::Playlist(index)) if index < state.audio.len() => {
+            return playlist(state.audio[index].clone());
+        }
+        Some(Request::Init(Part::Main)) => {
+            return ([(header::CONTENT_TYPE, "video/mp4")], state.init).into_response();
+        }
+        Some(request @ (Request::Init(Part::Audio(_)) | Request::Fragment(..))) => {
+            if let Request::Fragment(Part::Audio(index), _) = request
+                && let Some(count) = state.requests.get(index)
             {
-                Ok(Ok(Some(data))) => {
-                    // Not kept by the URL loading system's cache: a segment
-                    // is read once, and a film's worth would pile up.
-                    (
-                        [
-                            (header::CONTENT_TYPE, "video/iso.segment"),
-                            (header::CACHE_CONTROL, "no-store"),
-                        ],
-                        data,
-                    )
-                        .into_response()
-                }
-                Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
-                error => {
-                    tracing::warn!(?error, number, "Could not remux an HLS segment");
-                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
-                }
+                count.fetch_add(1, Ordering::Relaxed);
             }
+            request
+        }
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let init = matches!(request, Request::Init(_));
+    match tokio::task::spawn_blocking(move || {
+        let mut stream = state
+            .stream
+            .lock()
+            .map_err(|_| anyhow!("HLS stream cache is poisoned"))?;
+        let (part, number) = match request {
+            Request::Init(part) => {
+                return stream.source.init(part).map(|data| Some(Bytes::from(data)));
+            }
+            Request::Fragment(part, number) => (part, number),
+            _ => unreachable!(),
+        };
+        if number >= stream.source.segments()
+            || matches!(part, Part::Audio(index) if index >= state.audio.len())
+        {
+            return Ok(None);
+        }
+        let slot = usize::from(part != Part::Main);
+        if let Some((cached, data)) = &stream.cached[slot]
+            && *cached == (part, number)
+        {
+            return Ok(Some(data.clone()));
+        }
+        let data = Bytes::from(stream.source.fragment(part, number)?);
+        if data.len() <= MAX_CACHED_FRAGMENT {
+            stream.cached[slot] = Some(((part, number), data.clone()));
+        }
+        Ok::<_, anyhow::Error>(Some(data))
+    })
+    .await
+    {
+        Ok(Ok(Some(data))) => {
+            // Not kept by the URL loading system's cache: a segment is
+            // read once, and a film's worth would pile up.
+            (
+                [
+                    (
+                        header::CONTENT_TYPE,
+                        if init {
+                            "video/mp4"
+                        } else {
+                            "video/iso.segment"
+                        },
+                    ),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                data,
+            )
+                .into_response()
+        }
+        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        error => {
+            tracing::warn!(?error, name, "Could not remux an HLS segment");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
 }

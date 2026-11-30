@@ -115,13 +115,62 @@ async fn real_mkv_hls_fragments_decode_in_isolation() -> Result<()> {
         assert!(count >= 2, "{name}: seek test needs multiple segments");
         let server = Server::start(mkv)?;
         let root = server.url().strip_suffix("index.m3u8").unwrap();
-        let playlist = http
+        let renditions = server.renditions().len();
+        let mut playlist = http
             .get(server.url())
             .send()
             .await?
             .error_for_status()?
             .text()
             .await?;
+        if name == "tracks" {
+            // Two AAC tracks: each an alternate rendition, the default
+            // (the second) chosen first.
+            assert_eq!(renditions, 2);
+            assert!(playlist.contains(
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"2\",DEFAULT=YES,AUTOSELECT=YES,URI=\"a1.m3u8\""
+            ), "{playlist}");
+            assert!(playlist.contains("AUDIO=\"audio\"\nvideo.m3u8"));
+            for index in 0..renditions {
+                let audio = http
+                    .get(format!("{root}a{index}.m3u8"))
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .text()
+                    .await?;
+                assert!(audio.contains(&format!("#EXT-X-MAP:URI=\"a{index}-init.mp4\"")));
+                let init = http
+                    .get(format!("{root}a{index}-init.mp4"))
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .bytes()
+                    .await?;
+                for number in (0..count).rev() {
+                    let segment = http
+                        .get(format!("{root}a{index}-{number}.m4s"))
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .bytes()
+                        .await?;
+                    let path = folder.path().join(format!("{name}-a{index}-{number}.mp4"));
+                    std::fs::write(&path, [&init[..], &segment].concat())?;
+                    assert_decodes_media(&path, false, true)?;
+                }
+            }
+            assert_eq!(server.audio_requests(), [count, count]);
+            playlist = http
+                .get(format!("{root}video.m3u8"))
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await?;
+        } else {
+            assert_eq!(renditions, 0);
+        }
         for tag in [
             "#EXT-X-VERSION:7",
             "#EXT-X-INDEPENDENT-SEGMENTS",
@@ -150,7 +199,7 @@ async fn real_mkv_hls_fragments_decode_in_isolation() -> Result<()> {
             buffer.extend_from_slice(&segment);
             let path = folder.path().join(format!("{name}-{number}.mp4"));
             std::fs::write(&path, buffer)?;
-            assert_decodes(&path)?;
+            assert_decodes_media(&path, true, renditions == 0)?;
         }
         let origin = reqwest::Url::parse(server.url())?;
         let no_token = origin.join("/init.mp4")?;
@@ -170,6 +219,11 @@ async fn real_mkv_hls_fragments_decode_in_isolation() -> Result<()> {
 }
 
 pub(super) fn assert_decodes(path: &Path) -> Result<()> {
+    assert_decodes_media(path, true, true)
+}
+
+/// Every frame of `path` decodes, with pictures and sound where expected.
+pub(super) fn assert_decodes_media(path: &Path, video: bool, audio: bool) -> Result<()> {
     let decoded = Command::new(ffmpeg_tool("ffprobe"))
         .args([
             "-v",
@@ -190,8 +244,8 @@ pub(super) fn assert_decodes(path: &Path) -> Result<()> {
     );
     let stdout = String::from_utf8(decoded.stdout)?;
     ensure!(
-        stdout.lines().any(|line| line.starts_with("video"))
-            && stdout.lines().any(|line| line.starts_with("audio")),
+        (!video || stdout.lines().any(|line| line.starts_with("video")))
+            && (!audio || stdout.lines().any(|line| line.starts_with("audio"))),
         "Missing decoded frames in {}",
         path.display()
     );
@@ -364,7 +418,7 @@ fn real_webm_mp4_configs_match_ffmpeg_and_fragments_decode() -> Result<()> {
         &vorbis,
     )?;
     // Vorbis can't be copied; libavcodec decodes it to float PCM.
-    assert_eq!(Mkv::open(&vorbis)?.audio.codec, *b"fpcm");
+    assert_eq!(Mkv::open(&vorbis)?.main_audio().codec, *b"fpcm");
 
     for (path, tag, codec, config) in [
         (&vp9, b"vp09", "vp9", b"vpcC"),
@@ -372,12 +426,12 @@ fn real_webm_mp4_configs_match_ffmpeg_and_fragments_decode() -> Result<()> {
     ] {
         let mut mkv = Mkv::open(path)?;
         assert_eq!(mkv.video_codec(), u32::from_be_bytes(*tag));
-        assert_eq!(mkv.audio.codec, *b"Opus");
-        assert_eq!(mkv.audio.delay, 6_500_000);
-        assert_eq!(mkv.audio.seek_preroll, Some(3840));
+        assert_eq!(mkv.main_audio().codec, *b"Opus");
+        assert_eq!(mkv.main_audio().delay, 6_500_000);
+        assert_eq!(mkv.main_audio().seek_preroll, Some(3840));
         assert_eq!(mkv.tracks[0].codec.as_deref(), Some(codec));
         assert_eq!(mkv.tracks[1].codec.as_deref(), Some("opus"));
-        let init = mp4::init(&mkv.video, &mkv.audio, mkv.audio_start);
+        let init = mkv.main_init();
         for (name, args) in [
             ("regular.mp4", &["-c", "copy", "-f", "mp4"][..]),
             (
