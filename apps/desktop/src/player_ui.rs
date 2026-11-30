@@ -904,6 +904,7 @@ impl Flick {
         // The GPU layer follows the video area every frame the player draws,
         // resizes and fullscreen included.
         let native = self.native_video.clone().filter(|_| self.pip.is_none());
+        let flick = cx.weak_entity();
         div()
             .id("video")
             .when(
@@ -924,10 +925,12 @@ impl Flick {
             .overflow_hidden()
             .child(
                 canvas(
-                    move |bounds, _, _| {
+                    move |bounds, window, cx| {
                         video_bounds.set(bounds);
-                        if let Some(native) = &native {
-                            native.place(bounds);
+                        if let Some(native) = &native
+                            && let Some(flick) = flick.upgrade()
+                        {
+                            flick.read(cx).place_native_picture(native, bounds, window);
                         }
                     },
                     |_, _, _, _| {},

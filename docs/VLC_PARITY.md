@@ -10,7 +10,7 @@ Both play through FFmpeg, so they open the same formats. Flick also has things V
 
 Measured on 2026-11-30 on an Apple M6 Mac mini running macOS 27.2, at a 1920×1080 display, with each pair run back to back. The decoder service and WindowServer columns are those processes' CPU while each player played; they are part of what playing costs. Flick is a release build of this branch (`runtime-shaders` feature, shipping 0.1.2 libmpv 0.42 and FFmpeg 9.0.2) on its default efficient scaling; VLC is the notarized `vlc-3.0.24-arm64.dmg`. Both windows were about 1920×965. The console session was screen-locked, so neither window was composited on a display; both still decoded and drew every frame (VLC's own frame counters and mpv's drop counters confirm it). CPU is the process's CPU time over 20 seconds after warm-up, as a percentage of one core; GPU is the average of `IOAccelerator`'s utilization over the same time. [Validation](VALIDATION.md) has the method and raw numbers.
 
-Flick plays a video through one of two engines. **AVFoundation**, Apple's own, takes local MP4 and MOV files VideoToolbox decodes in hardware (H.264, HEVC, ProRes, and AV1 where the chip has it) with up to one sound track and no chapters. Flick also remuxes indexed MKV and WebM files to fMP4 HLS on demand for it: H.264, HEVC, VP9, and AV1 with compatible default audio, including Opus and AAC, when the Mac decodes the video in hardware. Flick draws text subtitles over AVFoundation's picture itself: SRT and WebVTT files beside the video, MP4/MOV `mov_text`, MKV SRT and WebVTT, and plain SSA/ASS. Picture adjustments and the effects Core Image has (sharpen, denoise, blur, grayscale, sepia, invert, posterize, edges, vignette) become filters the compositor applies to AVFoundation's layer. **libmpv** handles the rest: Vorbis audio, AVI, bitmap and styled subtitles, geometry, deinterlacing, effects Core Image lacks, audio effects, and volume over 100%. It takes over at the same position when a video playing on AVFoundation asks for one of those.
+Flick plays a video through one of two engines. **AVFoundation**, Apple's own, takes local MP4 and MOV files VideoToolbox decodes in hardware (H.264, HEVC, ProRes, and AV1 where the chip has it) with up to one sound track and no chapters. Flick also remuxes indexed MKV and WebM files to fMP4 HLS on demand for it: H.264, HEVC, VP9, and AV1 with compatible default audio, including Opus and AAC, when the Mac decodes the video in hardware. Flick draws text subtitles over AVFoundation's picture itself: SRT and WebVTT files beside the video, MP4/MOV `mov_text`, MKV SRT and WebVTT, and plain SSA/ASS. Core Animation handles aspect ratio, crop, zoom, pan, quarter turns, flip, and mirror alongside the color controls and Core Image effects (sharpen, denoise, blur, grayscale, sepia, invert, posterize, edges, vignette). **libmpv** handles Vorbis audio, AVI, bitmap and styled subtitles, 360° view, puzzle, deinterlacing, effects Core Image lacks, audio effects, and volume over 100%. It takes over at the same position when a video playing on AVFoundation asks for one of those.
 
 | What | Flick | VLC 3.0.24 | |
 | --- | --- | --- | --- |
@@ -28,12 +28,15 @@ Flick plays a video through one of two engines. **AVFoundation**, Apple's own, t
 | CPU, 4K60 VP9/Opus WebM | **4.7%** | 61.8% (software VP9) | Flick 13× less |
 | CPU, 4K60 H.264 with sepia and contrast | **1.5%**, all 60 fps | 16.1%, 30 of 60 fps shown | Flick 11× less |
 | CPU, 1080p30 H.264 with an SRT | **1.8%** | 2.0% | WindowServer 7.6% vs 23.9% |
+| CPU, rotated 4K60 H.264 with 2:1 zoom | **2.9%** (AVFoundation), 7.6% (libmpv) | 90.4% (transform filter) | One debug-build sample. VLC used a smaller video window. |
 
 On a 4K60 H.264/AAC MKV, back to back with VLC: Flick **3.3%** of a core, energy impact **5.6**, GPU about 2%, with WindowServer at **5%**; VLC 7.7%, 12.3, 10%, and 23%. Through libmpv the same file took 8.94%. AVPlayer's memory for a remuxed MKV peaked at about 430 MB in the first minute and then settled at 120–190 MB; VLC held about 215 MB throughout. [Validation](VALIDATION.md#local-mkv-playback-through-avfoundation-on-2026-11-30)
 
 A separate 20-second sample of a generated 4K60 VP9/Opus WebM used 1920 × 965 windows on the same Mac. Flick's debug build used 4.73% of one core through AVFoundation and 9.43% through libmpv. VLC 3.0.24 used 61.77%. With the decoder services and WindowServer included, the figures were 36.03%, 44.49% and 88.34%, respectively. This run measured CPU time on a locked console. [Validation](VALIDATION.md#vp9-and-av1-playback-on-2026-11-30)
 
-For files only libmpv plays (AVI, Vorbis audio, bitmap or styled subtitles, geometry, and the effects Core Image lacks), Flick costs more than VLC: 5.0% against 4.0% at 1080p30 and 10.4% against 5.6% at 4K60 H.264, with half VLC's GPU time. libmpv draws each frame through OpenGL, which Apple runs on Metal; most of the cost is mapping each VideoToolbox frame into OpenGL and compositing the result. mpv's own Metal (Vulkan) output measured more, 13.9%, and this libmpv has no AVFoundation video output. The WebM, effects, and subtitles rows above were each that case before this branch moved them to AVFoundation.
+The rotation sample used a 90° turn and 2:1 zoom on a 4K60 H.264 MP4. CPU including the decoder service and WindowServer was 17.0% with AVFoundation, 22.9% with libmpv, and 116.9% with VLC's transform filter. VLC fit the turned picture inside a smaller window after receiving its zoom option. [Validation](VALIDATION.md#picture-geometry-on-avfoundation-on-2026-11-30)
+
+For files only libmpv plays (AVI, Vorbis audio, bitmap or styled subtitles, and effects Core Image lacks), Flick costs more than VLC: 5.0% against 4.0% at 1080p30 and 10.4% against 5.6% at 4K60 H.264, with half VLC's GPU time. libmpv draws each frame through OpenGL, which Apple runs on Metal; most of the cost is mapping each VideoToolbox frame into OpenGL and compositing the result. mpv's own Metal (Vulkan) output measured more, 13.9%, and this libmpv has no AVFoundation video output. The WebM, effects, geometry, and subtitles rows above were each that case before this branch moved them to AVFoundation.
 
 What changed to get here: Flick used to copy every decoded frame back to memory, scale it in software, and upload it to GPUI, which took **140%** of a core for 4K60 H.264. Video now stays on the GPU from VideoToolbox to the screen (`gpu_present.rs`), GPUI no longer repaints the window for each frame or for the position while the controls are hidden, standard-range video without effects is drawn in libmpv's single pass, and videos AVFoundation plays as they are go through it (`av_engine.rs`).
 
@@ -79,8 +82,8 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | VLC | Flick | Notes |
 | --- | --- | --- |
 | Hardware decoding | Better | VideoToolbox in both; Flick's AVFoundation engine uses half the decoder time and a third of the compositing time VLC does. |
-| Aspect ratio, crop, zoom, pan | Have | On the GPU: no CPU cost. |
-| Rotate, flip, mirror | Have | Rotation metadata is followed too. |
+| Aspect ratio, crop, zoom, pan | Have | Composited by Core Animation during AVFoundation playback. |
+| Rotate, flip, mirror | Have | Quarter turns, flip, and mirror stay on AVFoundation. Rotation metadata is followed too. |
 | Deinterlace and its modes | Have | Off, Auto, VideoToolbox GPU, Yadif, Yadif 2×, Bwdif, W3FDIF, Edge, Kernel, Film (IVTC), Discard. |
 | Brightness, contrast, saturation, gamma, hue | Have | libmpv's own controls on the GPU. |
 | Video effects | Have | Sharpen, denoise, deband, film grain, blur, grayscale, sepia, invert, posterize, edges, vignette, psychedelic, wave, ripple. GPU shaders; most also work on the software renderer. |
@@ -160,7 +163,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 Of 79 rows, Flick has or betters VLC in 75, has a smaller version of 3, and lacks 1. What would take it past VLC everywhere, by what each needs:
 
-1. **CPU for files only libmpv plays** (AVI, Vorbis audio, bitmap or styled subtitles, geometry and libmpv-only effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
+1. **CPU for files only libmpv plays** (AVI, Vorbis audio, bitmap or styled subtitles, and libmpv-only effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
 2. **Blu-ray menus**, which need BD-J and a menu interface.
 3. **Screen readers beyond macOS**, and a mirrored window for right-to-left languages.
 4. **Mobile apps.**

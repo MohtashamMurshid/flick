@@ -1655,6 +1655,18 @@ impl Flick {
         }
     }
 
+    pub(super) fn place_native_picture(
+        &self,
+        native: &crate::native_video_ui::NativeVideo,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+    ) {
+        native.place(bounds);
+        if let Some(player) = &self.player {
+            player.place_native_picture(window.scale_factor());
+        }
+    }
+
     fn clear_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.native_picture = false;
         self.sync_native_video();
@@ -2846,7 +2858,10 @@ impl Flick {
         // full pipeline.
         let single_pass = !preferences.high_quality_video
             && self.sdr_video == Some(true)
-            && shader_list.is_empty();
+            && shader_list.is_empty()
+            && !self
+                .video_adjust
+                .effect(crate::video_adjust::Effect::Deband);
         let shaders = gpu.then(|| {
             [
                 ("glsl-shaders", shader_files(&shader_list)),
@@ -2953,10 +2968,11 @@ impl Flick {
 
     /// Sends mpv the picture and filter properties that changed.
     fn apply_picture(&mut self, cx: &mut Context<Self>) {
-        // AVFoundation draws colors and Core Image's effects as filters on
-        // its layer, so it keeps playing; libmpv still gets the properties.
+        // Flick lays out AVPlayer's picture and applies Core Image filters.
+        // libmpv gets the same adjustments for a possible handover.
         if let Some(player) = &self.player {
-            player.set_native_filters(
+            player.set_native_picture(
+                self.video_adjust.geometry(),
                 self.video_adjust
                     .layer_filters()
                     .filter(|_| self.store.data.player.video_filters.trim().is_empty()),
@@ -2965,7 +2981,7 @@ impl Flick {
         let wanted = self.picture_properties();
         for (name, value) in &wanted {
             if !self.picture_sent.contains(&(*name, value.clone())) {
-                self.property(name, value, cx);
+                self.apply_property(name, value, true, cx);
             }
         }
         self.picture_sent = wanted;
@@ -3952,11 +3968,20 @@ impl Flick {
     }
 
     fn property(&mut self, name: &str, value: &str, cx: &mut Context<Self>) {
+        self.apply_property(name, value, false, cx);
+    }
+
+    fn apply_property(&mut self, name: &str, value: &str, picture: bool, cx: &mut Context<Self>) {
         if self.quitting || self.cast_property(name, value, cx) {
             return;
         }
         if let Some(player) = &self.player {
-            if let Err(error) = player.set_property(name, value) {
+            let result = if picture {
+                player.set_picture_property(name, value)
+            } else {
+                player.set_property(name, value)
+            };
+            if let Err(error) = result {
                 self.error = Some(error.to_string());
             }
             if !self.cast_holds_player() {

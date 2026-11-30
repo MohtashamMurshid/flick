@@ -231,10 +231,18 @@ impl Render for PipView {
             // Over a picture on the GPU layer, nothing opaque is painted.
             .when(native.is_none(), |d| d.bg(rgb(0x000000)))
             .when_some(native, |d, native| {
+                let flick = self.flick.clone();
                 d.child(
-                    canvas(move |bounds, _, _| native.place(bounds), |_, _, _, _| {})
-                        .absolute()
-                        .size_full(),
+                    canvas(
+                        move |bounds, window, cx| {
+                            if let Some(flick) = flick.upgrade() {
+                                flick.read(cx).place_native_picture(&native, bounds, window);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
                 )
             })
             .font_family(t.font.clone())

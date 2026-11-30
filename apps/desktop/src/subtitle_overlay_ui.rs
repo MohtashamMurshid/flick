@@ -1,8 +1,9 @@
-//! Paint native text subtitles over the fitted AVPlayer picture.
+//! Paint native text subtitles over the visible AVPlayer picture.
 
 use super::*;
 use crate::subtitles::{Caption, Display, Wake};
 use crate::theme::{SubtitleBackground, SubtitleStyle};
+use crate::video_geometry;
 use gpui::{
     AnyElement, ContentMask, Hsla, TextAlign, TextRun, UnderlineStyle, fill, font, point, size,
 };
@@ -64,13 +65,16 @@ impl Flick {
         if !self.native_picture_shown() || self.subtitles.display.is_empty() {
             return None;
         }
-        let display_size = self.player.as_ref()?.display_size().or_else(|| {
-            self.snapshot
-                .tracks
-                .iter()
-                .find(|track| track.kind == "video")
-                .map(|track| (track.width, track.height))
-        })?;
+        let player = self.player.as_ref()?;
+        let (mut video, geometry) = player.native_video_geometry()?;
+        if !video.supports_layout() {
+            // AVPlayer can still fit a display transform outside our layout.
+            video = video_geometry::VideoSize {
+                pixels: player.display_size()?,
+                pixel_aspect: 1.,
+                rotation: 0,
+            };
+        }
         let prefs = self.store.data.appearance.subtitles.clone();
         let primary = self.subtitles.display.primary.clone();
         let secondary = self.subtitles.display.secondary.clone();
@@ -78,9 +82,26 @@ impl Flick {
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, cx| {
-                    let Some(picture) = picture_bounds(bounds, display_size) else {
+                    let scale = window.scale_factor();
+                    let target = flick_core::presentation::target_size(
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
+                        scale,
+                    );
+                    let Some(layout) = video_geometry::layout(target, video, geometry) else {
                         return;
                     };
+                    let rect = layout.visible;
+                    let picture = Bounds::new(
+                        point(
+                            bounds.left() + px(rect.x as f32 / scale),
+                            bounds.top() + px(rect.y as f32 / scale),
+                        ),
+                        size(
+                            px(rect.width as f32 / scale),
+                            px(rect.height as f32 / scale),
+                        ),
+                    );
                     let height = f32::from(picture.size.height);
                     let font_size = px((height * 0.058 * prefs.scale).max(9.));
                     let line_height = font_size * 1.2;
@@ -120,20 +141,6 @@ impl Flick {
             .into_any_element(),
         )
     }
-}
-
-fn picture_bounds(area: Bounds<Pixels>, video: (u32, u32)) -> Option<Bounds<Pixels>> {
-    let (width, height) = video;
-    if width == 0 || height == 0 || area.size.width <= px(0.) || area.size.height <= px(0.) {
-        return None;
-    }
-    let aspect = width as f32 / height as f32;
-    let width = area.size.width.min(area.size.height * aspect);
-    let height = width / aspect;
-    Some(Bounds::new(
-        point(area.center().x - width / 2., area.center().y - height / 2.),
-        size(width, height),
-    ))
 }
 
 #[expect(

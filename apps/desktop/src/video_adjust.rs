@@ -5,6 +5,8 @@
 //!
 //! How each is done depends on the renderer:
 //!
+//! - **AVFoundation** (macOS, see `video_geometry`): Core Animation
+//!   places the picture and applies the supported Core Image filters.
 //! - **GPU presentation** (macOS, see `gpu_present`): libmpv's OpenGL
 //!   renderer applies the color equalizer, rotation (`video-rotate`), crop
 //!   (`video-crop`), zoom, and pan itself, and the effects, flip, and mirror
@@ -23,6 +25,7 @@
 //!   from `demux-rotation` joins the user's turns in the same filter.
 
 use crate::i18n::tr;
+use crate::video_geometry::Geometry;
 /// Aspect ratios offered, with their `video-aspect-override` values. The
 /// first keeps the video's own.
 pub const ASPECTS: [(&str, &str); 8] = [
@@ -618,22 +621,23 @@ impl VideoAdjust {
         *self == Self::default()
     }
 
-    /// The adjustment as Core Image filters, when all of it can be: the
-    /// colors and the effects Core Image has. AVFoundation's picture then
-    /// keeps playing, filtered by the compositor on the GPU, instead of
-    /// handing over to libmpv. None when anything else is on: geometry,
-    /// deinterlacing, 360°, the puzzle, or an effect only libmpv draws.
+    pub fn geometry(&self) -> Geometry {
+        Geometry {
+            aspect: self.aspect,
+            crop: self.crop,
+            zoom: self.zoom,
+            zoom_steps: self.zoom_steps,
+            pan: self.pan,
+            rotation: self.rotation,
+            flip: self.flip,
+            mirror: self.mirror,
+        }
+    }
+
+    /// The colors and effects Core Image can apply alongside layer geometry.
+    /// Deinterlacing, 360°, the puzzle, and other effects use libmpv.
     pub fn layer_filters(&self) -> Option<Vec<LayerFilter>> {
-        let shape = Self {
-            effects: Vec::new(),
-            brightness: 0,
-            contrast: 0,
-            saturation: 0,
-            gamma: 0,
-            hue: 0,
-            ..self.clone()
-        };
-        if !shape.is_default() {
+        if self.deinterlace != Deinterlace::Off || self.view360.is_some() || self.puzzle.is_some() {
             return None;
         }
         let filter = |name, inputs: &[(&'static str, f64)]| LayerFilter {
@@ -867,27 +871,13 @@ impl VideoAdjust {
     /// the largest centered area of the crop's shape as shown, so a quarter
     /// turn inverts the shape. Empty for no crop or an unknown size.
     fn gpu_crop(&self, target: Target) -> String {
-        let (Some((_, Some(ratio))), Some((width, height))) = (CROPS.get(self.crop), target.size)
+        let Some((x, y, width, height)) = target
+            .size
+            .and_then(|size| crop_pixels(size, self.crop, target.file_rotation + self.rotation))
         else {
             return String::new();
         };
-        if width == 0 || height == 0 {
-            return String::new();
-        }
-        let turned = (target.file_rotation + self.rotation) % 180 == 90;
-        let ratio = if turned { 1. / ratio } else { *ratio };
-        let (w, h) = (f64::from(width), f64::from(height));
-        let (cw, ch) = if w / h > ratio {
-            ((h * ratio).round(), h)
-        } else {
-            (w, (w / ratio).round())
-        };
-        let (cw, ch) = (cw.max(1.) as u32, ch.max(1.) as u32);
-        format!(
-            "{cw}x{ch}+{}+{}",
-            (width - cw.min(width)) / 2,
-            (height - ch.min(height)) / 2
-        )
+        format!("{width}x{height}+{x}+{y}")
     }
 
     /// The GLSL shaders for the GPU renderer, as (name, source): flip and
@@ -1009,6 +999,32 @@ impl VideoAdjust {
     }
 }
 
+/// The largest centered rectangle with the requested shape, in stored
+/// pixels. The crop ratio describes the picture after rotation.
+pub fn crop_pixels(
+    (width, height): (u32, u32),
+    crop: usize,
+    rotation: u16,
+) -> Option<(u32, u32, u32, u32)> {
+    let ratio = CROPS.get(crop)?.1?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let ratio = if rotation % 180 == 90 {
+        1. / ratio
+    } else {
+        ratio
+    };
+    let (w, h) = (f64::from(width), f64::from(height));
+    let (cw, ch) = if w / h > ratio {
+        ((h * ratio).round(), h)
+    } else {
+        (w, (w / ratio).round())
+    };
+    let (cw, ch) = (cw.max(1.) as u32, ch.max(1.) as u32);
+    Some(((width - cw) / 2, (height - ch) / 2, cw, ch))
+}
+
 impl Effect {
     fn shader_name(self) -> &'static str {
         match self {
@@ -1075,18 +1091,26 @@ mod tests {
     }
 
     #[test]
-    fn geometry_and_libmpv_only_effects_keep_libmpv() {
-        let mut adjust = VideoAdjust::default();
-        adjust.toggle_effect(Effect::Wave);
-        assert_eq!(adjust.layer_filters(), None);
-        let mut adjust = VideoAdjust::default();
-        adjust.rotate();
-        assert_eq!(adjust.layer_filters(), None);
-        let adjust = VideoAdjust {
+    fn geometry_combines_with_layer_filters_and_other_effects_use_libmpv() {
+        let mut adjust = VideoAdjust {
             mirror: true,
             brightness: 20,
             ..Default::default()
         };
+        adjust.rotate();
+        adjust.toggle_effect(Effect::Sepia);
+        assert_eq!(adjust.layer_filters().unwrap().len(), 2);
+        adjust.toggle_effect(Effect::Wave);
+        assert_eq!(adjust.layer_filters(), None);
+        adjust.toggle_effect(Effect::Wave);
+
+        adjust.deinterlace = Deinterlace::Auto;
+        assert_eq!(adjust.layer_filters(), None);
+        adjust.deinterlace = Deinterlace::Off;
+        adjust.toggle_view360();
+        assert_eq!(adjust.layer_filters(), None);
+        adjust.toggle_view360();
+        adjust.toggle_puzzle(7);
         assert_eq!(adjust.layer_filters(), None);
     }
 

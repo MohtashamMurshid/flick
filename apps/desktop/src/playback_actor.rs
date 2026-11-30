@@ -390,10 +390,26 @@ impl PlayerProxy {
         self.native.open(path, &from)
     }
 
-    /// Has AVFoundation draw the picture adjustment as Core Image filters,
-    /// or leaves it to libmpv with None; see `VideoAdjust::layer_filters`.
-    pub fn set_native_filters(&self, filters: Option<Vec<crate::video_adjust::LayerFilter>>) {
-        self.native.set_filters(filters);
+    /// Has AVFoundation draw the picture using layer geometry and Core Image.
+    pub fn set_native_picture(
+        &self,
+        geometry: crate::video_geometry::Geometry,
+        filters: Option<Vec<crate::video_adjust::LayerFilter>>,
+    ) {
+        self.native.set_picture(geometry, filters);
+    }
+
+    pub fn place_native_picture(&self, scale: f32) {
+        self.native.place(scale);
+    }
+
+    pub fn native_video_geometry(
+        &self,
+    ) -> Option<(
+        crate::video_geometry::VideoSize,
+        crate::video_geometry::Geometry,
+    )> {
+        self.native.video_geometry()
     }
 
     /// AVFoundation's player object while it plays the file.
@@ -454,22 +470,26 @@ impl PlayerProxy {
     }
 
     pub fn set_property(&self, name: &str, value: &str) -> Result<()> {
-        self.property(name, value, false)
+        self.property(name, value, false, false)
+    }
+
+    pub fn set_picture_property(&self, name: &str, value: &str) -> Result<()> {
+        self.property(name, value, false, true)
     }
 
     /// Best-effort styling/version compatibility. Native failures are logged
     /// with the property name; required user controls still use set_property.
     pub fn set_optional_property(&self, name: &str, value: &str) -> Result<()> {
-        self.property(name, value, true)
+        self.property(name, value, true, false)
     }
 
-    fn property(&self, name: &str, value: &str, optional: bool) -> Result<()> {
+    fn property(&self, name: &str, value: &str, optional: bool, picture: bool) -> Result<()> {
         ensure!(
             !name.is_empty() && !name.contains('\0') && !value.contains('\0'),
             "Invalid playback property"
         );
         // Mirror shared properties to libmpv so it is ready on handover.
-        if self.native.property(name, value) {
+        if self.native.property(name, value, picture) {
             return Ok(());
         }
         self.send(Work::Property(name.to_owned(), value.to_owned(), optional))
