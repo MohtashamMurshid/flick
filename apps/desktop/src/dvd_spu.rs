@@ -257,10 +257,10 @@ fn bgra(ycrcb: u32, alpha: u32) -> [u8; 4] {
     ]
 }
 
-fn palette(clut: &[u32; 16], colors: u32) -> [[u8; 4]; 4] {
+fn palette(clut: &[u32; 16], colors: u32, color: impl Fn(u32, u32) -> [u8; 4]) -> [[u8; 4]; 4] {
     std::array::from_fn(|index| {
         let shift = index * 4;
-        bgra(
+        color(
             clut[((colors >> (16 + shift)) & 15) as usize],
             (colors >> shift) & 15,
         )
@@ -312,6 +312,42 @@ impl Picture {
         size: (u32, u32),
         osd: Osd,
     ) -> Option<Overlay> {
+        self.draw(clut, highlight, size, osd, bgra)
+    }
+
+    pub fn indexed_size(&self) -> usize {
+        self.bitmap.pixels.len()
+    }
+
+    pub fn subtitle(&self, rgb: &[u32; 16], size: (u32, u32)) -> Option<Overlay> {
+        let (w, h) = (i32::try_from(size.0).ok()?, i32::try_from(size.1).ok()?);
+        self.draw(
+            rgb,
+            None,
+            size,
+            Osd {
+                w,
+                h,
+                ml: 0,
+                mr: 0,
+                mt: 0,
+                mb: 0,
+            },
+            |rgb, alpha| {
+                let channel = |shift: u32| ((((rgb >> shift) & 255) * alpha + 7) / 15) as u8;
+                [channel(0), channel(8), channel(16), (alpha * 17) as u8]
+            },
+        )
+    }
+
+    fn draw(
+        &self,
+        clut: &[u32; 16],
+        highlight: Option<Highlight>,
+        size: (u32, u32),
+        osd: Osd,
+        color: impl Fn(u32, u32) -> [u8; 4] + Copy,
+    ) -> Option<Overlay> {
         let rect = self.bitmap.rect;
         let (video_w, video_h) = osd.video();
         if video_w <= 0 || video_h <= 0 || size.0 == 0 || size.1 == 0 {
@@ -330,8 +366,8 @@ impl Picture {
         if width <= 0 || height <= 0 {
             return None;
         }
-        let base = palette(clut, self.colors);
-        let selected = highlight.map(|h| (h.rect, palette(clut, h.colors)));
+        let base = palette(clut, self.colors, color);
+        let selected = highlight.map(|h| (h.rect, palette(clut, h.colors, color)));
         let (source_w, source_h) = rect.size();
         let mut bytes = Vec::with_capacity(width as usize * height as usize * 4);
         for row in y..y + height {
@@ -344,7 +380,7 @@ impl Picture {
                 .map(|line| {
                     line.columns
                         .iter()
-                        .map(|&(x, colors)| (x, palette(clut, colors)))
+                        .map(|&(x, colors)| (x, palette(clut, colors, color)))
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
@@ -403,6 +439,21 @@ mod tests {
         assert!(changes[1].picture.is_none());
         assert!(decode(&packet[..34]).is_none());
         assert_eq!(decode_rle(&[0x12, 0, 0x45], [0, 0], 20, 1), None);
+    }
+
+    #[test]
+    fn vobsub_uses_the_idx_rgb_palette_with_dvd_alpha() {
+        let mut bytes = packet();
+        bytes[16] = 0x0f;
+        bytes[17] = 0x80;
+        let changes = decode(&bytes).unwrap();
+        let picture = changes[0].picture.as_ref().unwrap();
+        let mut palette = [0; 16];
+        palette[1] = 0xff0000;
+        palette[2] = 0x0080ff;
+        let overlay = picture.subtitle(&palette, (720, 480)).unwrap();
+        assert_eq!(&overlay.bytes[..8], &[0, 0, 136, 136, 255, 128, 0, 255]);
+        assert!(changes[1].picture.is_none());
     }
 
     #[test]

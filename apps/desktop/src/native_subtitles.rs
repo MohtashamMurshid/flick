@@ -1,6 +1,9 @@
 //! Subtitle selection and work shared by both local AVPlayer inputs.
 
+pub mod bitmap;
 pub mod mov;
+pub mod pgs;
+pub mod vobsub;
 
 use crate::mkv_hls::{SubtitleScan, SubtitleTrack};
 use crate::playback::Track;
