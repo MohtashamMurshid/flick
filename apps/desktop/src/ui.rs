@@ -1786,6 +1786,7 @@ impl Flick {
                 .await;
             file.path = path;
             let _ = this.update_in(cx, |this, window, cx| {
+                file.path = known_form(&this.store.data, std::mem::take(&mut file.path));
                 if generation != this.open_generation
                     || (!was_removed && this.store.data.is_removed(&file.path))
                 {
@@ -5624,6 +5625,24 @@ impl Render for Flick {
             .children(self.tag_editor_layer(window, cx));
         self.window_frame(root.into_any_element(), window, cx)
     }
+}
+
+/// The form of a canonical path the library already knows. On Windows,
+/// canonicalize() adds the verbatim prefix (`\\?\D:\…`), which imported
+/// files carry but paths from elsewhere don't, so a file known by its plain
+/// path wasn't found by its canonical one: its title, position, and history
+/// were missed. Elsewhere the two forms are the same.
+fn known_form(store: &crate::store::Settings, canonical: PathBuf) -> PathBuf {
+    let known =
+        |path: &std::path::Path| store.video(path).is_some() || store.recent_file(path).is_some();
+    if known(&canonical) {
+        return canonical;
+    }
+    let plain = dunce::simplified(&canonical);
+    if plain != canonical.as_path() && known(plain) {
+        return plain.to_owned();
+    }
+    canonical
 }
 
 #[cfg(test)]

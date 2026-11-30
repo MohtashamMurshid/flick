@@ -2348,6 +2348,7 @@ dependencies = [
  "block2",
  "chrono",
  "directories",
+ "dunce",
  "flate2",
  "flick-cast",
  "flick-control",

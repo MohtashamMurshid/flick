@@ -43,6 +43,8 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [dependencies]
+# Windows paths without the verbatim prefix canonicalize() adds.
+dunce = "1.0.5"
 flick-cast.workspace = true
 flick-control.workspace = true
 flick-core.workspace = true
