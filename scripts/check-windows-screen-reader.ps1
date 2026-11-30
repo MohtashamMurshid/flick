@@ -135,6 +135,15 @@ function ConvertFrom-SpeechLine([string] $Line) {
     return ($parts -join ' ')
 }
 
+# A file another process still writes, such as NVDA's log, or '' if it
+# isn't there yet. [IO.File]::ReadAllText would refuse to share it.
+function Read-SharedText([string] $Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return '' }
+    $stream = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+    try { return (New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)).ReadToEnd() }
+    finally { $stream.Dispose() }
+}
+
 # New utterances in NVDA's log since the last call.
 function Read-Speech {
     $new = @()
@@ -283,8 +292,7 @@ try {
     $nvda = Start-Process -FilePath $nvdaExe -PassThru -ArgumentList @(
         '--minimal', '--log-level=12', "--log-file=`"$nvdaLog`"", "--config-path=`"$nvdaConfig`"")
     $deadline = (Get-Date).AddSeconds(90)
-    while (-not ((Test-Path -LiteralPath $nvdaLog) -and
-            ([System.IO.File]::ReadAllText($nvdaLog) -match 'NVDA initialized'))) {
+    while (-not ((Read-SharedText $nvdaLog) -match 'NVDA initialized')) {
         if ($nvda.HasExited) { throw ("NVDA exited with status $($nvda.ExitCode).") }
         if ((Get-Date) -gt $deadline) { throw ('NVDA did not start in 90 s.') }
         Start-Sleep -Milliseconds 500
@@ -401,7 +409,7 @@ finally {
     $script:heard | ForEach-Object { Write-Host $_ }
     if ($status -ne 0 -and (Test-Path -LiteralPath $nvdaLog)) {
         Write-Host "--- end of NVDA's log"
-        Get-Content -LiteralPath $nvdaLog -Tail 150 -Encoding UTF8 | Write-Host
+        (Read-SharedText $nvdaLog) -split "`r?`n" | Select-Object -Last 150 | Write-Host
     }
     $logs = Join-Path $work 'flick\data\logs'
     if (Test-Path -LiteralPath $logs) {

@@ -43,7 +43,7 @@ On the Mac mini (Apple M6, macOS 27.2, screen locked), branch `t3/screen-readers
   - **Checks of the scripts.**
     - actionlint 1.7.12 (with shellcheck 0.11.0) passed on the workflow, and `python3 -m py_compile` passed on the Orca script.
     - PowerShell 7.4.6 (osx-arm64, checked against its `hashes.sha256`, downloaded into its own folder and deleted afterwards) parsed the NVDA script and the step's inline script.
-    - The NVDA script's log functions ran under it against a made-up NVDA log: header lines, speech commands in the list, a string with an apostrophe, and a last line written in two parts. Its C# key helper compiled.
+    - The NVDA script's log functions ran under it against a made-up NVDA log: header lines, speech commands in the list, a string with an apostrophe, and a last line written in two parts. Its C# key helper compiled. The log is read with shared access because NVDA keeps it open for writing, which `[IO.File]::ReadAllText` would refuse on Windows; macOS doesn't enforce sharing, so that part is untested.
     - The Orca script's driving ran against a fake `xdotool` that models Flick's focus order and Orca's log lines. It passed in 41 s. With page announcements missing it failed with "Orca didn't say the page change to Settings", and with role names missing, "Tabbing through Flick, Orca never read a button by name and role" after 60 presses.
 - **What CI must show.** The step log, and `transcript.txt` in the `linux-orca` and `windows-nvda` artifacts, list each key and what was said. The checks accept any wording that contains these, and the wording below follows Orca's and NVDA's source, not a run:
   - After the window comes forward, an utterance starting with "Flick": Orca's "Flick frame", or NVDA's window title.

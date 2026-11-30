@@ -87,15 +87,16 @@ class Speech:
 
     def poll(self):
         try:
-            with open(self.path, encoding="utf-8", errors="replace") as log:
+            with open(self.path, "rb") as log:
                 log.seek(self.offset)
-                text = log.read()
+                data = log.read()
         except FileNotFoundError:
             return []
         # Keep a partly written last line for the next poll.
-        end = text.rfind("\n") + 1
-        self.offset += len(text[:end].encode("utf-8"))
-        new = [said for said in map(utterance, text[:end].splitlines()) if said]
+        end = data.rfind(b"\n") + 1
+        self.offset += end
+        lines = data[:end].decode("utf-8", errors="replace").splitlines()
+        new = [said for said in map(utterance, lines) if said]
         self.heard.extend(new)
         return new
 
