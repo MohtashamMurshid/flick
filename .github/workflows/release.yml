@@ -204,7 +204,16 @@ jobs:
           toolchain: 1.99.0
 
       - name: Install FFmpeg for the test video
-        run: choco install ffmpeg --no-progress -y
+        # Chocolatey's feed sometimes times out (504); try three times.
+        shell: pwsh
+        run: |
+          foreach ($attempt in 1..3) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE -eq 0 -and (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { exit 0 }
+            Write-Host "Attempt $attempt failed; retrying in 20 s"
+            Start-Sleep -Seconds 20
+          }
+          exit 1
 
       - name: Generate a test video
         shell: bash

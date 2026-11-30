@@ -4,6 +4,9 @@
 //! remuxing to the requested segments. The file descriptor, random URL and
 //! cache live only as long as the player item.
 
+// Only macOS plays through it; elsewhere it is built for its tests.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 mod codecs;
 mod matroska;
 mod mp4;

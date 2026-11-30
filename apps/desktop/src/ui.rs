@@ -87,6 +87,17 @@ enum StreamInput {
     Capture(String, crate::capture_mac::Device),
 }
 
+impl StreamInput {
+    /// The address libmpv opens.
+    fn url(&self) -> &String {
+        match self {
+            Self::Url(url) => url,
+            #[cfg(target_os = "macos")]
+            Self::Capture(url, _) => url,
+        }
+    }
+}
+
 /// Sets network properties before a load: the bearer header and cache
 /// tuning for a remote video, or no header and libmpv's defaults for local
 /// files, so nothing carries over from an earlier remote load.
@@ -1968,11 +1979,7 @@ impl Flick {
         if self.quitting {
             return false;
         }
-        let url = match &input {
-            StreamInput::Url(url) => url,
-            #[cfg(target_os = "macos")]
-            StreamInput::Capture(url, _) => url,
-        };
+        let url = input.url();
         // Opens still on their way, local or remote, must not replace this.
         self.open_generation = self.open_generation.wrapping_add(1);
         self.pending_open = None;
