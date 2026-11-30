@@ -12,6 +12,13 @@
 //! PCI and subpicture display updates are queued against the VOBU clock.
 //! Button commands use the PCI associated with the displayed picture, even
 //! if libmpv has read ahead. SPU packets are decoded alongside the byte feed.
+//!
+//! The disc's commands choose its audio and subpicture streams. libdvdnav
+//! reports physical stream numbers: audio stream n is MPEG-PS substream
+//! 0x80 + n (AC-3; 0x88 DTS, 0xa0 LPCM), which libmpv reports as the
+//! track's `src-id`, and subpicture stream n is substream 0x20 + n, which
+//! Flick decodes itself. A stream chosen in Flick's menu goes back to
+//! libdvdnav, which maps it to the disc's logical stream number.
 
 use crate::dvd_spu::{self, Highlight, Picture, Rect};
 use crate::playback::{MediaStream, StreamOpener};
@@ -46,6 +53,9 @@ const DVDNAV_STOP: i32 = 8;
 const DVDNAV_SPU_CLUT_CHANGE: i32 = 10;
 const DVDNAV_HOP_CHANNEL: i32 = 12;
 const DVDNAV_WAIT: i32 = 13;
+/// `dvdnav_stream_type_t`.
+const DVD_SUBTITLE_STREAM: i32 = 0;
+const DVD_AUDIO_STREAM: i32 = 1;
 
 // ABI checked against libdvdnav 7.0.0 and libdvdread 7.1.1 headers. Their
 // PCI structures are packed. Pass button bitfields back to C unchanged.
@@ -147,10 +157,14 @@ type WithPci = unsafe extern "C" fn(Handle, *mut Pci) -> Status;
 type WithPoint = unsafe extern "C" fn(Handle, *mut Pci, i32, i32) -> Status;
 
 macro_rules! api {
-    ($($(#[$attr:meta])* $name:ident: $ty:ty),* $(,)?) => {
+    (
+        $($(#[$attr:meta])* $name:ident: $ty:ty),* $(,)?;
+        optional { $($optional:ident: $optional_ty:ty),* $(,)? }
+    ) => {
         #[allow(non_snake_case)] // Preserve libdvdnav's exported symbol spelling.
         struct Api {
             $($(#[$attr])* $name: $ty,)*
+            $($optional: Option<$optional_ty>,)*
             _library: Library,
         }
 
@@ -160,6 +174,15 @@ macro_rules! api {
                     $($(#[$attr])* $name: {
                         // SAFETY: names and signatures are from dvdnav.h.
                         unsafe { *library.get(concat!("dvdnav_", stringify!($name), "\0").as_bytes())? }
+                    },)*
+                    $($optional: {
+                        // SAFETY: as above; older libdvdnav lacks these.
+                        unsafe {
+                            library
+                                .get::<$optional_ty>(concat!("dvdnav_", stringify!($optional), "\0").as_bytes())
+                                .ok()
+                                .map(|symbol| *symbol)
+                        }
                     },)*
                     _library: library,
                 })
@@ -204,7 +227,18 @@ api! {
     time_search: unsafe extern "C" fn(Handle, u64) -> Status,
     is_domain_vts: unsafe extern "C" fn(Handle) -> i8,
     get_video_resolution: unsafe extern "C" fn(Handle, *mut u32, *mut u32) -> Status,
-    err_to_string: unsafe extern "C" fn(Handle) -> *const c_char,
+    err_to_string: unsafe extern "C" fn(Handle) -> *const c_char;
+    optional {
+        // Despite their names, these two map a logical stream number to
+        // its physical stream in the current program chain.
+        get_audio_logical_stream: unsafe extern "C" fn(Handle, u8) -> i8,
+        get_spu_logical_stream: unsafe extern "C" fn(Handle, u8) -> i8,
+        audio_stream_to_lang: unsafe extern "C" fn(Handle, u8) -> u16,
+        spu_stream_to_lang: unsafe extern "C" fn(Handle, u8) -> u16,
+        // libdvdnav 7.0 and later: take a logical stream number.
+        set_active_stream: unsafe extern "C" fn(Handle, u8, i32) -> Status,
+        toggle_spu_stream: unsafe extern "C" fn(Handle, u8) -> Status,
+    }
 }
 
 impl Api {
@@ -250,6 +284,35 @@ impl Api {
         }
         None
     }
+}
+
+/// One of the disc's audio or subpicture streams in the playing title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscStream {
+    pub physical: u8,
+    /// ISO 639-1, from the disc; empty when it names none.
+    pub language: String,
+}
+
+/// The playing title's streams, and the subpicture stream shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Streams {
+    pub audio: Arc<[DiscStream]>,
+    pub subpictures: Arc<[DiscStream]>,
+    /// The physical subpicture stream shown, if any. A hidden stream still
+    /// shows its forced subpictures, as on a DVD player.
+    pub subpicture: Option<u8>,
+}
+
+fn language(code: u16) -> String {
+    let [first, second] = code.to_be_bytes();
+    if code == 0xffff || !first.is_ascii_alphabetic() || !second.is_ascii_alphabetic() {
+        return String::new();
+    }
+    [first, second]
+        .iter()
+        .map(|&byte| char::from(byte).to_ascii_lowercase())
+        .collect()
 }
 
 #[derive(Debug)]
@@ -431,6 +494,92 @@ impl Vm {
         ))
     }
 
+    /// The playing title's audio and subpicture streams, by physical
+    /// number, from its program chain and its title set's attributes.
+    /// Menus have none to choose from.
+    fn streams(&self) -> (Vec<DiscStream>, Vec<DiscStream>) {
+        let api = self.api;
+        let handle = self.handle.as_ptr();
+        // SAFETY: the VM is live on its owner thread.
+        let (true, Some(audio), Some(subpicture)) = (
+            unsafe { (api.is_domain_vts)(handle) } == 1,
+            api.get_audio_logical_stream,
+            api.get_spu_logical_stream,
+        ) else {
+            return Default::default();
+        };
+        type Physical = unsafe extern "C" fn(Handle, u8) -> i8;
+        type Language = Option<unsafe extern "C" fn(Handle, u8) -> u16>;
+        let list = |count: u8, physical: Physical, code: Language| {
+            let mut streams = Vec::<DiscStream>::new();
+            for logical in 0..count {
+                // SAFETY: logical numbers past the PGC's streams return -1.
+                let Ok(physical) = u8::try_from(unsafe { physical(handle, logical) }) else {
+                    continue;
+                };
+                if streams.iter().all(|stream| stream.physical != physical) {
+                    let language = code.map_or_else(String::new, |code| {
+                        // SAFETY: as above; 0xffff when it names none.
+                        language(unsafe { code(handle, logical) })
+                    });
+                    streams.push(DiscStream { physical, language });
+                }
+            }
+            streams
+        };
+        (
+            list(8, audio, api.audio_stream_to_lang),
+            list(32, subpicture, api.spu_stream_to_lang),
+        )
+    }
+
+    /// The logical stream whose physical stream is `physical`.
+    fn logical(
+        &self,
+        count: u8,
+        find: Option<unsafe extern "C" fn(Handle, u8) -> i8>,
+        physical: u8,
+    ) -> Result<u8> {
+        let find = find.context("This libdvdnav can't choose streams")?;
+        (0..count)
+            // SAFETY: the VM is live on its owner thread.
+            .find(|&logical| unsafe { find(self.handle.as_ptr(), logical) } == physical as i8)
+            .with_context(|| format!("The title has no stream {physical}"))
+    }
+
+    /// Makes physical audio stream `physical` the disc's choice, so its
+    /// commands see the stream the viewer chose.
+    fn select_audio(&self, physical: u8) -> Result<()> {
+        let logical = self.logical(8, self.api.get_audio_logical_stream, physical)?;
+        let set = self
+            .api
+            .set_active_stream
+            .context("This libdvdnav can't choose streams")?;
+        // SAFETY: as above; libdvdnav checks the number against the PGC.
+        self.check(unsafe { set(self.handle.as_ptr(), logical, DVD_AUDIO_STREAM) })
+    }
+
+    /// Shows physical subpicture stream `physical`, or hides subpictures
+    /// but forced ones.
+    fn select_subpicture(&self, physical: Option<u8>) -> Result<()> {
+        let handle = self.handle.as_ptr();
+        if let Some(physical) = physical {
+            let logical = self.logical(32, self.api.get_spu_logical_stream, physical)?;
+            let set = self
+                .api
+                .set_active_stream
+                .context("This libdvdnav can't choose streams")?;
+            // SAFETY: as above.
+            self.check(unsafe { set(handle, logical, DVD_SUBTITLE_STREAM) })?;
+        }
+        let toggle = self
+            .api
+            .toggle_spu_stream
+            .context("This libdvdnav can't choose streams")?;
+        // SAFETY: as above.
+        self.check(unsafe { toggle(handle, u8::from(physical.is_some())) })
+    }
+
     fn default_button(&self, mut pci: Pci) {
         if pci.buttons() > 0 && !(1..=i32::from(pci.buttons())).contains(&self.selected()) {
             // SAFETY: use button 1 only when the packet advertises buttons.
@@ -496,6 +645,10 @@ pub enum Command {
     Chapter(i32),
     Seek(f64),
     SkipStill,
+    /// The viewer chose this physical audio stream in Flick's menu.
+    Audio(u8),
+    /// The viewer chose this physical subpicture stream, or none.
+    Subpicture(Option<u8>),
 }
 
 #[derive(Clone, Copy)]
@@ -550,11 +703,19 @@ struct Segment {
     start_pts: u32,
     start_time: f64,
     marks: VecDeque<(u32, Mark)>,
-    spus: VecDeque<(u32, Option<Picture>)>,
+    spus: VecDeque<(u32, Option<Queued>)>,
     current: Mark,
-    picture: Option<Picture>,
+    picture: Option<Queued>,
     selection: i32,
     pressed: bool,
+}
+
+/// A decoded subpicture, and whether its stream was turned on when it was
+/// read. Forced subpictures, and menus', show either way.
+#[derive(Clone)]
+struct Queued {
+    picture: Picture,
+    on: bool,
 }
 
 impl Segment {
@@ -587,6 +748,7 @@ struct State {
     closed: bool,
     errors: VecDeque<String>,
     first_error: Option<String>,
+    streams: Streams,
 }
 
 #[derive(Default)]
@@ -633,6 +795,7 @@ pub struct Presentation {
     pub holding: bool,
     pub terminal: bool,
     pub audio: Option<i32>,
+    pub streams: Streams,
 }
 
 impl Navigator {
@@ -706,6 +869,7 @@ impl Navigator {
 
     pub fn present(&self, id: u64, elapsed: f64, drained: bool) -> Option<Presentation> {
         let mut state = self.shared.lock();
+        let streams = state.streams.clone();
         let segment = state.segment.as_mut().filter(|s| s.id == id)?;
         let offset = ((elapsed.max(0.) + 0.035) * TICKS) as u32;
         while segment
@@ -728,13 +892,17 @@ impl Navigator {
         }
         let mark = segment.current;
         let buttons = mark.pci.buttons();
-        let picture = segment.picture.clone().map(|picture| Subpicture {
-            picture,
-            clut: mark.clut,
-            highlight: (buttons > 0)
-                .then(|| highlight(mark.pci, segment.selection, segment.pressed))
-                .flatten(),
-        });
+        let picture = segment
+            .picture
+            .as_ref()
+            .filter(|queued| queued.on || queued.picture.forced || buttons > 0)
+            .map(|queued| Subpicture {
+                picture: queued.picture.clone(),
+                clut: mark.clut,
+                highlight: (buttons > 0)
+                    .then(|| highlight(mark.pci, segment.selection, segment.pressed))
+                    .flatten(),
+            });
         Some(Presentation {
             info: Info {
                 titles: self.titles.clone(),
@@ -748,6 +916,7 @@ impl Navigator {
             holding: segment.boundary == Boundary::Still,
             terminal: segment.boundary == Boundary::End,
             audio: mark.audio,
+            streams,
         })
     }
 
@@ -932,24 +1101,16 @@ impl Worker {
                 DVDNAV_BLOCK_OK => self.write(&block),
                 DVDNAV_SPU_STREAM_CHANGE => {
                     let event: SpuStreamEvent = block.event(len)?;
+                    // Bit 7 hides the stream but its forced subpictures.
                     let stream = (event.wide >= 0).then_some((event.wide & 31) as u8);
-                    let mode = event.wide & 0x80 == 0;
-                    if (stream, mode) != (self.spu.stream, self.spu.enabled) {
-                        self.spu = SpuAssembler {
-                            stream,
-                            enabled: mode,
-                            ..SpuAssembler::default()
-                        };
-                        if let Some(s) = &mut self.shared.lock().segment
-                            && let Some(pts) = self.last_end
-                        {
-                            put_spu(s, pts, None);
-                        }
-                    }
+                    tracing::debug!(wide = event.wide, "DVD subpicture stream");
+                    self.show_subpicture(stream, event.wide & 0x80 == 0);
                 }
                 DVDNAV_AUDIO_STREAM_CHANGE => {
                     let event: AudioStreamEvent = block.event(len)?;
+                    tracing::debug!(physical = event.physical, "DVD audio stream");
                     self.audio = (0..8).contains(&event.physical).then_some(event.physical);
+                    self.publish_streams();
                 }
                 DVDNAV_SPU_CLUT_CHANGE => self.clut = block.event(len)?,
                 DVDNAV_STILL_FRAME => {
@@ -973,6 +1134,70 @@ impl Worker {
         Ok(())
     }
 
+    /// Decodes subpicture stream `stream` from what is read next, showing
+    /// all of it when `enabled` and otherwise only its forced subpictures.
+    fn show_subpicture(&mut self, stream: Option<u8>, enabled: bool) {
+        let switched = stream != self.spu.stream;
+        let hidden = self.spu.enabled && !enabled;
+        if switched {
+            self.spu = SpuAssembler {
+                stream,
+                enabled,
+                ..SpuAssembler::default()
+            };
+        } else {
+            self.spu.enabled = enabled;
+        }
+        if (switched || hidden)
+            && let Some(s) = &mut self.shared.lock().segment
+            && let Some(pts) = self.last_end
+        {
+            put_spu(s, pts, None);
+        }
+        self.publish_streams();
+    }
+
+    /// The viewer's choice of subpicture stream, or none, which shows at
+    /// once: libmpv has buffered what was read, and its subpictures are
+    /// queued here already.
+    fn choose_subpicture(&mut self, physical: Option<u8>) {
+        let stream = physical.or(self.spu.stream);
+        let on = physical.is_some();
+        if stream != self.spu.stream {
+            self.show_subpicture(stream, on);
+            // The other stream's: the chosen one shows from what is read next.
+            if let Some(s) = &mut self.shared.lock().segment {
+                s.spus.clear();
+                s.picture = None;
+            }
+            return;
+        }
+        self.spu.enabled = on;
+        if let Some(s) = &mut self.shared.lock().segment {
+            for queued in s.spus.iter_mut().filter_map(|(_, queued)| queued.as_mut()) {
+                queued.on = on;
+            }
+            if let Some(queued) = &mut s.picture {
+                queued.on = on;
+            }
+        }
+        self.publish_streams();
+    }
+
+    fn publish_streams(&self) {
+        let (audio, subpictures) = self.vm.streams();
+        let streams = Streams {
+            audio: audio.into(),
+            subpictures: subpictures.into(),
+            subpicture: self.spu.stream.filter(|_| self.spu.enabled),
+        };
+        let mut state = self.shared.lock();
+        if state.streams != streams {
+            tracing::debug!(?streams, "DVD streams");
+            state.streams = streams;
+        }
+    }
+
     fn nav(&mut self, mark: Mark) -> bool {
         let start = mark.pci.general.start;
         let end = mark.pci.general.end;
@@ -993,8 +1218,13 @@ impl Worker {
         self.last_end = (start != 0 || end != 0).then_some(end);
         self.vm.default_button(mark.pci);
         let selection = self.vm.selected();
+        let new_segment = self.discontinuity || self.shared.lock().segment.is_none();
+        if new_segment {
+            // A new program chain can have other streams.
+            self.publish_streams();
+        }
         let mut state = self.shared.lock();
-        if self.discontinuity || state.segment.is_none() {
+        if new_segment {
             static NEXT_SEGMENT: AtomicU64 = AtomicU64::new(1);
             let id = NEXT_SEGMENT.fetch_add(1, Ordering::Relaxed);
             state.segment = Some(Segment::new(id, mark, selection));
@@ -1138,6 +1368,25 @@ impl Worker {
                     }
                 })
             }
+            // The viewer's choice plays either way: libmpv decodes the audio
+            // and Flick the subpictures. Telling libdvdnav keeps the disc's
+            // commands in step; an older libdvdnav can't be told.
+            Input::Command(Command::Audio(physical), _) => {
+                if let Err(error) = self.vm.select_audio(physical) {
+                    tracing::info!(%error, physical, "libdvdnav kept its audio stream");
+                }
+                // Marks carry it from now on.
+                self.audio = Some(i32::from(physical));
+                self.publish_streams();
+                Ok(())
+            }
+            Input::Command(Command::Subpicture(physical), _) => {
+                if let Err(error) = self.vm.select_subpicture(physical) {
+                    tracing::info!(%error, ?physical, "libdvdnav kept its subpictures");
+                }
+                self.choose_subpicture(physical);
+                Ok(())
+            }
             Input::Command(command, title) => {
                 // SAFETY: the VM is live and only used by this worker.
                 let status = unsafe {
@@ -1150,6 +1399,7 @@ impl Worker {
                             (self.vm.api.time_search)(handle, (time * TICKS) as u64)
                         }
                         Command::SkipStill => (self.vm.api.still_skip)(handle),
+                        Command::Audio(_) | Command::Subpicture(_) => unreachable!(),
                     }
                 };
                 self.vm.check(status).map(|()| {
@@ -1241,8 +1491,9 @@ impl SpuAssembler {
         }
         if let Some(changes) = dvd_spu::decode(&self.bytes) {
             for change in changes {
-                let picture = change.picture.filter(|picture| {
-                    self.enabled || picture.forced || segment.current.pci.buttons() > 0
+                let picture = change.picture.map(|picture| Queued {
+                    picture,
+                    on: self.enabled,
                 });
                 put_spu(segment, pts.wrapping_add(change.ticks), picture);
             }
@@ -1251,7 +1502,7 @@ impl SpuAssembler {
     }
 }
 
-fn put_spu(segment: &mut Segment, pts: u32, picture: Option<Picture>) {
+fn put_spu(segment: &mut Segment, pts: u32, picture: Option<Queued>) {
     // A menu SPU can be authored a few ticks ahead of the first video, or
     // begin just before it. Signed wrapping preserves either near a PTS wrap.
     let at = (pts.wrapping_sub(segment.start_pts) as i32).max(0) as u32;
@@ -1286,7 +1537,7 @@ pub(crate) mod tests {
         while stream.read(&mut block)? != 0 {}
         let menu = disc.present(segment, 1., true).context("No presentation")?;
         ensure!(
-            menu.info.title == 0 && menu.info.buttons == 3,
+            menu.info.title == 0 && menu.info.buttons == 4,
             "Expected fixture menu, got {:?}",
             menu.info
         );
@@ -1356,9 +1607,93 @@ pub(crate) mod tests {
             .info;
         assert_eq!((info.title, info.chapter), (1, 2));
         println!(
-            "DVD backend: three buttons; Extras → title 2; mouse → chapter 2; Root/Title menu and explicit title/chapter choices"
+            "DVD backend: four buttons; Extras → title 2; mouse → chapter 2; Root/Title menu and explicit title/chapter choices"
         );
         Ok(())
+    }
+
+    /// Reads `segment` as libmpv would until `wants` holds for what it
+    /// presents after everything read so far.
+    fn read_until(
+        disc: &Navigator,
+        stream: &mut dyn crate::playback::MediaStream,
+        segment: u64,
+        wants: impl Fn(&Presentation) -> bool,
+    ) -> Result<Presentation> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut block = [0; SECTOR];
+        loop {
+            let presentation = disc
+                .present(segment, 1000., false)
+                .context("Segment ended")?;
+            if wants(&presentation) {
+                return Ok(presentation);
+            }
+            ensure!(Instant::now() < deadline, "Timed out reading the title");
+            if stream.read(&mut block)? == 0 {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires libdvdnav and FLICK_TEST_DVD"]
+    fn real_dvd_navigator_follows_the_menus_stream_commands() -> Result<()> {
+        let disc = fixture()?;
+        let menu = read_menu_segment(&disc, None).context("First-play menu")?;
+        // Down from Play to Audio 2: audio=1; subtitle=64; jump title 1.
+        disc.button(ButtonInput::Down, menu);
+        disc.button(ButtonInput::Activate, menu);
+        let title = wait_segment(&disc, Some(menu)).context("Activate Audio 2")?;
+        let mut stream = disc.opener()(&format!("{PROTOCOL}://{title}"))?;
+        let shown = read_until(&disc, stream.as_mut(), title, |presentation| {
+            presentation.audio == Some(1) && presentation.streams.subpicture == Some(0)
+        })
+        .context("Audio 2 and subtitles")?;
+        assert_eq!(shown.info.title, 1);
+        let language = |streams: &[DiscStream]| {
+            streams
+                .iter()
+                .map(|stream| (stream.physical, stream.language.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            language(&shown.streams.audio),
+            [(0, "en".into()), (1, "ja".into())]
+        );
+        assert_eq!(language(&shown.streams.subpictures), [(0, "en".into())]);
+
+        // Choices in Flick's menu go to libdvdnav: subtitles off, then
+        // English, and libdvdnav's own events agree.
+        disc.command(Command::Subpicture(None), 1);
+        read_until(&disc, stream.as_mut(), title, |presentation| {
+            presentation.streams.subpicture.is_none()
+        })
+        .context("Subtitles off")?;
+        disc.command(Command::Audio(0), 1);
+        read_until(&disc, stream.as_mut(), title, |presentation| {
+            presentation.audio == Some(0)
+        })
+        .context("English")?;
+        disc.command(Command::Subpicture(Some(0)), 1);
+        let back = read_until(&disc, stream.as_mut(), title, |presentation| {
+            presentation.streams.subpicture == Some(0)
+        })
+        .context("Subtitles on")?;
+        assert_eq!(back.audio, Some(0), "English stays");
+        println!(
+            "DVD streams: Audio 2 chose physical audio 1 and showed subpicture 0 in title 1; \
+             Flick's subtitles-off, English, and subtitles-on choices went to libdvdnav"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reads_the_discs_language_codes() {
+        assert_eq!(language(u16::from_be_bytes(*b"en")), "en");
+        assert_eq!(language(u16::from_be_bytes(*b"JA")), "ja");
+        assert_eq!(language(0xffff), "");
+        assert_eq!(language(0), "");
     }
 
     #[test]

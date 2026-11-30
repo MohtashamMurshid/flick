@@ -1070,10 +1070,10 @@ fn run(
                                 )))
                             } else {
                                 let _ = player.command(&["stop"]);
-                                disc = Some(Disc::Bluray(bluray_player::Playback::new(
+                                disc = Some(Disc::Bluray(Box::new(bluray_player::Playback::new(
                                     navigator,
                                     bluray_protocol.clone(),
-                                )));
+                                ))));
                                 Ok(())
                             }
                         }
@@ -1130,6 +1130,10 @@ fn run(
                     if position_property(&name) {
                         seek_fence = None;
                     }
+                    let value = match &disc {
+                        Some(disc) => disc.choose_track(&player, &name, &value),
+                        None => value,
+                    };
                     let optional_property = optional.then_some(name.as_str());
                     match player.set_property_async(&name, &value) {
                         Ok(id) => {
@@ -1395,7 +1399,7 @@ fn run(
 /// The disc navigation that is playing: a DVD or a Blu-ray.
 enum Disc {
     Dvd(Box<dvd_player::Playback>),
-    Bluray(bluray_player::Playback),
+    Bluray(Box<bluray_player::Playback>),
 }
 
 impl Disc {
@@ -1431,6 +1435,18 @@ impl Disc {
         match self {
             Self::Dvd(dvd) => dvd.augment(snapshot),
             Self::Bluray(bluray) => bluray.augment(snapshot),
+        }
+    }
+
+    /// Passes a track the viewer chose to the disc. Returns the value for
+    /// libmpv's property.
+    fn choose_track(&self, player: &Player, name: &str, value: &str) -> String {
+        match self {
+            Self::Dvd(dvd) => dvd.choose_track(player, name, value),
+            Self::Bluray(bluray) => {
+                bluray.choose_track(player, name, value);
+                value.to_owned()
+            }
         }
     }
 

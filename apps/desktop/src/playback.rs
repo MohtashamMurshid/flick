@@ -128,6 +128,9 @@ pub struct Track {
     pub height: u32,
     /// A still picture attached to an audio file: cover art, not video.
     pub albumart: bool,
+    /// The demuxer's own ID (`src-id`): a transport stream PID, or an
+    /// MPEG program stream ID, which discs choose streams by.
+    pub source: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -1078,6 +1081,7 @@ fn parse_tracks(json: &str) -> Vec<Track> {
             width: track["demux-w"].as_u64().unwrap_or_default() as u32,
             height: track["demux-h"].as_u64().unwrap_or_default() as u32,
             albumart: track["albumart"].as_bool().unwrap_or(false),
+            source: track["src-id"].as_i64(),
         })
         .collect()
 }

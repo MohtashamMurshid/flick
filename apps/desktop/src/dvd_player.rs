@@ -1,9 +1,10 @@
 //! Bridges the DVD worker and libmpv on the player owner thread.
 
 use crate::{
+    bluray_player::{source_of, tracks},
     dvd_nav::{self, Info, Navigator, Presentation, Subpicture},
     dvd_spu::Osd,
-    playback::{Chapter, PlaybackSnapshot, Player, StreamOpener},
+    playback::{Chapter, PlaybackSnapshot, Player, StreamOpener, Track},
 };
 use anyhow::Result;
 use std::{
@@ -35,6 +36,16 @@ impl Protocol {
 }
 
 const OVERLAY: &str = "12";
+
+/// Flick decodes a DVD's subpictures itself and lists its subpicture
+/// streams as subtitle tracks with these ids, past any libmpv gives out.
+pub const SUBPICTURE_TRACK: i64 = 1 << 32;
+
+/// The physical subpicture stream of one of those track ids.
+fn subpicture_track(id: &str) -> Option<u8> {
+    let stream = id.parse::<i64>().ok()?.checked_sub(SUBPICTURE_TRACK)?;
+    u8::try_from(stream).ok().filter(|&stream| stream < 32)
+}
 
 #[derive(Clone)]
 pub struct View {
@@ -122,11 +133,70 @@ impl Playback {
         Some(view)
     }
 
+    /// Tells the disc about a track the viewer chose in Flick's menu.
+    /// Returns the value to give libmpv: a subpicture stream is Flick's to
+    /// draw, so libmpv shows no subtitle track for it.
+    pub fn choose_track(&self, player: &Player, name: &str, value: &str) -> String {
+        let title = self
+            .presentation
+            .as_ref()
+            .map_or(0, |presentation| presentation.info.title);
+        let subpicture = subpicture_track(value);
+        match name {
+            "aid" => {
+                if let Some(source) = source_of(&tracks(player), "audio", value) {
+                    self.disc
+                        .command(dvd_nav::Command::Audio((source & 7) as u8), title);
+                }
+            }
+            "sid" => {
+                // Another subtitle replaces the disc's, as one would in libmpv.
+                self.disc
+                    .command(dvd_nav::Command::Subpicture(subpicture), title);
+                if subpicture.is_some() {
+                    return "no".into();
+                }
+            }
+            "secondary-sid" if subpicture.is_some() => return "no".into(),
+            _ => {}
+        }
+        value.to_owned()
+    }
+
     pub fn augment(&self, snapshot: &mut PlaybackSnapshot) {
         if let Some(presentation) = &self.presentation {
             snapshot
                 .tracks
                 .retain(|track| track.kind != "sub" || track.external_path.is_some());
+            let streams = &presentation.streams;
+            // MPEG program streams name no languages; the disc does.
+            for track in &mut snapshot.tracks {
+                if track.kind == "audio"
+                    && track.language.is_empty()
+                    && let Some(source) = track.source
+                    && let Some(stream) = streams
+                        .audio
+                        .iter()
+                        .find(|stream| i64::from(stream.physical) == source & 7)
+                {
+                    track.language = stream.language.clone();
+                }
+            }
+            snapshot
+                .tracks
+                .extend(streams.subpictures.iter().map(|stream| Track {
+                    id: SUBPICTURE_TRACK + i64::from(stream.physical),
+                    kind: "sub".into(),
+                    title: if stream.language.is_empty() {
+                        crate::i18n::trf("Track {0}", &[&(stream.physical + 1)])
+                    } else {
+                        String::new()
+                    },
+                    language: stream.language.clone(),
+                    selected: streams.subpicture == Some(stream.physical),
+                    codec: Some("dvd_subtitle".into()),
+                    ..Track::default()
+                }));
             snapshot.eof &= presentation.terminal;
             snapshot.position = presentation.position;
             if let Some(title) = presentation.info.title_info() {
@@ -362,7 +432,7 @@ mod tests {
         let mut dvd = Playback::new(disc.clone(), protocol);
 
         let (menu, play) = wait_picture(&mut dvd, &player, |view, frame, _, _| {
-            view.info.buttons == 3 && highlight(frame, 120, 301) && !highlight(frame, 335, 301)
+            view.info.buttons == 4 && highlight(frame, 120, 301) && !highlight(frame, 335, 301)
         })?;
         let output = std::env::var_os("FLICK_TEST_DVD_PICTURES").map(std::path::PathBuf::from);
         if let Some(output) = &output {
@@ -441,10 +511,155 @@ mod tests {
             view.info.title == 2 && snapshot.position >= 3.2 && !overlay
         })?;
         wait_picture(&mut dvd, &player, |view, frame, _, _| {
-            view.info.buttons == 3 && highlight(frame, 120, 301)
+            view.info.buttons == 4 && highlight(frame, 120, 301)
         })?;
         println!(
             "libmpv: three moving highlights; Extras played with 48 kHz audio and a timed DVD subpicture, then returned to the menu"
+        );
+        Ok(())
+    }
+
+    fn audio_source(player: &Player) -> Option<String> {
+        player.diagnostic_property("current-tracks/audio/src-id")
+    }
+
+    /// The fixture's title 1 subtitle: its black box, left of the text,
+    /// over the test pattern's yellow bar, at 800 x 600.
+    fn subpicture_shown(frame: &VideoFrame) -> bool {
+        [(272, 446), (272, 470)].into_iter().all(|(x, y)| {
+            let at = (y * frame.width as usize + x) * 4;
+            let [b, g, r, _] = frame.pixels[at..at + 4].try_into().unwrap();
+            r < 60 && g < 60 && b < 60
+        })
+    }
+
+    #[test]
+    #[ignore = "requires libdvdnav, libmpv and FLICK_TEST_DVD"]
+    fn real_dvd_libmpv_follows_the_discs_audio_and_subpictures() -> Result<()> {
+        let disc = Arc::new(fixture()?);
+        let protocol = Arc::new(Protocol::default());
+        let player = Player::new()?;
+        player.register_protocol(dvd_nav::PROTOCOL, protocol.opener())?;
+        let mut dvd = Playback::new(disc.clone(), protocol);
+        let output = std::env::var_os("FLICK_TEST_DVD_PICTURES").map(std::path::PathBuf::from);
+        if let Some(output) = &output {
+            std::fs::create_dir_all(output)?;
+        }
+
+        // Down from Play to Audio 2, whose commands choose audio stream 1,
+        // turn on subpicture stream 0, and play title 1.
+        let (menu, _) = wait_picture(&mut dvd, &player, |view, frame, _, _| {
+            view.info.buttons == 4 && highlight(frame, 120, 301)
+        })?;
+        disc.button(ButtonInput::Down, menu.segment);
+        wait_picture(&mut dvd, &player, |view, frame, _, _| {
+            view.segment == menu.segment
+                && highlight(frame, 335, 398)
+                && !highlight(frame, 120, 301)
+        })
+        .context("Audio 2 selected")?;
+        disc.button(ButtonInput::Activate, menu.segment);
+        let (_, frame) = wait_picture(&mut dvd, &player, |view, frame, snapshot, overlay| {
+            view.info.title == 1
+                && snapshot.position >= 1.
+                && overlay
+                && subpicture_shown(frame)
+                && audio_source(&player).as_deref() == Some("129")
+        })
+        .context("Title 1 with audio 2 and subtitles")?;
+        let mut snapshot = player.cached_snapshot();
+        dvd.augment(&mut snapshot);
+        let subtitles = snapshot
+            .tracks
+            .iter()
+            .filter(|track| track.kind == "sub")
+            .collect::<Vec<_>>();
+        assert_eq!(subtitles.len(), 1, "{subtitles:?}");
+        assert_eq!(
+            (subtitles[0].id, subtitles[0].language.as_str()),
+            (SUBPICTURE_TRACK, "en")
+        );
+        assert!(subtitles[0].selected);
+        let mut audio = snapshot
+            .tracks
+            .iter()
+            .filter(|track| track.kind == "audio")
+            .map(|track| (track.source, track.language.as_str(), track.selected))
+            .collect::<Vec<_>>();
+        audio.sort();
+        assert_eq!(
+            audio,
+            [(Some(0x80), "en", false), (Some(0x81), "ja", true)],
+            "the disc names the program stream's languages"
+        );
+        if let Some(output) = &output {
+            save_frame(&frame, &output.join("title-1-audio-2-subtitles.png"))?;
+            let window = output.join("title-1-subtitles-window.png");
+            player.command(&[
+                "screenshot-to-file",
+                window.to_str().context("Invalid screenshot path")?,
+                "window",
+            ])?;
+        }
+
+        // Flick's menu: subtitles off, back on, then English audio.
+        assert_eq!(dvd.choose_track(&player, "sid", "no"), "no");
+        player.set_property("sid", "no")?;
+        wait_picture(&mut dvd, &player, |view, _, snapshot, overlay| {
+            view.info.title == 1 && (0.6..5.).contains(&snapshot.position) && !overlay
+        })
+        .context("Subtitles off")?;
+        // Each frame renders before the overlay changes, so skip one. Then
+        // none shows the subtitle for longer than the gaps between its
+        // lines.
+        wait_picture(&mut dvd, &player, |_, _, _, _| true)?;
+        let start = player.cached_snapshot().position;
+        let shown = std::cell::Cell::new(0);
+        let (_, frame) = wait_picture(&mut dvd, &player, |_, frame, snapshot, _| {
+            shown.set(shown.get() + usize::from(subpicture_shown(frame)));
+            snapshot.position >= start + 1.2
+        })?;
+        assert_eq!(shown.get(), 0, "frames with the subtitle turned off");
+        if let Some(output) = &output {
+            save_frame(&frame, &output.join("title-1-subtitles-off.png"))?;
+        }
+        let track = SUBPICTURE_TRACK.to_string();
+        assert_eq!(
+            dvd.choose_track(&player, "sid", &track),
+            "no",
+            "Flick draws it"
+        );
+        let (_, frame) = wait_picture(&mut dvd, &player, |view, frame, snapshot, overlay| {
+            view.info.title == 1
+                && (0.6..7.4).contains(&snapshot.position)
+                && overlay
+                && subpicture_shown(frame)
+        })
+        .context("Subtitles back on")?;
+        if let Some(output) = &output {
+            save_frame(&frame, &output.join("title-1-subtitles-on-again.png"))?;
+        }
+        let english = tracks(&player)
+            .iter()
+            .find(|track| track["type"] == "audio" && track["src-id"].as_i64() == Some(0x80))
+            .and_then(|track| track["id"].as_i64())
+            .context("No English track")?
+            .to_string();
+        let value = dvd.choose_track(&player, "aid", &english);
+        player.set_property("aid", &value)?;
+        wait_picture(&mut dvd, &player, |view, _, _, _| {
+            view.info.title == 1 && audio_source(&player).as_deref() == Some("128")
+        })
+        .context("English")?;
+        // libdvdnav agrees, so the disc's next event keeps English.
+        let until = Instant::now() + Duration::from_millis(600);
+        while Instant::now() < until {
+            wait_picture(&mut dvd, &player, |_, _, _, _| true)?;
+        }
+        assert_eq!(audio_source(&player).as_deref(), Some("128"));
+        println!(
+            "libmpv: Audio 2 played title 1 with AC-3 0x81 and Flick drew subpicture stream 0; \
+             Flick's menu listed it in English, turned it off and on, and chose English 0x80"
         );
         Ok(())
     }
@@ -474,7 +689,7 @@ mod tests {
                 && generation == proxy.frame_generation()
                 && frame.picture
             {
-                if view.info.buttons == 3 && highlight(&frame, 120, 301) && menu.is_none() {
+                if view.info.buttons == 4 && highlight(&frame, 120, 301) && menu.is_none() {
                     menu = Some(generation);
                     assert!(
                         !proxy.snapshot().eof,

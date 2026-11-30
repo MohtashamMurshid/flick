@@ -14,13 +14,21 @@ specification, as libbluray 1.5's parsers read them:
 - ``CLIPINF``: clip, sequence, program, and EP-map information. The EP map
   lists every IDR picture, so libbluray can start a chapter on its own
   keyframe.
-- ``STREAM``: 192-byte BDAV packets. FFmpeg encodes H.264 and AC-3 as an
-  MPEG-TS, and this script adds the PAT and PMT before every keyframe, the
-  4-byte TP_extra_header, and an Interactive Graphics stream on PID
-  0x1400. The menu's always-on page has three buttons, "Play", "Chapter 2",
-  and "Extras", whose commands jump to title 1, set GPR 0 to 2 and jump to
-  title 1, and jump to title 2. Title 1 carries a pop-up page with "Top
-  Menu" and "Extras".
+- ``STREAM``: 192-byte BDAV packets. FFmpeg encodes H.264 and two AC-3
+  streams as an MPEG-TS: English on PID 0x1100 at the clip's tone, and
+  Japanese on 0x1101 an octave higher. This script adds the PAT and PMT
+  before every keyframe, the 4-byte TP_extra_header, and an Interactive
+  Graphics stream on PID 0x1400. The menu's always-on page has three
+  buttons, "Play", "Chapter 2", and "Extras", whose commands jump to title
+  1, set GPR 0 to 2 and jump to title 1, and jump to title 2. Below them,
+  "Audio 2" selects the second audio stream and stays on the menu, and
+  "Subtitles" turns the English subtitles on and plays title 1 (HDMV
+  SetStream commands). Title 1 carries a pop-up page with "Top Menu" and
+  "Extras". The titles carry a Presentation Graphics subtitle stream on PID
+  0x1200, "Disc subtitles" on a cyan box, with a display set after every
+  keyframe so a chapter shows it too. Playing the disc in English leaves
+  the English subtitles off, as libbluray does when the audio is in the
+  same language.
 
 Requires FFmpeg with libx264, the AC-3 encoder, and drawtext; set FFMPEG to
 choose the binary. On macOS, ``hdiutil`` also writes ``flick-test-bluray.iso``.
@@ -38,7 +46,9 @@ from pathlib import Path
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 WIDTH, HEIGHT, FPS = 1920, 1080, 24
 FRAME = 90000 // FPS  # 90 kHz ticks per frame
-VIDEO_PID, AUDIO_PID, IG_PID, PMT_PID = 0x1011, 0x1100, 0x1400, 0x0100
+VIDEO_PID, IG_PID, PG_PID, PMT_PID = 0x1011, 0x1400, 0x1200, 0x0100
+# Primary audio streams: PID, language, and tone relative to the clip's.
+AUDIO = [(0x1100, b"eng", 1), (0x1101, b"jpn", 2)]
 RECORDING_RATE = 6_000_000  # bytes per second, for arrival time stamps
 UNIT = 32  # source packets per 6144-byte aligned unit
 
@@ -46,6 +56,9 @@ UNIT = 32  # source packets per 6144-byte aligned unit
 WHITE, GREY = (255, 255, 255), (150, 160, 175)
 YELLOW, GREEN = (255, 202, 24), (51, 239, 155)
 PANEL = (16, 24, 40)
+# The subtitle's box, and where it is on the 1920 x 1080 picture.
+CYAN = (0, 200, 220)
+SUBTITLE = dict(x=560, y=960, w=800, h=100)
 
 
 class Bits:
@@ -126,6 +139,17 @@ def move(register, value):
     return command(2, 2, 0, imm2=1, set_option=1, dst=register, src=value)
 
 
+def set_stream(audio=None, subtitles=None):
+    """SetStream (hdmv_vm.c, _set_stream): the primary audio stream, and the
+    PG stream with its display flag, which every SetStream writes."""
+    dst = 0
+    if audio:
+        dst |= 0x80000000 | audio << 16
+    if subtitles:
+        dst |= 0x8000 | 0x4000 | subtitles
+    return command(2, 2, 1, imm1=1, imm2=1, set_option=1, dst=dst, src=0)
+
+
 # ---------------------------------------------------------------- index.bdmv
 
 
@@ -157,20 +181,24 @@ def stream_entry(pid):
     return length8(bytes([1]) + struct.pack(">H", pid) + bytes(6))
 
 
-def stn_table(ig):
-    body = struct.pack(">H8B", 0, 1, 1, 0, 1 if ig else 0, 0, 0, 0, 0) + bytes(4)
+def stn_table(ig, pg):
+    """Video, audio, PG, then IG, as mpls_parse.c reads them."""
+    body = struct.pack(">H8B", 0, 1, len(AUDIO), int(pg), int(ig), 0, 0, 0, 0) + bytes(4)
     body += stream_entry(VIDEO_PID) + length8(bytes([0x1B, 6 << 4 | 2, 0, 0]))
-    body += stream_entry(AUDIO_PID) + length8(bytes([0x81, 3 << 4 | 1]) + b"eng")
+    for pid, language, _ in AUDIO:
+        body += stream_entry(pid) + length8(bytes([0x81, 3 << 4 | 1]) + language)
+    if pg:
+        body += stream_entry(PG_PID) + length8(bytes([0x90]) + b"eng")
     if ig:
         body += stream_entry(IG_PID) + length8(bytes([0x91]) + b"eng")
     return length16(body)
 
 
-def playlist(clip, in_time, out_time, marks, still, ig):
+def playlist(clip, in_time, out_time, marks, still, ig, pg):
     """in_time, out_time, and marks are 45 kHz clip times."""
     app_info = length32(bytes([0, 1, 0, 0]) + bytes(8) + bytes(2))  # sequential
     item = clip.encode() + b"M2TS" + struct.pack(">HBII", 1, 0, in_time, out_time)
-    item += bytes(8) + bytes([0, still]) + struct.pack(">H", 0) + stn_table(ig)
+    item += bytes(8) + bytes([0, still]) + struct.pack(">H", 0) + stn_table(ig, pg)
     items = length32(struct.pack(">HHH", 0, 1, 0) + length16(item))
     mark_body = struct.pack(">H", len(marks))
     for time in marks:
@@ -188,7 +216,7 @@ def coding_info(data):
     return length8((data + bytes(12)).ljust(21, b"\0"))
 
 
-def clip_info(packets, in_time, out_time, entry_points, ig):
+def clip_info(packets, in_time, out_time, entry_points, ig, pg):
     clip = struct.pack(">HBBIII", 0, 1, 1, 0, RECORDING_RATE, packets) + bytes(128)
     clip += length16(b"\x80HDMV".ljust(30, b"\0"))
     clip = length32(clip)
@@ -196,8 +224,12 @@ def clip_info(packets, in_time, out_time, entry_points, ig):
         bytes([0, 1]) + struct.pack(">IBB", 0, 1, 0) + struct.pack(">HIII", VIDEO_PID, 0, in_time, out_time)
     )
     streams = struct.pack(">H", VIDEO_PID) + coding_info(bytes([0x1B, 6 << 4 | 2, 3 << 4, 0, 0]))
-    streams += struct.pack(">H", AUDIO_PID) + coding_info(bytes([0x81, 3 << 4 | 1]) + b"eng")
-    count = 2
+    for pid, language, _ in AUDIO:
+        streams += struct.pack(">H", pid) + coding_info(bytes([0x81, 3 << 4 | 1]) + language)
+    count = 1 + len(AUDIO)
+    if pg:
+        streams += struct.pack(">H", PG_PID) + coding_info(bytes([0x90]) + b"eng\0")
+        count += 1
     if ig:
         streams += struct.pack(">H", IG_PID) + coding_info(bytes([0x91]) + b"eng\0")
         count += 1
@@ -379,6 +411,48 @@ def graphics(buttons, popup, work):
     return segments
 
 
+# ------------------------------------------------- presentation graphics
+
+
+def subtitle_segments(work):
+    """A PG display set's palette and object: white text on a cyan box.
+    Returns a function of the composition number giving the display set,
+    in disc order: PCS, WDS, PDS, ODS, END (pg_decode.c, FFmpeg's
+    pgssubdec)."""
+    width, height = SUBTITLE["w"], SUBTITLE["h"]
+    mask = render_label("Disc subtitles", width, height, work)
+    levels = 4
+    # Entry 1 is the box; 2 to 5 blend the text's edges into it.
+    colors = [CYAN] + [
+        tuple(round(c + (255 - c) * level / levels) for c in CYAN) for level in range(1, levels + 1)
+    ]
+    palette = bytes([0, 0])
+    for index, color in enumerate(colors, start=1):
+        palette += bytes([index, *ycrcb(color, 255)])
+    pixels = bytes(
+        1 if alpha < 32 else 1 + min(levels, 1 + alpha * levels // 256) for alpha in mask
+    )
+    data = struct.pack(">HH", width, height) + rle(pixels, width)
+    ods = struct.pack(">HB", 0, 0) + bytes([0xC0]) + data_length(data) + data
+    assert len(ods) < 65000, "object needs fragmenting"
+    x, y = SUBTITLE["x"], SUBTITLE["y"]
+    window = bytes([1]) + struct.pack(">BHHHH", 0, x, y, width, height)
+
+    def display_set(composition):
+        # An epoch start each time, so a display set stands on its own.
+        pcs = struct.pack(">HHB", WIDTH, HEIGHT, 0x10) + struct.pack(">HB", composition, 0x80)
+        pcs += bytes([0, 0, 1]) + struct.pack(">HBBHH", 0, 0, 0, x, y)
+        return [
+            segment(0x16, pcs),
+            segment(0x17, window),
+            segment(0x14, palette),
+            segment(0x15, ods),
+            segment(0x80, b""),
+        ]
+
+    return display_set
+
+
 # ------------------------------------------------------------- transport
 
 
@@ -404,10 +478,13 @@ def pat(counter):
     return section_packet(0, section, counter)
 
 
-def pmt(counter, ig):
+def pmt(counter, ig, pg):
     info = bytes([0x05, 4]) + b"HDMV"
     streams = bytes([0x1B]) + struct.pack(">HH", 0xE000 | VIDEO_PID, 0xF000)
-    streams += bytes([0x81]) + struct.pack(">HH", 0xE000 | AUDIO_PID, 0xF000)
+    for pid, _, _ in AUDIO:
+        streams += bytes([0x81]) + struct.pack(">HH", 0xE000 | pid, 0xF000)
+    if pg:
+        streams += bytes([0x90]) + struct.pack(">HH", 0xE000 | PG_PID, 0xF000)
     if ig:
         streams += bytes([0x91]) + struct.pack(">HH", 0xE000 | IG_PID, 0xF000)
     body = struct.pack(">HBBB", 1, 0xC1, 0, 0) + struct.pack(">HH", 0xE000 | VIDEO_PID, 0xF000 | len(info))
@@ -480,16 +557,21 @@ def read_ts(path):
     return packets
 
 
-def m2ts(packets, segments, ig_pts):
-    """Return BDAV source packets, entry points, and the video PTS range."""
+def m2ts(packets, segments, ig_pts, subtitles=None):
+    """Return BDAV source packets, entry points, and the video PTS range.
+
+    ``subtitles``, a function of a composition number, gives a PG display
+    set to show from each keyframe. It follows the keyframe's first packet,
+    so a seek to the entry point still starts with the PAT and PMT."""
     out = []
-    counters = {0: 0, PMT_PID: 0, IG_PID: 0}
+    counters = {0: 0, PMT_PID: 0, IG_PID: 0, PG_PID: 0}
     entry_points = []
     ig = bool(segments)
+    pg = subtitles is not None
 
     def tables():
         out.append(pat(counters[0]))
-        out.append(pmt(counters[PMT_PID], ig))
+        out.append(pmt(counters[PMT_PID], ig, pg))
         counters[0] += 1
         counters[PMT_PID] += 1
 
@@ -502,11 +584,16 @@ def m2ts(packets, segments, ig_pts):
     for pid, start, random_access, pts, packet in packets:
         if pid in (0, 0x11, PMT_PID, 0x1000):
             continue
-        if pid == VIDEO_PID and start and random_access:
-            if out[-1][1:3] != pmt(0, ig)[1:3]:
+        keyframe = pid == VIDEO_PID and start and random_access
+        if keyframe:
+            if out[-1][1:3] != pmt(0, ig, pg)[1:3]:
                 tables()
             entry_points.append((pts, len(out)))
         out.append(packet)
+        if keyframe and pg:
+            for body in subtitles(len(entry_points)):
+                new, counters[PG_PID] = pes_packets(PG_PID, body, pts, counters[PG_PID])
+                out += new
     while len(out) % UNIT:
         out.append(struct.pack(">BHB", 0x47, 0x1FFF, 0x10) + b"\xff" * 184)
     ticks = 27_000_000 * 192 // RECORDING_RATE
@@ -523,18 +610,26 @@ def run(args, cwd):
 
 def encode(name, seconds, drawtext, color, tone, work):
     output = work / f"{name}.ts"
+    audio_inputs, maps, ids = [], ["-map", "0:v"], ["-streamid", f"0:{VIDEO_PID}"]
+    for index, (pid, _, factor) in enumerate(AUDIO, start=1):
+        audio_inputs += [
+            "-f", "lavfi", "-i", f"sine=frequency={tone * factor}:sample_rate=48000:duration={seconds}",
+        ]
+        maps += ["-map", f"{index}:a"]
+        ids += ["-streamid", f"{index}:{pid}"]
     run(
         [
             FFMPEG, "-nostdin", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", f"color=c={color}:s={WIDTH}x{HEIGHT}:r={FPS}:d={seconds}",
-            "-f", "lavfi", "-i", f"sine=frequency={tone}:sample_rate=48000:duration={seconds}",
+            *audio_inputs,
+            *maps,
             "-vf", drawtext,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
             "-profile:v", "high", "-level", "4.1",
             "-x264-params", f"keyint={FPS}:min-keyint={FPS}:scenecut=0:bframes=0",
             "-c:a", "ac3", "-b:a", "128k", "-ac", "2", "-af", "volume=0.05",
             "-f", "mpegts", "-mpegts_pmt_start_pid", str(PMT_PID),
-            "-streamid", f"0:{VIDEO_PID}", "-streamid", f"1:{AUDIO_PID}",
+            *ids,
             str(output),
         ],
         work,
@@ -585,13 +680,18 @@ def author(output, font):
                 drawtext=",".join([text("Title 2 - Extras", 96, "(w-text_w)/2", 420), clock]),
             ),
         }
+        # Neighbors: upper, lower, left, right.
         menu_buttons = [
-            dict(id=0, number=1, label="Play", x=200, y=620, w=440, h=150, neighbors=(0, 0, 2, 1),
+            dict(id=0, number=1, label="Play", x=200, y=620, w=440, h=150, neighbors=(0, 3, 2, 1),
                  commands=[move(0, 1), jump_title(1)]),
-            dict(id=1, number=2, label="Chapter 2", x=740, y=620, w=440, h=150, neighbors=(1, 1, 0, 2),
+            dict(id=1, number=2, label="Chapter 2", x=740, y=620, w=440, h=150, neighbors=(1, 4, 0, 2),
                  commands=[move(0, 2), jump_title(1)]),
-            dict(id=2, number=3, label="Extras", x=1280, y=620, w=440, h=150, neighbors=(2, 2, 1, 0),
+            dict(id=2, number=3, label="Extras", x=1280, y=620, w=440, h=150, neighbors=(2, 4, 1, 0),
                  commands=[jump_title(2)]),
+            dict(id=3, number=4, label="Audio 2", x=200, y=830, w=440, h=120, neighbors=(0, 3, 4, 4),
+                 commands=[set_stream(audio=2)]),
+            dict(id=4, number=5, label="Subtitles", x=740, y=830, w=440, h=120, neighbors=(1, 4, 3, 3),
+                 commands=[set_stream(subtitles=1), move(0, 1), jump_title(1)]),
         ]
         popup_buttons = [
             dict(id=0, number=1, label="Top Menu", x=120, y=860, w=360, h=110, neighbors=(0, 0, 1, 1),
@@ -603,22 +703,24 @@ def author(output, font):
         for folder in ("PLAYLIST", "CLIPINF", "STREAM", "AUXDATA", "BDJO", "JAR", "META", "BACKUP"):
             (bdmv / folder).mkdir(parents=True, exist_ok=True)
         (disc / "CERTIFICATE" / "BACKUP").mkdir(parents=True, exist_ok=True)
+        subtitles = subtitle_segments(work)
         for name, clip in clips.items():
             packets = encode(name, clip["seconds"], clip["drawtext"], clip["color"], clip["tone"], work)
             video = sorted(pts for pid, _, _, pts, _ in packets if pid == VIDEO_PID and pts is not None)
             first, last = video[0], video[-1] + FRAME
             buttons = {"00000": (menu_buttons, False), "00001": (popup_buttons, True)}.get(name)
             segments = graphics(*buttons, work) if buttons else []
-            stream, count, entry_points = m2ts(packets, segments, first)
+            pg = name != "00000"  # the titles have subtitles; the menu has none
+            stream, count, entry_points = m2ts(packets, segments, first, subtitles if pg else None)
             assert entry_points[0][0] == first, "the clip must start with an IDR picture"
             (bdmv / "STREAM" / f"{name}.m2ts").write_bytes(stream)
             (bdmv / "CLIPINF" / f"{name}.clpi").write_bytes(
-                clip_info(count, first // 2, last // 2, entry_points, bool(segments))
+                clip_info(count, first // 2, last // 2, entry_points, bool(segments), pg)
             )
             marks = [first // 2] + ([(first + 2 * 90000) // 2] if name == "00001" else [])
             still = 2 if name == "00000" else 0  # the menu holds as an infinite still
             (bdmv / "PLAYLIST" / f"{name}.mpls").write_bytes(
-                playlist(name, first // 2, last // 2, marks, still, bool(segments))
+                playlist(name, first // 2, last // 2, marks, still, bool(segments), pg)
             )
         (bdmv / "index.bdmv").write_bytes(index_bdmv([2, 3]))
         (bdmv / "MovieObject.bdmv").write_bytes(
