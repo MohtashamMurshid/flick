@@ -474,6 +474,9 @@ pub struct Flick {
     native_video: Option<std::rc::Rc<crate::native_video_ui::NativeVideo>>,
     /// The surface shows this load's picture.
     native_picture: bool,
+    /// The frame view paints this load's picture from a texture on the GPU
+    /// (on X11; see `x11_video`).
+    texture_picture: bool,
     library_ui_state: library_ui::LibraryUiState,
     library_files_state: library_files_ui::LibraryFilesUiState,
     network_ui: network_ui::NetworkUi,
@@ -905,6 +908,9 @@ impl Flick {
             native.attach(window);
         }
         let layer = native_video.as_ref().map(|native| native.layer());
+        // On X11 the video goes through textures GPUI paints instead.
+        #[cfg(target_os = "linux")]
+        let layer = layer.or_else(|| crate::x11_video::layer(window));
         let (player, frames, error) = match Player::start(opener, layer) {
             Ok((player, frames)) => (Some(player), Some(frames), None),
             Err(error) => (
@@ -932,6 +938,7 @@ impl Flick {
             video_frame,
             native_video,
             native_picture: false,
+            texture_picture: false,
             library_ui_state: library_ui::LibraryUiState::new(cx),
             library_files_state: library_files_ui::LibraryFilesUiState::default(),
             remote: Default::default(),
@@ -1435,6 +1442,14 @@ impl Flick {
             // state changes, so its view lets the layer show through.
             self.native_picture = true;
             cx.notify();
+        } else if let Some(texture) = frame.texture {
+            // The picture is in a texture on the GPU: the frame view paints
+            // it, with no copy and no upload.
+            self.texture_picture = true;
+            self.video_frame.update(cx, |view, cx| {
+                view.texture = Some(texture);
+                cx.notify();
+            });
         } else {
             let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)
             else {
@@ -1648,7 +1663,7 @@ impl Flick {
     /// Whether the player shows this load's picture, as an image or on the
     /// GPU layer.
     pub(super) fn picture_shown(&self) -> bool {
-        self.frame.is_some() || self.native_picture
+        self.frame.is_some() || self.native_picture || self.texture_picture
     }
 
     /// Whether the GPU layer shows the picture, so the player paints
@@ -1684,9 +1699,11 @@ impl Flick {
 
     fn clear_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.native_picture = false;
+        self.texture_picture = false;
         self.sync_native_video();
         self.video_frame.update(cx, |view, cx| {
             view.frame = None;
+            view.texture = None;
             cx.notify();
         });
         if let Some(old) = self.frame.take() {
