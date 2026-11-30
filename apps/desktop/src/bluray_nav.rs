@@ -1,8 +1,9 @@
 //! A libbluray worker owns a Blu-ray and runs its HDMV navigation, as
 //! VLC's Blu-ray module does: First Play, the Top Menu, titles, pop-up
-//! menus, and their buttons. BD-J (Java) menus are out of scope, as in
-//! VLC for macOS. libmpv reads the BDAV transport stream libbluray
-//! produces through a custom protocol, in segments.
+//! menus, and their buttons. BD-J (Java) menus are out of scope: libbluray
+//! runs them only with its Java classes and a Java runtime, which VLC for
+//! macOS uses when one is installed. libmpv reads the BDAV transport
+//! stream libbluray produces through a custom protocol, in segments.
 //!
 //! Each new playlist, seek, and non-seamless clip connection starts a new
 //! segment, and so a new libmpv demuxer. Fed as one continuous stream,
@@ -17,6 +18,11 @@
 //! libbluray's graphics controller draws menus and their buttons through
 //! the overlay callback, on this worker's thread, while it reads and
 //! while it handles input. `bluray_overlay` keeps those planes.
+//!
+//! The disc chooses its audio and subtitle streams, by language or by its
+//! menus' commands, as stream numbers in the playing clip's stream table.
+//! The worker turns them into transport stream PIDs, which libmpv reports
+//! as each track's `src-id`, and the player selects those tracks.
 
 use crate::bluray_overlay::{self, Drawing, PaletteEntry, Picture, Planes, Run};
 use crate::playback::{MediaStream, StreamOpener};
@@ -51,7 +57,11 @@ const EVENT_READ_ERROR: u32 = 2;
 const EVENT_ENCRYPTED: u32 = 3;
 const EVENT_TITLE: u32 = 5;
 const EVENT_PLAYLIST: u32 = 6;
+const EVENT_PLAYITEM: u32 = 7;
 const EVENT_END_OF_TITLE: u32 = 10;
+const EVENT_AUDIO_STREAM: u32 = 11;
+const EVENT_PG_TEXTST_STREAM: u32 = 13;
+const EVENT_PG_TEXTST: u32 = 17;
 const EVENT_PLAYLIST_STOP: u32 = 22;
 const EVENT_DISCONTINUITY: u32 = 23;
 const EVENT_SEEK: u32 = 24;
@@ -63,6 +73,13 @@ const EVENT_MENU: u32 = 30;
 const SETTING_AUDIO_LANG: u32 = 16;
 const SETTING_PG_LANG: u32 = 17;
 const SETTING_MENU_LANG: u32 = 18;
+
+/// `bd_select_stream` stream types.
+const AUDIO_STREAM: u32 = 0;
+const PG_TEXTST_STREAM: u32 = 1;
+/// The events' "no stream" values.
+const NO_AUDIO: u32 = 0xff;
+const NO_PG: u32 = 0xfff;
 
 pub const TITLE_FIRST_PLAY: u32 = 0xffff;
 
@@ -161,7 +178,7 @@ struct TitleInfo {
     angle_count: u8,
     chapter_count: u32,
     mark_count: u32,
-    clips: *const c_void,
+    clips: *const u8,
     chapters: *const u8,
     marks: *const c_void,
     mvc_base_view_r_flag: u8,
@@ -179,6 +196,79 @@ struct Chapter {
     clip_ref: c_uint,
 }
 
+/// The fields of `BLURAY_CLIP_INFO` read here, which have the same offsets
+/// in every libbluray since 1.0. 1.5.0 added Dolby Vision streams, so the
+/// array stride depends on the version; see [`ClipInfo`].
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct ClipPrefix {
+    pkt_count: u32,
+    still_mode: u8,
+    still_time: u16,
+    video_stream_count: u8,
+    audio_stream_count: u8,
+    pg_stream_count: u8,
+    ig_stream_count: u8,
+    sec_audio_stream_count: u8,
+    sec_video_stream_count: u8,
+    video_streams: *const u8,
+    audio_streams: *const u8,
+    pg_streams: *const u8,
+}
+
+/// `BLURAY_CLIP_INFO` of libbluray 1.5.0, for its size.
+#[allow(dead_code)] // Read through ClipPrefix; this gives the stride.
+#[repr(C)]
+struct ClipInfo {
+    prefix: ClipPrefix,
+    ig_streams: *const u8,
+    sec_audio_streams: *const u8,
+    sec_video_streams: *const u8,
+    dv_streams: *const u8,
+    start_time: u64,
+    in_time: u64,
+    out_time: u64,
+    clip_id: [c_char; 6],
+}
+
+/// `BLURAY_CLIP_INFO` of libbluray 1.0 to 1.4, without `dv_streams`.
+#[allow(dead_code)]
+#[repr(C)]
+struct ClipInfo10 {
+    prefix: ClipPrefix,
+    ig_streams: *const u8,
+    sec_audio_streams: *const u8,
+    sec_video_streams: *const u8,
+    start_time: u64,
+    in_time: u64,
+    out_time: u64,
+    clip_id: [c_char; 6],
+}
+
+/// The size of libbluray 1.0 to 1.4's `BLURAY_STREAM_INFO`, which ends
+/// after `subpath_id`.
+const STREAM_INFO_10: usize = 12;
+
+/// `BLURAY_STREAM_INFO` of libbluray 1.5.0. The PID is at the same offset
+/// in every version.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct StreamInfo {
+    coding_type: u8,
+    format: u8,
+    rate: u8,
+    char_code: u8,
+    lang: [u8; 4],
+    pid: u16,
+    aspect: u8,
+    subpath_id: u8,
+    dynamic_range_type: u8,
+    color_space: u8,
+    cr_flag: u8,
+    hdr_plus_flag: u8,
+}
+
 type Handle = *mut c_void;
 type OverlayProc = unsafe extern "C" fn(*mut c_void, *const RawOverlay);
 
@@ -187,27 +277,43 @@ macro_rules! api {
         struct Api {
             $($name: $ty,)*
             chapter_stride: usize,
+            clip_stride: usize,
+            stream_stride: usize,
+            version: (c_int, c_int, c_int),
+            path: PathBuf,
             _library: Library,
         }
 
         impl Api {
-            fn bind(library: Library) -> Result<Self> {
+            fn bind(library: Library, path: &Path) -> Result<Self> {
                 let mut api = Self {
                     $($name: {
                         // SAFETY: names and signatures are from bluray.h.
                         unsafe { *library.get(concat!("bd_", stringify!($name), "\0").as_bytes())? }
                     },)*
                     chapter_stride: 0,
+                    clip_stride: 0,
+                    stream_stride: 0,
+                    version: (0, 0, 0),
+                    path: path.to_owned(),
                     _library: library,
                 };
                 let (mut major, mut minor, mut micro) = (0, 0, 0);
                 // SAFETY: bd_get_version only writes the three integers.
                 unsafe { (api.get_version)(&mut major, &mut minor, &mut micro) };
                 ensure!(major >= 1, "libbluray {major}.{minor}.{micro} is too old");
-                api.chapter_stride = if (major, minor) >= (1, 5) {
-                    size_of::<Chapter>() + size_of::<*const c_char>()
+                api.version = (major, minor, micro);
+                // 1.5.0 appended a chapter name, Dolby Vision clip streams,
+                // and four bytes of HDR flags to each stream.
+                let current = (major, minor) >= (1, 5);
+                (api.chapter_stride, api.clip_stride, api.stream_stride) = if current {
+                    (
+                        size_of::<Chapter>() + size_of::<*const c_char>(),
+                        size_of::<ClipInfo>(),
+                        size_of::<StreamInfo>(),
+                    )
                 } else {
-                    size_of::<Chapter>()
+                    (size_of::<Chapter>(), size_of::<ClipInfo10>(), STREAM_INFO_10)
                 };
                 Ok(api)
             }
@@ -235,6 +341,7 @@ api! {
     tell_time: unsafe extern "C" fn(Handle) -> u64,
     get_playlist_info: unsafe extern "C" fn(Handle, u32, c_uint) -> *mut TitleInfo,
     free_title_info: unsafe extern "C" fn(*mut TitleInfo),
+    select_stream: unsafe extern "C" fn(Handle, u32, u32, u32) -> c_int,
 }
 
 impl Api {
@@ -245,8 +352,10 @@ impl Api {
         }
         #[cfg(target_os = "macos")]
         let names: &[&str] = &["libbluray.4.dylib"];
+        // MSYS2's libbluray 1.5.0, which the Windows package carries, and
+        // the name earlier builds used.
         #[cfg(target_os = "windows")]
-        let names: &[&str] = &["libbluray-2.dll"];
+        let names: &[&str] = &["libbluray-4.dll", "libbluray-2.dll"];
         // Newer libbluray releases have a newer soname; try each.
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let names: &[&str] = &["libbluray.so.3", "libbluray.so.2", "libbluray.so"];
@@ -272,7 +381,7 @@ impl Api {
             // relative to the installed binary or Homebrew prefix.
             match unsafe { Library::new(&path) }
                 .map_err(anyhow::Error::from)
-                .and_then(Self::bind)
+                .and_then(|library| Self::bind(library, &path))
             {
                 Ok(api) => {
                     let _ = API.set(api);
@@ -283,6 +392,14 @@ impl Api {
         }
         None
     }
+}
+
+/// The libbluray Flick uses, if it loads: its version and where it is.
+pub fn library() -> Option<(String, PathBuf)> {
+    Api::load().map(|api| {
+        let (major, minor, micro) = api.version;
+        (format!("{major}.{minor}.{micro}"), api.path.clone())
+    })
 }
 
 #[derive(Debug)]
@@ -471,9 +588,31 @@ impl Disc {
                 chapter.start as f64 / TICKS
             })
             .collect();
+        let clips = (0..title.clip_count.min(999) as usize)
+            .map(|index| {
+                // SAFETY: clip_count entries of the version's stride, each
+                // starting with the prefix's fields.
+                let clip = unsafe {
+                    title
+                        .clips
+                        .add(index * self.api.clip_stride)
+                        .cast::<ClipPrefix>()
+                        .read_unaligned()
+                };
+                let stride = self.api.stream_stride;
+                // SAFETY: each array holds its count of entries.
+                unsafe {
+                    ClipStreams {
+                        audio: clip_streams(clip.audio_streams, clip.audio_stream_count, stride),
+                        pg: clip_streams(clip.pg_streams, clip.pg_stream_count, stride),
+                    }
+                }
+            })
+            .collect();
         let playlist = Playlist {
             duration: title.duration as f64 / TICKS,
             chapters,
+            clips,
         };
         unsafe { (self.api.free_title_info)(info) };
         playlist
@@ -483,6 +622,45 @@ impl Disc {
         // SAFETY: the handle is live.
         unsafe { (self.api.tell_time)(self.handle()) as f64 / TICKS }
     }
+}
+
+/// The PIDs and languages of `count` `BLURAY_STREAM_INFO` entries `stride`
+/// bytes apart.
+///
+/// # Safety
+/// `streams` is null or points to `count` entries of that stride.
+unsafe fn clip_streams(streams: *const u8, count: u8, stride: usize) -> Box<[ClipStream]> {
+    if streams.is_null() {
+        return Box::default();
+    }
+    (0..usize::from(count))
+        .map(|index| {
+            // SAFETY: within the entries; the PID and language are at the
+            // same offsets in every version.
+            let (pid, code) = unsafe {
+                let entry = streams.add(index * stride);
+                (
+                    entry
+                        .add(std::mem::offset_of!(StreamInfo, pid))
+                        .cast::<u16>()
+                        .read_unaligned(),
+                    entry
+                        .add(std::mem::offset_of!(StreamInfo, lang))
+                        .cast::<[u8; 3]>()
+                        .read_unaligned(),
+                )
+            };
+            // ISO 639-2, as libmpv reports other files' languages.
+            let language = if code.iter().all(u8::is_ascii_alphabetic) {
+                code.iter()
+                    .map(|&byte| char::from(byte.to_ascii_lowercase()))
+                    .collect()
+            } else {
+                String::new()
+            };
+            ClipStream { pid, language }
+        })
+        .collect()
 }
 
 impl Drop for Disc {
@@ -505,6 +683,45 @@ pub type Titles = Arc<[Title]>;
 struct Playlist {
     duration: f64,
     chapters: Arc<[f64]>,
+    /// One per play item.
+    clips: Arc<[ClipStreams]>,
+}
+
+/// A clip's primary audio and PG subtitle streams, in the order of its play
+/// item's stream table, which libbluray's stream numbers count from 1.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ClipStreams {
+    audio: Box<[ClipStream]>,
+    pg: Box<[ClipStream]>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ClipStream {
+    pid: u16,
+    /// ISO 639-2, or empty when the disc names none.
+    language: String,
+}
+
+/// The transport stream PIDs of the playing clip's audio and subtitle
+/// streams, with their languages. A transport stream names no languages;
+/// the disc's playlist does.
+pub type Languages = Arc<[(u16, String)]>;
+
+/// The audio and subtitle streams the disc has chosen, by its menus'
+/// commands or by language, for the clip playing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Streams {
+    /// Counts changes, so the player applies each once.
+    pub generation: u64,
+    /// libbluray's stream numbers, from 1; 0 when there is none.
+    pub audio_number: u32,
+    pub subtitle_number: u32,
+    pub subtitles_on: bool,
+    /// The transport stream PID of the chosen audio stream, if the playing
+    /// clip has it.
+    pub audio: Option<u16>,
+    /// The PID of the subtitle stream to show, or `None` for none.
+    pub subtitle: Option<u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -563,6 +780,10 @@ pub enum Command {
     Chapter(u32),
     Seek(f64),
     SkipStill,
+    /// The viewer chose the audio stream with this PID in Flick's menu.
+    Audio(u16),
+    /// The viewer chose this subtitle stream, by PID, or none.
+    Subtitle(Option<u16>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -620,6 +841,8 @@ struct State {
     planes: Planes,
     menu: bool,
     popup: bool,
+    streams: Streams,
+    languages: Languages,
 }
 
 #[derive(Default)]
@@ -701,6 +924,8 @@ pub struct Presentation {
     pub position: f64,
     pub holding: bool,
     pub terminal: bool,
+    pub streams: Streams,
+    pub languages: Languages,
 }
 
 impl Navigator {
@@ -771,12 +996,18 @@ impl Navigator {
         self.titles.clone()
     }
 
+    #[cfg(test)]
+    pub fn streams(&self) -> Streams {
+        self.shared.lock().streams
+    }
+
     /// What to show for `segment` after libmpv has played `elapsed`
     /// seconds of it. `drained` is true once libmpv reached its end.
     pub fn present(&self, id: u64, elapsed: f64, drained: bool) -> Option<Presentation> {
         let mut state = self.shared.lock();
         let picture = state.planes.picture();
-        let (menu, popup) = (state.menu, state.popup);
+        let (menu, popup, streams) = (state.menu, state.popup, state.streams);
+        let languages = state.languages.clone();
         let segment = state.segment.as_mut().filter(|s| s.id == id)?;
         if drained && !segment.drained {
             segment.drained = true;
@@ -799,6 +1030,8 @@ impl Navigator {
             position: segment.start_time + elapsed.max(0.),
             holding: segment.boundary == Boundary::Still,
             terminal: segment.boundary == Boundary::End && segment.finished,
+            streams,
+            languages,
         })
     }
 
@@ -911,6 +1144,12 @@ struct Worker {
     shared: Arc<Shared>,
     title: u32,
     playlist: Playlist,
+    /// The play item reading, from 0, which indexes `playlist.clips`.
+    playitem: usize,
+    /// libbluray's primary audio and PG stream numbers, from 1.
+    audio: u32,
+    subtitle: u32,
+    subtitles_on: bool,
     discontinuity: bool,
     /// Events that input raised while reading was paused.
     pending: VecDeque<Event>,
@@ -931,9 +1170,107 @@ impl Worker {
             shared,
             title: TITLE_FIRST_PLAY,
             playlist: Playlist::default(),
+            playitem: 0,
+            audio: NO_AUDIO,
+            subtitle: NO_PG,
+            subtitles_on: false,
             discontinuity: true,
             pending: VecDeque::new(),
         }
+    }
+
+    /// Applies a stream selection event. Returns false for other events.
+    fn stream_event(&mut self, event: Event) -> bool {
+        match event.event {
+            EVENT_AUDIO_STREAM => self.audio = event.param,
+            EVENT_PG_TEXTST_STREAM => self.subtitle = event.param,
+            EVENT_PG_TEXTST => self.subtitles_on = event.param != 0,
+            _ => return false,
+        }
+        self.publish_streams();
+        true
+    }
+
+    /// Publishes the chosen streams as PIDs of the playing clip.
+    fn publish_streams(&self) {
+        let clip = self.playlist.clips.get(self.playitem);
+        let pid = |streams: Option<&[ClipStream]>, number: u32| {
+            let index = usize::try_from(number).ok()?.checked_sub(1)?;
+            streams?.get(index).map(|stream| stream.pid)
+        };
+        let languages: Languages = clip
+            .iter()
+            .flat_map(|clip| clip.audio.iter().chain(&clip.pg))
+            .filter(|stream| !stream.language.is_empty())
+            .map(|stream| (stream.pid, stream.language.clone()))
+            .collect();
+        let audio = pid(clip.map(|clip| &*clip.audio), self.audio);
+        let subtitle = self
+            .subtitles_on
+            .then(|| pid(clip.map(|clip| &*clip.pg), self.subtitle))
+            .flatten();
+        let mut state = self.shared.lock();
+        if state.languages != languages {
+            state.languages = languages;
+        }
+        let streams = Streams {
+            generation: state.streams.generation,
+            audio_number: if self.audio == NO_AUDIO {
+                0
+            } else {
+                self.audio
+            },
+            subtitle_number: if self.subtitle == NO_PG {
+                0
+            } else {
+                self.subtitle
+            },
+            subtitles_on: self.subtitles_on,
+            audio,
+            subtitle,
+        };
+        if streams != state.streams {
+            tracing::debug!(?streams, "Blu-ray streams");
+            state.streams = Streams {
+                generation: streams.generation + 1,
+                ..streams
+            };
+            self.shared.wake.notify_all();
+        }
+    }
+
+    /// Tells libbluray the stream the viewer chose in Flick's menu, so the
+    /// disc's commands see it. A disc can forbid the change.
+    fn select_stream(&mut self, command: Command) {
+        let clip = self.playlist.clips.get(self.playitem);
+        let number = |streams: Option<&[ClipStream]>, pid: u16| {
+            streams?
+                .iter()
+                .position(|stream| stream.pid == pid)
+                .and_then(|index| u32::try_from(index + 1).ok())
+        };
+        let (kind, number, enable) = match command {
+            Command::Audio(pid) => {
+                let Some(number) = number(clip.map(|clip| &*clip.audio), pid) else {
+                    return;
+                };
+                (AUDIO_STREAM, number, 1)
+            }
+            Command::Subtitle(Some(pid)) => {
+                let Some(number) = number(clip.map(|clip| &*clip.pg), pid) else {
+                    return;
+                };
+                (PG_TEXTST_STREAM, number, 1)
+            }
+            // Off, keeping the stream number.
+            Command::Subtitle(None) => (PG_TEXTST_STREAM, self.subtitle & NO_PG, 0),
+            _ => return,
+        };
+        // SAFETY: the disc is live and used only on this thread. Older
+        // releases declare it void, so the status is only logged.
+        let status =
+            unsafe { (self.disc.api.select_stream)(self.disc.handle(), kind, number, enable) };
+        tracing::debug!(kind, number, enable, status, "Blu-ray stream chosen");
     }
 
     fn run(mut self) {
@@ -1007,7 +1344,16 @@ impl Worker {
             EVENT_TITLE => self.title = event.param,
             EVENT_PLAYLIST => {
                 self.playlist = self.disc.playlist(event.param);
+                self.playitem = 0;
+                self.publish_streams();
                 self.discontinuity = true;
+            }
+            EVENT_PLAYITEM => {
+                self.playitem = event.param as usize;
+                self.publish_streams();
+            }
+            EVENT_AUDIO_STREAM | EVENT_PG_TEXTST_STREAM | EVENT_PG_TEXTST => {
+                self.stream_event(event);
             }
             EVENT_SEEK | EVENT_DISCONTINUITY | EVENT_PLAYLIST_STOP => self.discontinuity = true,
             EVENT_END_OF_TITLE => {
@@ -1244,6 +1590,10 @@ impl Worker {
                             true,
                         ),
                         Command::SkipStill => ((api.read_skip_still)(handle) == 1, false),
+                        Command::Audio(_) | Command::Subtitle(_) => {
+                            self.select_stream(command);
+                            (true, false)
+                        }
                     }
                 };
                 if !ok {
@@ -1277,8 +1627,9 @@ impl Worker {
         }
     }
 
-    /// Input can show or hide a menu while reading waits at a boundary.
-    /// Apply that at once; the rest waits for the read loop.
+    /// Input can show or hide a menu, or choose streams, while reading
+    /// waits at a boundary. Apply those at once; the rest waits for the
+    /// read loop.
     fn collect_events(&mut self) {
         let mut event = Event::default();
         // SAFETY: the disc is live and used only on this thread.
@@ -1286,6 +1637,9 @@ impl Worker {
             match event.event {
                 EVENT_MENU => self.shared.lock().menu = event.param != 0,
                 EVENT_POPUP => self.shared.lock().popup = event.param != 0,
+                // A playlist or play item still pending changes the table
+                // the numbers index; its event publishes them again.
+                _ if self.pending.is_empty() && self.stream_event(event) => {}
                 _ => self.pending.push_back(event),
             }
         }
@@ -1486,6 +1840,87 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    fn wait_streams(disc: &Navigator, wants: impl Fn(&Streams) -> bool) -> Result<Streams> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(error) = disc.error() {
+                return Err(anyhow!(error));
+            }
+            let streams = disc.streams();
+            if wants(&streams) {
+                return Ok(streams);
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Timed out waiting for the disc's streams: {streams:?}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires libbluray and FLICK_TEST_BLURAY"]
+    fn real_bluray_navigator_follows_the_menus_stream_commands() -> Result<()> {
+        let disc = fixture()?;
+        let menu_segment = wait_segment(&disc, None).context("menu")?;
+        play_out(&disc, menu_segment)?;
+        wait_picture(&disc, menu_segment, |_, picture| {
+            menu(picture) == ["yellow", "grey", "grey"]
+        })
+        .context("menu shown")?;
+        // English audio; the English subtitles stay off, since libbluray
+        // doesn't show subtitles in the audio's language.
+        let streams = wait_streams(&disc, |streams| streams.audio_number == 1)?;
+        assert_eq!(streams.audio, Some(0x1100));
+        assert!(!streams.subtitles_on && streams.subtitle.is_none());
+
+        // Down to Audio 2: its SetStream chooses audio stream 2 and the
+        // menu stays.
+        disc.button(ButtonInput::Down);
+        wait_picture(&disc, menu_segment, |_, picture| {
+            outline(picture, 200, 830) == "yellow"
+        })
+        .context("Audio 2 selected")?;
+        disc.button(ButtonInput::Activate);
+        let streams = wait_streams(&disc, |streams| streams.audio_number == 2)?;
+        assert_eq!(streams.audio, Some(0x1101), "the menu clip's second PID");
+        assert_eq!(
+            disc.segment(),
+            Some(menu_segment),
+            "Audio 2 stays on the menu"
+        );
+
+        // Right to Subtitles: they turn on, and title 1 plays with audio 2.
+        disc.button(ButtonInput::Right);
+        wait_picture(&disc, menu_segment, |_, picture| {
+            outline(picture, 740, 830) == "yellow"
+        })
+        .context("Subtitles selected")?;
+        disc.button(ButtonInput::Activate);
+        let title = wait_segment(&disc, Some(menu_segment)).context("title 1")?;
+        assert_eq!(disc.present(title, 0., false).unwrap().info.title, 1);
+        let streams = wait_streams(&disc, |streams| streams.subtitle.is_some())?;
+        assert_eq!(
+            (streams.subtitle_number, streams.subtitle, streams.audio),
+            (1, Some(0x1200), Some(0x1101))
+        );
+
+        // Choices in Flick's menu reach libbluray, which reports them back.
+        disc.command(Command::Audio(0x1100));
+        let streams = wait_streams(&disc, |streams| streams.audio_number == 1)?;
+        assert_eq!(streams.audio, Some(0x1100));
+        disc.command(Command::Subtitle(None));
+        let streams = wait_streams(&disc, |streams| !streams.subtitles_on)?;
+        assert_eq!((streams.subtitle_number, streams.subtitle), (1, None));
+        disc.command(Command::Subtitle(Some(0x1200)));
+        wait_streams(&disc, |streams| streams.subtitle == Some(0x1200))?;
+        println!(
+            "Blu-ray streams: English by default; Audio 2 chose PID 0x1101 on the menu; \
+             Subtitles turned on PID 0x1200 for title 1; Flick's choices went back to libbluray"
+        );
+        Ok(())
+    }
+
     #[test]
     fn libbluray_abi_matches_its_1_5_headers() {
         use std::mem::offset_of;
@@ -1518,6 +1953,47 @@ pub(crate) mod tests {
         assert_eq!(offset_of!(Chapter, clip_ref), 32);
         // 1.5.0 appends an 8-byte chapter name pointer: 48-byte entries.
         assert_eq!(size_of::<Chapter>() + size_of::<*const c_char>(), 48);
+        // Clips and streams, as a C probe printed them from the 1.5.0 and
+        // 1.4.1 headers.
+        assert_eq!(offset_of!(TitleInfo, clips), 32);
+        assert_eq!(offset_of!(ClipPrefix, audio_stream_count), 9);
+        assert_eq!(offset_of!(ClipPrefix, pg_stream_count), 10);
+        assert_eq!(offset_of!(ClipPrefix, video_streams), 16);
+        assert_eq!(offset_of!(ClipPrefix, audio_streams), 24);
+        assert_eq!(offset_of!(ClipPrefix, pg_streams), 32);
+        assert_eq!(size_of::<ClipInfo>(), 104);
+        assert_eq!(size_of::<ClipInfo10>(), 96);
+        assert_eq!(size_of::<StreamInfo>(), 16);
+        assert_eq!(STREAM_INFO_10, 12);
+        assert_eq!(offset_of!(StreamInfo, pid), 8);
+    }
+
+    #[test]
+    fn reads_streams_at_each_versions_stride() {
+        use std::mem::offset_of;
+        // Two streams of each layout: English on 0x1100, and 0x1101 with
+        // an unset language.
+        for stride in [size_of::<StreamInfo>(), STREAM_INFO_10] {
+            let mut bytes = vec![0u8; stride * 2];
+            for (index, (pid, language)) in [(0x1100u16, *b"ENG\0"), (0x1101, [0xff; 4])]
+                .into_iter()
+                .enumerate()
+            {
+                let at = index * stride + offset_of!(StreamInfo, pid);
+                bytes[at..at + 2].copy_from_slice(&pid.to_ne_bytes());
+                let at = index * stride + offset_of!(StreamInfo, lang);
+                bytes[at..at + 4].copy_from_slice(&language);
+            }
+            // SAFETY: two entries of the stride.
+            let streams = unsafe { clip_streams(bytes.as_ptr(), 2, stride) };
+            let streams = streams
+                .iter()
+                .map(|stream| (stream.pid, stream.language.as_str()))
+                .collect::<Vec<_>>();
+            assert_eq!(streams, [(0x1100, "eng"), (0x1101, "")]);
+        }
+        assert!(unsafe { clip_streams(std::ptr::null(), 2, 16) }.is_empty());
+        assert_eq!(offset_of!(StreamInfo, lang), 4);
     }
 
     #[test]

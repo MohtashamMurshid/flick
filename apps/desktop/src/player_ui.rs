@@ -2974,11 +2974,16 @@ impl Flick {
                             )
                             .child(rates);
                         // A second track shown with the first, as IINA does.
+                        // libmpv draws it, so not a DVD's subpictures, which
+                        // Flick draws itself.
                         let subs: Vec<_> = self
                             .snapshot
                             .tracks
                             .iter()
-                            .filter(|track| track.kind == "sub")
+                            .filter(|track| {
+                                track.kind == "sub"
+                                    && track.id < crate::dvd_player::SUBPICTURE_TRACK
+                            })
                             .cloned()
                             .collect();
                         if !subs.is_empty() {
