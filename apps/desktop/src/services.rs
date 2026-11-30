@@ -33,8 +33,12 @@ pub enum Command {
     },
     CancelFetch(u64),
     /// Download and install yt-dlp's standalone build into Flick's tools
-    /// folder, when the person asks; see [`fetch::ytdlp::install`].
+    /// folder, when the person asks; see [`fetch::ytdlp::install`]. FFmpeg
+    /// follows when none is found and Flick can install it.
     InstallYtdlp,
+    /// Download and install yt-dlp's FFmpeg build into Flick's tools folder,
+    /// when the person asks; see [`fetch::ffmpeg::install`].
+    InstallFfmpeg,
     /// List an Internet Archive item's video files.
     ResolveArchive(String),
     /// Search OpenSubtitles for a video, by title and file hash.
@@ -104,7 +108,7 @@ pub enum Event {
         id: u64,
         update: FetchUpdate,
     },
-    YtdlpInstall(YtdlpInstall),
+    ToolInstall(ToolInstall),
     ArchiveResolved {
         identifier: String,
         result: Result<ArchiveItem, String>,
@@ -1304,22 +1308,86 @@ fn subtitles(command: Command, events: &mpsc::Sender<Event>) -> Option<Command> 
     None
 }
 
-/// Installing yt-dlp, as [`Command::InstallYtdlp`] reports it.
+/// A program Flick installs for video page downloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Ytdlp,
+    Ffmpeg,
+}
+
+/// Installing tools, as [`Command::InstallYtdlp`] and
+/// [`Command::InstallFfmpeg`] report it.
 #[derive(Clone, Debug, PartialEq)]
-pub enum YtdlpInstall {
-    /// Bytes downloaded so far, and the size when known.
+pub enum ToolInstall {
+    /// Bytes of `tool` downloaded so far, and the size when known. No size
+    /// while it is unpacked and started once.
     Progress {
+        tool: Tool,
         done: u64,
         total: Option<u64>,
     },
+    /// Everything asked for is in place.
     Done,
-    Failed(String),
+    /// `tool` could not be installed; any installed before it stay.
+    Failed { tool: Tool, error: String },
+}
+
+/// Installs yt-dlp when asked, then FFmpeg when none is found and yt-dlp's
+/// FFmpeg builds have one for this computer. Never on macOS, whose app
+/// carries FFmpeg.
+async fn install_tools(ytdlp: bool, events: &mpsc::Sender<Event>) -> ToolInstall {
+    // At most a few progress events a second, and every change of size.
+    let progress = |tool| {
+        let mut last = None::<(Instant, Option<u64>)>;
+        move |done, total| {
+            let now = Instant::now();
+            if last.is_none_or(|(at, size)| {
+                now - at >= Duration::from_millis(150) || size != total || total == Some(done)
+            }) {
+                last = Some((now, total));
+                let _ = events.send(Event::ToolInstall(ToolInstall::Progress {
+                    tool,
+                    done,
+                    total,
+                }));
+            }
+        }
+    };
+    let failed = |tool, error: anyhow::Error| {
+        tracing::warn!(
+            error = format!("{error:#}"),
+            ?tool,
+            "Could not install a tool"
+        );
+        ToolInstall::Failed {
+            tool,
+            error: format!("{error:#}"),
+        }
+    };
+    let cancel = CancellationToken::new();
+    let ytdlp = if ytdlp {
+        match fetch::ytdlp::install(&cancel, progress(Tool::Ytdlp)).await {
+            Ok(path) => Some(path),
+            Err(error) => return failed(Tool::Ytdlp, error),
+        }
+    } else {
+        fetch::ytdlp::Tools::discover()
+            .ok()
+            .map(|tools| tools.ytdlp)
+    };
+    if fetch::ffmpeg::find(ytdlp.as_deref()).is_none()
+        && fetch::ffmpeg::release_asset().is_some()
+        && let Err(error) = fetch::ffmpeg::install(&cancel, progress(Tool::Ffmpeg)).await
+    {
+        return failed(Tool::Ffmpeg, error);
+    }
+    ToolInstall::Done
 }
 
 /// Link downloads, keyed by the identifier the UI chose.
 #[derive(Default)]
 struct Fetches {
-    /// Installing yt-dlp; at most one at a time.
+    /// Installing yt-dlp or FFmpeg; one install at a time.
     installing: Option<tokio::task::JoinHandle<()>>,
     jobs: HashMap<u64, (CancellationToken, tokio::task::JoinHandle<()>)>,
     retiring: Vec<tokio::task::JoinHandle<()>>,
@@ -1356,7 +1424,7 @@ impl Fetches {
                     cancel.cancel();
                 }
             }
-            Command::InstallYtdlp => {
+            Command::InstallYtdlp | Command::InstallFfmpeg => {
                 if self
                     .installing
                     .as_ref()
@@ -1364,32 +1432,11 @@ impl Fetches {
                 {
                     return None;
                 }
+                let ytdlp = matches!(command, Command::InstallYtdlp);
                 let events = events.clone();
                 self.installing = Some(tokio::spawn(async move {
-                    // At most a few progress events a second.
-                    let mut last = None::<Instant>;
-                    let result = fetch::ytdlp::install(&CancellationToken::new(), |done, total| {
-                        let now = Instant::now();
-                        if last.is_none_or(|last| now - last >= Duration::from_millis(150))
-                            || total == Some(done)
-                        {
-                            last = Some(now);
-                            let _ = events
-                                .send(Event::YtdlpInstall(YtdlpInstall::Progress { done, total }));
-                        }
-                    })
-                    .await;
-                    let update = match result {
-                        Ok(_) => YtdlpInstall::Done,
-                        Err(error) => {
-                            tracing::warn!(
-                                error = format!("{error:#}"),
-                                "Could not install yt-dlp"
-                            );
-                            YtdlpInstall::Failed(format!("{error:#}"))
-                        }
-                    };
-                    let _ = events.send(Event::YtdlpInstall(update));
+                    let update = install_tools(ytdlp, &events).await;
+                    let _ = events.send(Event::ToolInstall(update));
                 }));
             }
             Command::ResolveArchive(identifier) => {

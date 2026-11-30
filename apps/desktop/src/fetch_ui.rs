@@ -7,11 +7,11 @@ use super::{
     *,
 };
 use crate::i18n::{tr, trf};
-use crate::services::YtdlpInstall;
+use crate::services::{Tool, ToolInstall};
 use flick_core::library::format_bytes;
 use flick_fetch::{
     FetchProgress, FetchSource, FetchStage, FetchUpdate, WebLink, archive::ArchiveItem,
-    ytdlp::MissingYtdlp,
+    ffmpeg::MissingFfmpeg, ytdlp::MissingYtdlp,
 };
 use flick_remote::protocol::{FetchPhase, FetchRow};
 use gpui::{
@@ -28,19 +28,27 @@ pub(super) struct Fetches {
     listing: Option<String>,
     item: Option<ArchiveItem>,
     chosen: HashSet<usize>,
-    /// Installing yt-dlp for the downloads that need it.
-    ytdlp: YtdlpState,
+    /// Installing yt-dlp or FFmpeg for the downloads that need them.
+    tools: ToolsState,
 }
 
 #[derive(Default)]
-enum YtdlpState {
+enum ToolsState {
     #[default]
     Idle,
     Installing {
+        /// Started from Install yt-dlp, which installs FFmpeg after it
+        /// when needed; otherwise only FFmpeg.
+        ytdlp: bool,
+        /// What is downloading now.
+        tool: Tool,
         done: u64,
         total: Option<u64>,
     },
-    Failed(String),
+    Failed {
+        tool: Tool,
+        error: String,
+    },
 }
 
 impl Fetches {
@@ -109,9 +117,76 @@ enum JobState {
 }
 
 impl Job {
-    /// Failed only because yt-dlp isn't installed.
-    fn needs_ytdlp(&self) -> bool {
-        matches!(&self.state, JobState::Failed(error) if MissingYtdlp::matches(error))
+    /// Failed only for want of a program Flick can install: yt-dlp, or
+    /// FFmpeg where yt-dlp's FFmpeg builds have one for this computer.
+    fn needs(&self) -> Option<Tool> {
+        let JobState::Failed(error) = &self.state else {
+            return None;
+        };
+        if MissingYtdlp::matches(error) {
+            Some(Tool::Ytdlp)
+        } else if MissingFfmpeg::matches(error) && flick_fetch::ffmpeg::release_asset().is_some() {
+            Some(Tool::Ffmpeg)
+        } else {
+            None
+        }
+    }
+}
+
+impl Fetches {
+    /// Takes in an install's update. Returns the programs now in place whose
+    /// waiting rows should start again: those this install was for.
+    fn apply_install(&mut self, update: ToolInstall) -> &'static [Tool] {
+        let ytdlp = match self.tools {
+            ToolsState::Installing { ytdlp, .. } => ytdlp,
+            _ => false,
+        };
+        match update {
+            ToolInstall::Progress { tool, done, total } => {
+                self.tools = ToolsState::Installing {
+                    ytdlp: ytdlp || tool == Tool::Ytdlp,
+                    tool,
+                    done,
+                    total,
+                };
+                &[]
+            }
+            ToolInstall::Done => {
+                self.tools = ToolsState::Idle;
+                if ytdlp {
+                    &[Tool::Ytdlp, Tool::Ffmpeg]
+                } else {
+                    &[Tool::Ffmpeg]
+                }
+            }
+            ToolInstall::Failed { tool, error } => {
+                self.tools = ToolsState::Failed { tool, error };
+                // yt-dlp is in place even though FFmpeg isn't: downloads
+                // that need only yt-dlp can go ahead.
+                if ytdlp && tool == Tool::Ffmpeg {
+                    &[Tool::Ytdlp]
+                } else {
+                    &[]
+                }
+            }
+        }
+    }
+
+    /// What installs now for a row that needs `needs`: the program being
+    /// downloaded, its bytes, and its size. Install yt-dlp brings FFmpeg too.
+    fn installing_for(&self, needs: Option<Tool>) -> Option<(Tool, u64, Option<u64>)> {
+        match (&self.tools, needs?) {
+            (
+                &ToolsState::Installing {
+                    ytdlp,
+                    tool,
+                    done,
+                    total,
+                },
+                needs,
+            ) if ytdlp || needs == Tool::Ffmpeg => Some((tool, done, total)),
+            _ => None,
+        }
     }
 }
 
@@ -221,10 +296,9 @@ impl Flick {
         {
             let key = job.key;
             if matches!(job.state, JobState::Failed(_)) {
-                if job.needs_ytdlp() {
-                    self.install_ytdlp(cx);
-                } else {
-                    self.retry_fetch(key, cx);
+                match job.needs() {
+                    Some(tool) => self.install_tool(tool, cx),
+                    None => self.retry_fetch(key, cx),
                 }
             }
             cx.notify();
@@ -293,41 +367,40 @@ impl Flick {
         cx.notify();
     }
 
-    /// Installs yt-dlp for the downloads that failed without it; they start
-    /// again once it is in place.
-    pub(super) fn install_ytdlp(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.fetches.ytdlp, YtdlpState::Installing { .. }) {
+    /// Installs yt-dlp, and FFmpeg with it where needed, or only FFmpeg,
+    /// for the downloads that failed without them; they start again once
+    /// the programs are in place.
+    pub(super) fn install_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        if matches!(self.fetches.tools, ToolsState::Installing { .. }) {
             return;
         }
-        self.fetches.ytdlp = YtdlpState::Installing {
+        self.fetches.tools = ToolsState::Installing {
+            ytdlp: tool == Tool::Ytdlp,
+            tool,
             done: 0,
             total: None,
         };
-        if let Err(error) = self.services.send(ServiceCommand::InstallYtdlp) {
-            self.fetches.ytdlp = YtdlpState::Failed(error);
+        let command = match tool {
+            Tool::Ytdlp => ServiceCommand::InstallYtdlp,
+            Tool::Ffmpeg => ServiceCommand::InstallFfmpeg,
+        };
+        if let Err(error) = self.services.send(command) {
+            self.fetches.tools = ToolsState::Failed { tool, error };
         }
         cx.notify();
     }
 
-    pub(super) fn ytdlp_install_event(&mut self, update: YtdlpInstall, cx: &mut Context<Self>) {
-        match update {
-            YtdlpInstall::Progress { done, total } => {
-                self.fetches.ytdlp = YtdlpState::Installing { done, total };
-            }
-            YtdlpInstall::Done => {
-                self.fetches.ytdlp = YtdlpState::Idle;
-                let waiting: Vec<u64> = self
-                    .fetches
-                    .jobs
-                    .iter()
-                    .filter(|job| job.needs_ytdlp())
-                    .map(|job| job.key)
-                    .collect();
-                for key in waiting {
-                    self.retry_fetch(key, cx);
-                }
-            }
-            YtdlpInstall::Failed(error) => self.fetches.ytdlp = YtdlpState::Failed(error),
+    pub(super) fn tool_install_event(&mut self, update: ToolInstall, cx: &mut Context<Self>) {
+        let ready = self.fetches.apply_install(update);
+        let waiting: Vec<u64> = self
+            .fetches
+            .jobs
+            .iter()
+            .filter(|job| job.needs().is_some_and(|tool| ready.contains(&tool)))
+            .map(|job| job.key)
+            .collect();
+        for key in waiting {
+            self.retry_fetch(key, cx);
         }
         cx.notify();
     }
@@ -452,14 +525,15 @@ impl Flick {
         let key = job.key;
         let p = job.progress;
         let waiting = job.wait_shown(cx);
-        let needs_ytdlp = job.needs_ytdlp();
-        let installing = match self.fetches.ytdlp {
-            YtdlpState::Installing { done, total } if needs_ytdlp => Some((done, total)),
-            _ => None,
-        };
+        let needs = job.needs();
+        let installing = self.fetches.installing_for(needs);
         let (color, bar, detail) = match &job.state {
-            JobState::Failed(_) if let Some((done, total)) = installing => {
-                let mut detail = tr("Installing yt-dlp…").to_owned();
+            JobState::Failed(_) if let Some((tool, done, total)) = installing => {
+                let mut detail = match tool {
+                    Tool::Ytdlp => tr("Installing yt-dlp…"),
+                    Tool::Ffmpeg => tr("Installing FFmpeg…"),
+                }
+                .to_owned();
                 let bar = match total.filter(|total| *total > 0) {
                     Some(total) => {
                         detail.push_str(&format!(
@@ -520,7 +594,7 @@ impl Flick {
             .gap_3()
             .px_3()
             .py_2p5()
-            // While yt-dlp installs, the row is working again, not failed.
+            // While its program installs, the row is working again, not failed.
             .child(fetch_icon(&t, failed && installing.is_none(), color))
             .child(
                 v_flex()
@@ -546,13 +620,24 @@ impl Flick {
                     .when_some(
                         match &job.state {
                             _ if installing.is_some() => None,
-                            JobState::Failed(_) if needs_ytdlp => Some(match &self.fetches.ytdlp {
-                                YtdlpState::Failed(error) => {
-                                    trf("Could not install yt-dlp: {0}", &[error])
-                                }
-                                _ => tr("Video sites need yt-dlp, a free downloader. Flick can install it for you.")
-                                    .to_owned(),
-                            }),
+                            JobState::Failed(_) if let Some(needs) = needs => {
+                                Some(match (&self.fetches.tools, needs) {
+                                    (ToolsState::Failed { tool, error }, Tool::Ytdlp)
+                                        if *tool == needs =>
+                                    {
+                                        trf("Could not install yt-dlp: {0}", &[error])
+                                    }
+                                    (ToolsState::Failed { tool, error }, Tool::Ffmpeg)
+                                        if *tool == needs =>
+                                    {
+                                        trf("Could not install FFmpeg: {0}", &[error])
+                                    }
+                                    (_, Tool::Ytdlp) => tr("Video sites need yt-dlp, a free downloader. Flick can install it for you.")
+                                        .to_owned(),
+                                    (_, Tool::Ffmpeg) => tr("This video needs FFmpeg, a free tool, to join its video and audio. Flick can install it for you.")
+                                        .to_owned(),
+                                })
+                            }
                             JobState::Failed(error) => Some(error.clone()),
                             _ => None,
                         },
@@ -576,17 +661,21 @@ impl Flick {
                     move |this, w, cx| this.open(path.clone(), this.chosen_by, w, cx),
                 ))
             })
-            .when(failed && needs_ytdlp && installing.is_none(), |d| {
+            .when_some(needs.filter(|_| installing.is_none()), |d, tool| {
+                let (id, label) = match tool {
+                    Tool::Ytdlp => ("fetch-install-ytdlp", tr("Install yt-dlp")),
+                    Tool::Ffmpeg => ("fetch-install-ffmpeg", tr("Install FFmpeg")),
+                };
                 d.child(self.button(
-                    ("fetch-install-ytdlp", row_key),
+                    (id, row_key),
                     Some("download"),
-                    tr("Install yt-dlp"),
+                    label,
                     true,
                     cx,
-                    move |this, _, cx| this.install_ytdlp(cx),
+                    move |this, _, cx| this.install_tool(tool, cx),
                 ))
             })
-            .when(failed && !needs_ytdlp, |d| {
+            .when(failed && needs.is_none(), |d| {
                 d.child(self.button(
                     ("fetch-retry", row_key),
                     None,
@@ -1061,6 +1150,97 @@ fn remote_fetch_detail(fetch: &FetchRow, machine: &str) -> (FetchTone, Option<f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows that failed for want of yt-dlp or FFmpeg show the install that
+    /// serves them, by the program being fetched, and start again once their
+    /// program is in place.
+    #[test]
+    fn rows_waiting_for_a_program_follow_its_install() {
+        let job = |error: String| Job {
+            id: 1,
+            key: 1,
+            title: "clip".into(),
+            source: FetchSource::Page("https://www.youtube.com/watch?v=x".into()),
+            folder: PathBuf::from("/downloads"),
+            progress: FetchProgress::default(),
+            saved: Vec::new(),
+            state: JobState::Failed(error),
+            removal_epoch: 0,
+            retrying: false,
+            waiting: Default::default(),
+            last_fraction: None,
+        };
+        assert_eq!(job(MissingYtdlp.to_string()).needs(), Some(Tool::Ytdlp));
+        // Only where Flick can install FFmpeg; the macOS app carries it.
+        assert_eq!(
+            job(MissingFfmpeg.to_string()).needs(),
+            flick_fetch::ffmpeg::release_asset().map(|_| Tool::Ffmpeg)
+        );
+        assert_eq!(
+            job("yt-dlp: Requested format is not available".into()).needs(),
+            None
+        );
+
+        let mut fetches = Fetches::default();
+        let installing = |ytdlp, tool| ToolsState::Installing {
+            ytdlp,
+            tool,
+            done: 0,
+            total: None,
+        };
+        // Install yt-dlp serves both kinds of row, and names FFmpeg while
+        // fetching it.
+        fetches.tools = installing(true, Tool::Ytdlp);
+        assert_eq!(
+            fetches.installing_for(Some(Tool::Ytdlp)),
+            Some((Tool::Ytdlp, 0, None))
+        );
+        assert_eq!(fetches.installing_for(None), None);
+        let progress = ToolInstall::Progress {
+            tool: Tool::Ffmpeg,
+            done: 5,
+            total: Some(10),
+        };
+        assert!(fetches.apply_install(progress).is_empty());
+        for needs in [Tool::Ytdlp, Tool::Ffmpeg] {
+            assert_eq!(
+                fetches.installing_for(Some(needs)),
+                Some((Tool::Ffmpeg, 5, Some(10)))
+            );
+        }
+        assert_eq!(
+            fetches.apply_install(ToolInstall::Done),
+            [Tool::Ytdlp, Tool::Ffmpeg]
+        );
+        assert!(matches!(fetches.tools, ToolsState::Idle));
+
+        // Install FFmpeg alone leaves rows waiting for yt-dlp as they are.
+        fetches.tools = installing(false, Tool::Ffmpeg);
+        assert_eq!(fetches.installing_for(Some(Tool::Ytdlp)), None);
+        assert!(fetches.installing_for(Some(Tool::Ffmpeg)).is_some());
+        assert_eq!(fetches.apply_install(ToolInstall::Done), [Tool::Ffmpeg]);
+
+        // FFmpeg failing after yt-dlp: rows that need only yt-dlp go ahead.
+        fetches.tools = installing(true, Tool::Ffmpeg);
+        let failed = ToolInstall::Failed {
+            tool: Tool::Ffmpeg,
+            error: "checksum".into(),
+        };
+        assert_eq!(fetches.apply_install(failed), [Tool::Ytdlp]);
+        assert!(matches!(
+            fetches.tools,
+            ToolsState::Failed {
+                tool: Tool::Ffmpeg,
+                ..
+            }
+        ));
+        fetches.tools = installing(true, Tool::Ytdlp);
+        let failed = ToolInstall::Failed {
+            tool: Tool::Ytdlp,
+            error: "offline".into(),
+        };
+        assert!(fetches.apply_install(failed).is_empty());
+    }
 
     #[test]
     fn remote_fetch_rows_describe_each_phase() {
