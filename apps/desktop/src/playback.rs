@@ -1223,6 +1223,11 @@ impl Player {
             // Copy-back decoding keeps the software renderer's frame access.
             ("hwdec", hwdec.as_str()),
             ("vd-lavc-dr", "no"),
+            // Software-decoded frames (MPEG-4 Part 2, VP8, MPEG-2) reach the
+            // GPU through pixel buffer objects, asynchronously: about half
+            // the instructions of a synchronous upload, with the same frames
+            // shown. Hardware frames are mapped, not uploaded, so unchanged.
+            ("opengl-pbo", "yes"),
             ("keep-open", "yes"),
             // The next song, when one is queued for gapless playback, opens
             // before the current one ends.
