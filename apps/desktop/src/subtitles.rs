@@ -13,6 +13,31 @@ pub enum Wake {
     Seeking,
 }
 
+/// The picture the overlay draws into, and the libmpv settings that scale
+/// and move bitmap and styled subtitles: `sub-scale`, `sub-pos`, and
+/// `sub-ass-override`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    /// The picture in device pixels.
+    pub size: (u32, u32),
+    pub scale: f32,
+    /// 100 is the bottom; Flick lowers it to clear the controls.
+    pub position: u32,
+    /// The user's style replaces styled subtitles' own.
+    pub restyle: bool,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self {
+            size: (0, 0),
+            scale: 1.,
+            position: 100,
+            restyle: false,
+        }
+    }
+}
+
 #[derive(Default, PartialEq)]
 pub struct Display {
     pub primary: Vec<Arc<Caption>>,

@@ -1,5 +1,6 @@
 //! Subtitle selection and work shared by both local AVPlayer inputs.
 
+pub mod ass;
 pub mod bitmap;
 pub mod mov;
 pub mod pgs;
