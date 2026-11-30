@@ -28,6 +28,9 @@ Flick plays a video through one of two engines. **AVFoundation**, Apple's own, t
 | CPU, 4K60 VP9/Opus WebM | **4.7%** | 61.8% (software VP9) | Flick 13× less |
 | CPU, 4K60 H.264 with sepia and contrast | **1.5%**, all 60 fps | 16.1%, 30 of 60 fps shown | Flick 11× less |
 | CPU, 1080p30 H.264 with an SRT | **1.8%** | 2.0% | WindowServer 7.6% vs 23.9% |
+| CPU, 1080i60 H.264 deinterlaced | **24%** (VideoToolbox Yadif) | 39% (Yadif) | Flick 1.6× less; libmpv in both runs |
+| CPU, 1080p30 H.264 with the wave effect | **3.7%** | 5.0% | libmpv on the GPU against VLC's CPU filter |
+| CPU, 1080p30 VP8/Vorbis WebM and Xvid AVI | 28% / 10–13% | 28–29% / 10–13% | A tie: no hardware decoder for either here, and both players use FFmpeg's decoders |
 | CPU, rotated 4K60 H.264 with 2:1 zoom | **2.9%** (AVFoundation), 7.6% (libmpv) | 90.4% (transform filter) | One debug-build sample. VLC used a smaller video window. |
 
 On a 4K60 H.264/AAC MKV, back to back with VLC: Flick **3.3%** of a core, energy impact **5.6**, GPU about 2%, with WindowServer at **5%**; VLC 7.7%, 12.3, 10%, and 23%. Through libmpv the same file took 8.94%. AVPlayer's memory for a remuxed MKV peaked at about 430 MB in the first minute and then settled at 120–190 MB; VLC held about 215 MB throughout. [Validation](VALIDATION.md#local-mkv-playback-through-avfoundation-on-2026-11-30)

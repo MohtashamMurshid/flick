@@ -6,6 +6,15 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Libmpv-only cases against VLC on 2026-11-30
+
+Mac mini (Apple M6, macOS 27.2, screen locked), Flick's debug build with `runtime-shaders` and the 0.1.2 DMG's libmpv, VLC 3.0.24 with `--aout=adummy`; both silent, about 1920 × 965 windows. Rounds alternated Flick and VLC, 12 s each after warm-up (`/tmp/flick-tools/cmp2.sh`). Other agents were compiling throughout, so absolute numbers moved by up to 2× between rounds of the same setting; only differences that held in every round are reported.
+
+- 1080i60 H.264 (generated with FFmpeg's `interlace` filter), Flick's GPU deinterlacing (`yadif_videotoolbox`) against VLC's Yadif: Flick 23.9% and 25.0% of a core, no drops; VLC 37.7% and 39.8%, none lost.
+- 1080p30 H.264 with the wave effect: Flick 3.7% and 3.7% (libmpv's shader), VLC 5.0% and 5.1% (`--video-filter=wave`).
+- 1080p30 VP8/Vorbis WebM: Flick 27.7% and 27.9%, VLC 29.4% and 27.7%. A tie: VideoToolbox decodes neither VP8 nor MPEG-4 Part 2 in hardware here (`VTIsHardwareDecodeSupported`), so both players decode in software with FFmpeg. Xvid AVI (MPEG-4 ASP with MP3) was likewise about even, 10–13% each. AVFoundation plays MPEG-4 Simple Profile from MP4 but refused Advanced Simple Profile with B-frames, which Xvid files use, so it can't take these.
+- Decoder thread counts (`vd-lavc-threads` 2, 4, auto) on VP8 and Xvid varied more between rounds than between settings; not concluded.
+
 ### Flick for iPhone and iPad on 2026-11-30
 
 - **Backend setup.** With an APFS clone of the existing Rust debug cache and `CARGO_INCREMENTAL=0`, `cargo run -p flick-serve -- --help` built and ran the server binary. Started it on `127.0.0.1` with a generated H.264/AAC film, a generated episode, and an SRT sidecar. FFmpeg selected `h264_videotoolbox` for the server tiers. Captured the real hello, library, pairing, and authorization responses for the Swift unit tests. The playback checks used generated files, with transfers disabled.
