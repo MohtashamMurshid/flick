@@ -48,7 +48,7 @@ Acceptance: one native app can share a generated video, another instance can dow
 
 ### 3. Finish playback quality and native distribution
 
-- [ ] Implement and measure efficient native GPU presentation, starting with macOS, then Windows and Linux. Done and measured on macOS against VLC 3.0.24 ([VLC parity](VLC_PARITY.md)); Windows and Linux remain.
+- [ ] Implement and measure efficient native GPU presentation, starting with macOS, then Windows and Linux. Done and measured on macOS against VLC 3.0.24 ([VLC parity](VLC_PARITY.md)). On Wayland, libmpv draws through EGL into a sub-surface beneath GPUI's window (`wayland_video.rs`), built and awaiting its first CI run; Windows and X11 remain.
 - [ ] Verify native-resolution video, sound/synchronization, resize, subtitles, paused seeking, fullscreen, and sustained resource use on each OS.
 - [ ] Package native dependencies and ship the applicable notices/licenses. macOS packaging is drafted but unverified (item 25); Windows and Linux are not started.
 - [ ] Run the configured transfer regression jobs on native Windows, macOS, and Linux CI and record their results.
