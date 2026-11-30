@@ -708,6 +708,11 @@ impl Flick {
             .size_full()
             .when(!native, |d| d.bg(rgb(0x000000)))
             .child(self.video_surface(cx))
+            .children(if native {
+                self.subtitle_overlay(if show { controls_height + 8. } else { 0. })
+            } else {
+                None
+            })
             .children(titlebar)
             .children(controls)
             .when_some(self.error.clone(), |d, error| {

@@ -226,6 +226,14 @@ impl Index {
         Ok(index)
     }
 
+    pub fn subtitle_scan(&self) -> super::SubtitleScan {
+        super::SubtitleScan {
+            scale: self.scale,
+            first_cluster: self.first_cluster,
+            end: self.end,
+        }
+    }
+
     pub fn nanos(&self, timestamp: i64) -> Result<i64> {
         Ok(i64::try_from(
             i128::from(timestamp) * i128::from(self.scale),
@@ -376,7 +384,7 @@ pub struct Blocks<'a> {
 }
 
 impl<'a> Blocks<'a> {
-    fn new(reader: &'a mut Reader, offset: u64, segment_end: u64) -> Result<Self> {
+    pub(super) fn new(reader: &'a mut Reader, offset: u64, segment_end: u64) -> Result<Self> {
         let mut blocks = Self {
             reader,
             cluster: 0,
@@ -454,11 +462,15 @@ impl<'a> Blocks<'a> {
     fn block(&mut self, outer: Element) -> Result<Block> {
         let mut inner = None;
         let mut key = true;
+        let mut duration = None;
+        let mut additions = None;
         if outer.id == 0xa0 {
             children(self.reader, outer, |_, field| {
                 match field.id {
                     0xa1 => inner = Some(field),
-                    0xfb => key = false, // ReferenceBlock
+                    0x9b => duration = Some(field), // BlockDuration
+                    0x75a1 => additions = Some(field), // BlockAdditions
+                    0xfb => key = false,            // ReferenceBlock
                     _ => {}
                 }
                 Ok(())
@@ -483,10 +495,56 @@ impl<'a> Blocks<'a> {
             data,
             end: inner.end,
             timestamp,
+            duration,
+            additions,
             track,
             key: key && (outer.id == 0xa0 || header[2] & 0x80 != 0),
             lace: (header[2] >> 1) & 3,
         })
+    }
+
+    pub(super) fn subtitle(&mut self, block: &Block, webvtt: bool) -> Result<(u64, Vec<u8>)> {
+        if webvtt && let Some(additions) = block.additions {
+            children(self.reader, additions, |reader, more| {
+                if more.id == 0xa6 {
+                    children(reader, more, |reader, field| {
+                        if field.id == 0xa5 {
+                            ensure!(
+                                field.end - field.data <= 1024 * 1024,
+                                "Invalid WebVTT cue metadata"
+                            );
+                            let mut data = vec![0; (field.end - field.data) as usize];
+                            reader.read_exact(&mut data)?;
+                            // The first line is placement settings. Subsequent
+                            // lines are the identifier and any comments.
+                            let settings = std::str::from_utf8(&data)?
+                                .split('\n')
+                                .next()
+                                .unwrap_or_default();
+                            ensure!(
+                                settings.trim().is_empty(),
+                                "WebVTT cue uses custom placement"
+                            );
+                        }
+                        Ok(())
+                    })?;
+                }
+                Ok(())
+            })?;
+        }
+        let duration = block
+            .duration
+            .context("Subtitle BlockGroup has no duration")?;
+        ensure!(
+            block.lace == 0 && block.end - block.data <= 1024 * 1024,
+            "Invalid subtitle block"
+        );
+        go(self.reader, duration.data)?;
+        let duration = uint(self.reader, duration)?;
+        go(self.reader, block.data)?;
+        let mut data = vec![0; (block.end - block.data) as usize];
+        self.reader.read_exact(&mut data)?;
+        Ok((duration, data))
     }
 
     pub fn frames(&mut self, block: &Block) -> Result<Vec<Vec<u8>>> {
@@ -526,6 +584,8 @@ pub struct Block {
     data: u64,
     end: u64,
     pub timestamp: i64,
+    duration: Option<Element>,
+    additions: Option<Element>,
     pub track: u64,
     pub key: bool,
     lace: u8,

@@ -5,15 +5,14 @@
 //! with WindowServer at 26%, 23%, and 7% to composite them. So a local
 //! video AVFoundation decodes in hardware plays through AVPlayer on an
 //! AVPlayerLayer inside Flick's video layer. The MKV remuxer provides the
-//! video and default audio as HLS, with other tracks available through
-//! libmpv. Everything Flick adds that
-//! AVPlayer can't do (filters, effects, audio effects, subtitles, overlays,
-//! amplified volume) hands playback back to libmpv at the same moment; see
+//! video and default audio as HLS, and Flick overlays supported text
+//! subtitles. Effects, styled or bitmap subtitles and amplified volume
+//! hand playback back to libmpv at the same moment. See
 //! [`Native::take_fallback`].
 //!
 //! The engine lives in the player proxy and is driven from the main thread,
 //! where Flick's interface reads and controls it. libmpv stays loaded and
-//! idle beside it, receiving every property, so a hand-back finds it set up.
+//! idle beside it, receiving shared properties so a hand-back finds it set up.
 
 // Elsewhere there is no engine; the parsing stays for one day having one.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -94,15 +93,16 @@ fn meaning(name: &str, value: &str) -> Meaning {
         "video-rotate" => off(&["0", "no"]),
         "video-aspect-override" => off(&["no", "-1", "0"]),
         "video-unscaled" | "deinterlace" => off(&["no"]),
-        "ab-loop-a" | "ab-loop-b" | "secondary-sid" => off(&["no"]),
+        "ab-loop-a" | "ab-loop-b" => off(&["no"]),
+        "sub-fps" => zero(),
+        "sub-codepage" => off(&["auto", "utf-8", "UTF-8"]),
         "audio-channels" => off(&["auto", "auto-safe"]),
         "pitch" => match number(value) {
             Some(pitch) if (pitch - 1.).abs() < 1e-6 => Meaning::Neutral,
             _ => Meaning::NeedsLibmpv,
         },
-        // A file AVPlayer plays has one sound track and no subtitles.
+        // Native MP4/MOV playback has at most one sound track.
         "aid" => off(&["1", "auto"]),
-        "sid" => off(&["no", "auto"]),
         _ => Meaning::Neutral,
     }
 }
@@ -156,7 +156,6 @@ fn action(args: &[&str]) -> Action {
         ["add", "volume", step] => number(step).map_or(Action::NeedsLibmpv, Action::AddVolume),
         ["add", "speed", step] => number(step).map_or(Action::NeedsLibmpv, Action::AddSpeed),
         ["add", "chapter", step] => step.parse().map_or(Action::NeedsLibmpv, Action::AddChapter),
-        ["add", "sub-delay", _] => Action::Ignore,
         ["screenshot-to-file", path, ..] => Action::Screenshot(PathBuf::from(path)),
         ["stop", ..] => Action::Stop,
         ["osd-overlay", _, "none", ..] | ["overlay-remove", ..] | ["ao-reload"] => Action::Ignore,
@@ -267,7 +266,19 @@ impl Native {
         let fallback = fallback.get_or_insert_with(|| Fallback {
             position: if snapshot.eof { 0. } else { snapshot.position },
             paused: snapshot.paused,
-            replay: Vec::new(),
+            replay: {
+                #[cfg(target_os = "macos")]
+                {
+                    self.engine
+                        .borrow()
+                        .as_ref()
+                        .map_or_else(Vec::new, |engine| engine.subtitles.replay())
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    Vec::new()
+                }
+            },
         });
         if let Some(command) = replay {
             fallback.replay.push(command);
@@ -283,25 +294,54 @@ impl Native {
         Some(fallback)
     }
 
-    /// Applies a property AVPlayer understands; others that change the
-    /// picture or sound hand playback to libmpv.
-    pub fn property(&self, name: &str, value: &str) {
-        if !self.active() || self.fallback.borrow().is_some() {
-            return;
+    /// Applies a property to AVPlayer. Returns true for subtitle settings
+    /// owned by the active engine, since its track IDs can differ from libmpv's.
+    pub fn property(&self, name: &str, value: &str) -> bool {
+        if !self.active() {
+            return false;
+        }
+        let pending = self.fallback.borrow().is_some();
+        #[cfg(target_os = "macos")]
+        if matches!(name, "sid" | "secondary-sid" | "sub-delay") {
+            let command = {
+                let mut engine = self.engine.borrow_mut();
+                let subtitles = &mut engine
+                    .as_mut()
+                    .expect("Active AVPlayer must exist")
+                    .subtitles;
+                if pending {
+                    Some(subtitles.libmpv_selection(name, value))
+                } else if name == "sub-delay" {
+                    subtitles.delay = number(value).unwrap_or_default();
+                    None
+                } else if subtitles.select(name, value) {
+                    None
+                } else {
+                    Some(subtitles.libmpv_selection(name, value))
+                }
+            };
+            if let Some(command) = command {
+                tracing::info!(name, value, "Handing subtitle selection to libmpv");
+                self.need_libmpv(Some(command));
+            }
+            return true;
+        }
+        if pending {
+            return false;
         }
         let meaning = meaning(name, value);
         #[cfg(target_os = "macos")]
-        if self.is_mkv() && matches!(name, "aid" | "sid") {
+        if self.is_mkv() && name == "aid" {
             if self
                 .engine
                 .borrow()
                 .as_ref()
-                .is_some_and(|engine| engine.track_handover(name, value))
+                .is_some_and(|engine| engine.audio_handover(value))
             {
                 tracing::info!(name, value, "Handing track selection to libmpv");
                 self.need_libmpv(Some(vec!["set".into(), name.into(), value.into()]));
             }
-            return;
+            return false;
         }
         if meaning == Meaning::NeedsLibmpv {
             tracing::info!(name, value, "Handing playback to libmpv");
@@ -312,6 +352,7 @@ impl Native {
                 engine.apply(meaning);
             }
         }
+        false
     }
 
     /// Runs a command: Some when AVPlayer took it, None for libmpv (only
@@ -319,6 +360,22 @@ impl Native {
     pub fn command(&self, args: &[&str]) -> Option<anyhow::Result<()>> {
         if !self.active() {
             return None;
+        }
+        #[cfg(target_os = "macos")]
+        if self.fallback.borrow().is_none() {
+            let mut engine = self.engine.borrow_mut();
+            if let Some(engine) = engine.as_mut() {
+                match args {
+                    ["sub-add", path, "select"] if engine.subtitles.load(Path::new(path)) => {
+                        return Some(Ok(()));
+                    }
+                    ["add", "sub-delay", value] if let Some(step) = number(value) => {
+                        engine.subtitles.delay += step;
+                        return Some(Ok(()));
+                    }
+                    _ => {}
+                }
+            }
         }
         let action = action(args);
         #[cfg(target_os = "macos")]
@@ -376,6 +433,42 @@ impl Native {
         }
         #[cfg(not(target_os = "macos"))]
         None
+    }
+
+    /// Visible cues and the next update required by the media clock.
+    pub fn subtitle_frame(&self) -> (crate::subtitles::Display, Option<crate::subtitles::Wake>) {
+        #[cfg(target_os = "macos")]
+        {
+            if self.active() && self.fallback.borrow().is_none() {
+                let frame = {
+                    let mut engine = self.engine.borrow_mut();
+                    engine.as_mut().and_then(|engine| engine.subtitle_frame())
+                };
+                if let Some(frame) = frame {
+                    return frame;
+                }
+                self.need_libmpv(None);
+            }
+        }
+        (crate::subtitles::Display::default(), None)
+    }
+
+    pub fn watch_subtitle_boundary(
+        &self,
+        boundary: Option<f64>,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        #[cfg(target_os = "macos")]
+        {
+            self.engine
+                .borrow_mut()
+                .as_mut()?
+                .watch_subtitle_boundary(boundary)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = boundary;
+            None
+        }
     }
 
     pub fn poll_events(&self) -> Vec<PlayerEvent> {
@@ -478,11 +571,13 @@ fn codec_name(code: u32) -> String {
 }
 
 #[cfg(target_os = "macos")]
-mod mac {
+pub(crate) mod mac {
     use super::{Action, Meaning, Target, amplitude, codec_name};
     use crate::gpu_present::CGSize;
     use crate::mkv_hls::{Mkv, Server};
+    use crate::native_subtitles::{Subtitles, mov};
     use crate::playback::{Chapter, PlaybackSnapshot, PlayerEvent, Track, VideoLayer};
+    use crate::subtitles::{Display, Wake};
     use anyhow::Context;
     use objc2::encode::{Encode, Encoding, RefEncode};
     use objc2::rc::autoreleasepool;
@@ -490,6 +585,9 @@ mod mac {
     use objc2::{class, msg_send};
     use std::ffi::{CStr, CString, c_void};
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
 
     #[repr(C)]
     #[derive(Clone, Copy, Debug, Default)]
@@ -575,13 +673,13 @@ mod mac {
         fn CFRelease(object: *const c_void);
     }
 
-    fn ns_string(text: &str) -> *mut AnyObject {
+    pub(crate) fn ns_string(text: &str) -> *mut AnyObject {
         let text = CString::new(text).unwrap_or_default();
         // SAFETY: a NUL-terminated UTF-8 string; the result is autoreleased.
         unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
     }
 
-    fn rust_string(string: *mut AnyObject) -> String {
+    pub(crate) fn rust_string(string: *mut AnyObject) -> String {
         if string.is_null() {
             return String::new();
         }
@@ -596,13 +694,13 @@ mod mac {
         }
     }
 
-    fn seconds(time: CMTime) -> f64 {
+    pub(crate) fn seconds(time: CMTime) -> f64 {
         // SAFETY: a plain value conversion.
         let seconds = unsafe { CMTimeGetSeconds(time) };
         if seconds.is_finite() { seconds } else { 0. }
     }
 
-    fn file_url(path: &Path) -> Option<*mut AnyObject> {
+    pub(crate) fn file_url(path: &Path) -> Option<*mut AnyObject> {
         let path = path.to_str()?;
         // SAFETY: an autoreleased NSURL from an NSString path.
         let url: *mut AnyObject =
@@ -610,7 +708,7 @@ mod mac {
         (!url.is_null()).then_some(url)
     }
 
-    unsafe fn tracks(asset: *mut AnyObject, kind: &str) -> Vec<*mut AnyObject> {
+    pub(crate) unsafe fn tracks(asset: *mut AnyObject, kind: &str) -> Vec<*mut AnyObject> {
         // SAFETY: guaranteed by the caller: a live AVAsset.
         unsafe {
             let array: *mut AnyObject = msg_send![asset, tracksWithMediaType: ns_string(kind)];
@@ -624,7 +722,7 @@ mod mac {
         }
     }
 
-    unsafe fn subtype(track: *mut AnyObject) -> u32 {
+    pub(crate) unsafe fn subtype(track: *mut AnyObject) -> u32 {
         // SAFETY: guaranteed by the caller: a live AVAssetTrack.
         unsafe {
             let descriptions: *mut AnyObject = msg_send![track, formatDescriptions];
@@ -649,11 +747,12 @@ mod mac {
         bitrate: f64,
         video_codec: String,
         audio: Option<(String, String)>,
+        subtitles: Vec<mov::TextTrack>,
     }
 
     /// The file's facts, when AVPlayer plays it as Flick needs: a playable
     /// local file with one video track the hardware decodes, at most one
-    /// sound track, and no subtitle tracks or chapters.
+    /// sound track, supported text subtitles, and no chapters.
     fn probe(path: &Path) -> Option<Probe> {
         autoreleasepool(|_| {
             let url = file_url(path)?;
@@ -708,19 +807,16 @@ mod mac {
             let playable: bool = msg_send![asset, isPlayable];
             let video = tracks(asset, "vide");
             let audio = tracks(asset, "soun");
-            let text = ["sbtl", "clcp", "text"]
-                .iter()
-                .map(|kind| tracks(asset, kind).len())
-                .sum::<usize>();
             let chapters: *mut AnyObject = msg_send![asset, availableChapterLocales];
             let chapters: usize = if chapters.is_null() {
                 0
             } else {
                 msg_send![chapters, count]
             };
-            if !playable || video.len() != 1 || audio.len() > 1 || text > 0 || chapters > 0 {
+            if !playable || video.len() != 1 || audio.len() > 1 || chapters > 0 {
                 return None;
             }
+            let subtitles = mov::probe(asset)?;
             let codec = subtype(video[0]);
             if VTIsHardwareDecodeSupported(codec) == 0 {
                 return None;
@@ -742,6 +838,7 @@ mod mac {
                 bitrate: f64::from(bitrate),
                 video_codec: codec_name(codec),
                 audio,
+                subtitles,
             })
         }
     }
@@ -755,6 +852,8 @@ mod mac {
         mkv: Option<Server>,
         timeline_offset: f64,
         tracks: Vec<Track>,
+        pub subtitles: Subtitles,
+        subtitle_observer: *mut AnyObject,
         chapters: Vec<Chapter>,
         paused: bool,
         volume: f64,
@@ -767,7 +866,7 @@ mod mac {
         ended: bool,
         /// Where a seek is going, reported until AVPlayer gets there, as
         /// libmpv's player reports it at once.
-        seeking: Option<(f64, std::time::Instant)>,
+        seeking: Option<(f64, Instant, Arc<AtomicBool>)>,
     }
 
     impl Engine {
@@ -776,43 +875,47 @@ mod mac {
             host: &VideoLayer,
             from: &PlaybackSnapshot,
         ) -> anyhow::Result<Self> {
-            let (mkv, timeline_offset, tracks, chapters, mkv_probe) = if mkv_path(path) {
-                let mut mkv = open_mkv(path)?;
-                let video = mkv
-                    .tracks
-                    .iter()
-                    .find(|track| track.kind == "video")
-                    .context("Missing MKV video")?;
-                let audio = mkv
-                    .tracks
-                    .iter()
-                    .find(|track| track.kind == "audio" && track.selected)
-                    .context("Missing MKV audio")?;
-                let probe = Probe {
-                    duration: mkv.duration(),
-                    width: video.width,
-                    height: video.height,
-                    fps: mkv.fps(),
-                    bitrate: mkv.bitrate,
-                    video_codec: codec_name(mkv.video_codec()),
-                    audio: Some((
-                        audio.codec.clone().unwrap_or_default(),
-                        audio.language.clone(),
-                    )),
+            let (mkv, timeline_offset, mut tracks, chapters, mkv_probe, mkv_subtitles) =
+                if mkv_path(path) {
+                    let mut mkv = open_mkv(path)?;
+                    let video = mkv
+                        .tracks
+                        .iter()
+                        .find(|track| track.kind == "video")
+                        .context("Missing MKV video")?;
+                    let audio = mkv
+                        .tracks
+                        .iter()
+                        .find(|track| track.kind == "audio" && track.selected)
+                        .context("Missing MKV audio")?;
+                    let probe = Probe {
+                        duration: mkv.duration(),
+                        width: video.width,
+                        height: video.height,
+                        fps: mkv.fps(),
+                        bitrate: mkv.bitrate,
+                        video_codec: codec_name(mkv.video_codec()),
+                        audio: Some((
+                            audio.codec.clone().unwrap_or_default(),
+                            audio.language.clone(),
+                        )),
+                        subtitles: Vec::new(),
+                    };
+                    let tracks = std::mem::take(&mut mkv.tracks);
+                    let chapters = std::mem::take(&mut mkv.chapters);
+                    let offset = mkv.time_offset();
+                    let subtitles = (mkv.subtitle_scan(), std::mem::take(&mut mkv.subtitles));
+                    (
+                        Some(Server::start(mkv)?),
+                        offset,
+                        tracks,
+                        chapters,
+                        Some(probe),
+                        Some(subtitles),
+                    )
+                } else {
+                    (None, 0., Vec::new(), Vec::new(), None, None)
                 };
-                let tracks = std::mem::take(&mut mkv.tracks);
-                let chapters = std::mem::take(&mut mkv.chapters);
-                let offset = mkv.time_offset();
-                (
-                    Some(Server::start(mkv)?),
-                    offset,
-                    tracks,
-                    chapters,
-                    Some(probe),
-                )
-            } else {
-                (None, 0., Vec::new(), Vec::new(), None)
-            };
             autoreleasepool(|_| {
                 let url = if let Some(server) = &mkv {
                     // SAFETY: the URL and its string are autoreleased.
@@ -829,9 +932,31 @@ mod mac {
                         URLAssetWithURL: url,
                         options: std::ptr::null_mut::<AnyObject>()
                     ];
-                    let probe = mkv_probe
+                    let mut probe = mkv_probe
                         .or_else(|| probe_asset(asset))
                         .ok_or_else(|| anyhow::anyhow!("AVFoundation can't play this file"))?;
+                    let mut embedded = Vec::new();
+                    tracks.retain(|track| {
+                        if track.kind == "sub" {
+                            embedded.push(track.clone());
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    embedded.extend(probe.subtitles.iter().map(|track| Track {
+                        id: track.id,
+                        kind: "sub".into(),
+                        language: track.language.clone(),
+                        codec: Some("mov_text".into()),
+                        ..Default::default()
+                    }));
+                    let subtitles = Subtitles::new(
+                        path,
+                        embedded,
+                        mkv_subtitles,
+                        std::mem::take(&mut probe.subtitles),
+                    );
                     let item: *mut AnyObject =
                         msg_send![class!(AVPlayerItem), playerItemWithAsset: asset];
                     let _: *mut AnyObject = msg_send![item, retain];
@@ -844,6 +969,14 @@ mod mac {
                     let player: *mut AnyObject =
                         msg_send![class!(AVPlayer), playerWithPlayerItem: item];
                     let _: *mut AnyObject = msg_send![player, retain];
+                    let _: () =
+                        msg_send![player, setAppliesMediaSelectionCriteriaAutomatically: false];
+                    let legible: *mut AnyObject = msg_send![
+                        asset, mediaSelectionGroupForMediaCharacteristic: ns_string("AVMediaCharacteristicLegible")
+                    ];
+                    if !legible.is_null() {
+                        let _: () = msg_send![item, selectMediaOption: std::ptr::null_mut::<AnyObject>(), inMediaSelectionGroup: legible];
+                    }
                     // Hold the last frame at the end, as libmpv's keep-open does.
                     let _: () = msg_send![player, setActionAtItemEnd: 1isize];
                     let layer: *mut AnyObject =
@@ -873,6 +1006,8 @@ mod mac {
                         mkv,
                         timeline_offset,
                         tracks,
+                        subtitles,
+                        subtitle_observer: std::ptr::null_mut(),
                         chapters,
                         // A load plays, as libmpv's does.
                         paused: false,
@@ -901,22 +1036,13 @@ mod mac {
             self.mkv.is_some()
         }
 
-        pub fn track_handover(&self, name: &str, value: &str) -> bool {
-            if !self.is_mkv() {
-                return false;
-            }
-            match name {
-                "aid" => {
-                    value != "auto"
-                        && !value.parse::<i64>().is_ok_and(|id| {
-                            self.tracks.iter().any(|track| {
-                                track.kind == "audio" && track.selected && track.id == id
-                            })
-                        })
-                }
-                "sid" => !matches!(value, "no" | "auto"),
-                _ => false,
-            }
+        pub fn audio_handover(&self, value: &str) -> bool {
+            value != "auto"
+                && !value.parse::<i64>().is_ok_and(|id| {
+                    self.tracks
+                        .iter()
+                        .any(|track| track.kind == "audio" && track.selected && track.id == id)
+                })
         }
 
         fn apply_sound(&self) {
@@ -944,7 +1070,7 @@ mod mac {
             });
         }
 
-        pub fn apply(&mut self, meaning: Meaning) {
+        pub(super) fn apply(&mut self, meaning: Meaning) {
             match meaning {
                 Meaning::Pause(paused) => {
                     if !paused && self.ended {
@@ -989,7 +1115,11 @@ mod mac {
         fn seek_to(&mut self, target: f64, exact: bool) {
             let target = target.clamp(0., self.probe.duration);
             self.ended = false;
-            self.seeking = Some((target, std::time::Instant::now()));
+            let complete = Arc::new(AtomicBool::new(false));
+            self.seeking = Some((target, Instant::now(), complete.clone()));
+            let completion = block2::RcBlock::new(move |_: objc2::runtime::Bool| {
+                complete.store(true, Ordering::Release);
+            });
             // SAFETY: the player is live; CMTimes are plain values.
             unsafe {
                 let time = CMTimeMakeWithSeconds(target + self.timeline_offset, 600);
@@ -1002,15 +1132,19 @@ mod mac {
                     self.player,
                     seekToTime: time,
                     toleranceBefore: tolerance,
-                    toleranceAfter: tolerance
+                    toleranceAfter: tolerance,
+                    completionHandler: &*completion
                 ];
             }
         }
 
-        pub fn run(&mut self, action: Action) -> anyhow::Result<()> {
+        pub(super) fn run(&mut self, action: Action) -> anyhow::Result<()> {
             match action {
                 Action::Seek { target, exact } => {
-                    let from = self.seeking.map_or_else(|| self.position(), |(at, _)| at);
+                    let from = self
+                        .seeking
+                        .as_ref()
+                        .map_or_else(|| self.position(), |(at, _, _)| *at);
                     let target = match target {
                         Target::Absolute(at) => at,
                         Target::Relative(by) => from + by,
@@ -1038,7 +1172,10 @@ mod mac {
                 }
                 Action::AddChapter(step) => {
                     if let Some(last) = self.chapters.len().checked_sub(1) {
-                        let at = self.seeking.map_or_else(|| self.position(), |(at, _)| at);
+                        let at = self
+                            .seeking
+                            .as_ref()
+                            .map_or_else(|| self.position(), |(at, _, _)| *at);
                         let current =
                             self.chapters.partition_point(|chapter| chapter.time <= at) as i64 - 1;
                         let next = current.saturating_add(step).clamp(0, last as i64);
@@ -1096,17 +1233,83 @@ mod mac {
             events
         }
 
-        pub fn snapshot(&mut self) -> PlaybackSnapshot {
-            let mut position = self.position();
-            if let Some((target, since)) = self.seeking {
-                if (position - target).abs() < 0.25
-                    || since.elapsed() > std::time::Duration::from_secs(2)
-                {
-                    self.seeking = None;
-                } else {
-                    position = target;
-                }
+        fn seek_target(&mut self) -> Option<f64> {
+            let (target, since, complete) = self.seeking.as_ref()?;
+            if complete.load(Ordering::Acquire) || since.elapsed() > Duration::from_secs(2) {
+                self.seeking = None;
+                None
+            } else {
+                Some(*target)
             }
+        }
+
+        pub fn subtitle_frame(&mut self) -> Option<(Display, Option<Wake>)> {
+            if self.subtitles.poll() {
+                return None;
+            }
+            if !self.subtitles.selected() {
+                return Some((Display::default(), None));
+            }
+            let seeking = self.seek_target();
+            let position = seeking.unwrap_or_else(|| self.position());
+            let (display, boundary) = self.subtitles.at(position);
+            let wake = if seeking.is_some() {
+                Some(Wake::Seeking)
+            } else if self.paused || self.ended {
+                None
+            } else {
+                boundary.map(Wake::Boundary)
+            };
+            Some((display, wake))
+        }
+
+        fn remove_subtitle_observer(&mut self) {
+            if !self.subtitle_observer.is_null() {
+                // SAFETY: this token is retained from this live player.
+                unsafe {
+                    let _: () = msg_send![self.player, removeTimeObserver: self.subtitle_observer];
+                    let _: () = msg_send![self.subtitle_observer, release];
+                }
+                self.subtitle_observer = std::ptr::null_mut();
+            }
+        }
+
+        pub fn watch_subtitle_boundary(
+            &mut self,
+            boundary: Option<f64>,
+        ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+            self.remove_subtitle_observer();
+            let boundary = boundary?;
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let send = std::sync::Mutex::new(Some(send));
+            let callback = block2::RcBlock::new(move || {
+                if let Some(send) = send.lock().unwrap().take() {
+                    let _ = send.send(());
+                }
+            });
+            autoreleasepool(|_| {
+                // SAFETY: the player is live; AVPlayer copies the callback.
+                // A nil queue runs it on the main queue. Retain the token
+                // before leaving the pool so it can be removed on seek.
+                unsafe {
+                    let time =
+                        CMTimeMakeWithSeconds(boundary + self.timeline_offset + 0.001, 600_000);
+                    let value: *mut AnyObject = msg_send![class!(NSValue), valueWithCMTime: time];
+                    let times: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: value];
+                    let observer: *mut AnyObject = msg_send![
+                        self.player, addBoundaryTimeObserverForTimes: times,
+                        queue: std::ptr::null_mut::<AnyObject>(), usingBlock: &*callback
+                    ];
+                    if !observer.is_null() {
+                        self.subtitle_observer = msg_send![observer, retain];
+                    }
+                }
+            });
+            (!self.subtitle_observer.is_null()).then_some(receive)
+        }
+
+        pub fn snapshot(&mut self) -> PlaybackSnapshot {
+            let position = self.seek_target().unwrap_or_else(|| self.position());
             let duration = self.probe.duration;
             // SAFETY: the player is live.
             let status: isize = unsafe { msg_send![self.player, timeControlStatus] };
@@ -1142,6 +1345,7 @@ mod mac {
             if self.is_mkv() {
                 tracks.clone_from(&self.tracks);
             }
+            tracks.extend(self.subtitles.tracks());
             PlaybackSnapshot {
                 paused: self.paused,
                 position: if self.ended { duration } else { position },
@@ -1149,6 +1353,8 @@ mod mac {
                 volume: self.volume,
                 muted: self.muted,
                 speed: self.speed,
+                sub_delay: self.subtitles.delay,
+                secondary_sid: self.subtitles.secondary(),
                 tracks,
                 chapters: self.chapters.clone(),
                 eof: self.ended,
@@ -1226,6 +1432,7 @@ mod mac {
 
     impl Drop for Engine {
         fn drop(&mut self) {
+            self.remove_subtitle_observer();
             autoreleasepool(|_| {
                 // SAFETY: objects retained in `open`, released once here.
                 unsafe {
@@ -1340,7 +1547,7 @@ mod tests {
             ("speed", "8"),
             ("audio-delay", "0.2"),
             ("aid", "2"),
-            ("sid", "1"),
+            ("sub-fps", "25"),
         ] {
             assert_eq!(meaning(name, value), Meaning::NeedsLibmpv, "{name}={value}");
         }

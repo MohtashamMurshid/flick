@@ -46,6 +46,8 @@ mod playlist_ui;
 mod remote_library_ui;
 #[path = "settings_ui.rs"]
 mod settings_ui;
+#[path = "subtitle_overlay_ui.rs"]
+mod subtitle_overlay_ui;
 #[path = "video_wall_ui.rs"]
 mod video_wall_ui;
 
@@ -538,6 +540,7 @@ pub struct Flick {
     controls_shown: bool,
     /// mpv `sub-pos`, raised so subtitles stay above visible controls.
     subtitle_position: u32,
+    subtitles: subtitle_overlay_ui::SubtitleOverlay,
     /// Set by Tab and arrow navigation, cleared by the mouse. Focus rings
     /// and focus tooltips show only while navigating by keyboard.
     keyboard_nav: bool,
@@ -975,6 +978,7 @@ impl Flick {
             entered_player: Instant::now(),
             controls_shown: true,
             subtitle_position: 100,
+            subtitles: Default::default(),
             keyboard_nav: false,
             control_focus: RefCell::default(),
             focused: None,
@@ -2360,6 +2364,7 @@ impl Flick {
             self.focus.focus(window);
         }
         self.snapshot = PlaybackSnapshot::default();
+        self.subtitles = Default::default();
         self.error = None;
         self.menu = None;
         self.opened_at = Some(Instant::now());
@@ -3718,6 +3723,7 @@ impl Flick {
         if loaded_now {
             self.finish_native_handover(cx);
         }
+        self.refresh_subtitles(cx);
         self.follow_native_engine(window, cx);
         if let Some(source) = advanced {
             self.gapless_advanced(source, window, cx);
@@ -3866,6 +3872,7 @@ impl Flick {
                 self.snapshot = player.snapshot();
             }
         }
+        self.refresh_subtitles(cx);
         cx.notify();
     }
 
@@ -3881,6 +3888,7 @@ impl Flick {
                 self.snapshot = player.snapshot();
             }
         }
+        self.refresh_subtitles(cx);
         cx.notify();
     }
 
@@ -5024,6 +5032,7 @@ impl Flick {
                 }
                 self.snapshot.position = target;
             }
+            self.refresh_subtitles(cx);
             cx.notify();
         }
     }
@@ -5038,6 +5047,7 @@ impl Flick {
             self.error = Some(error.to_string());
         }
         self.cancel_preview();
+        self.refresh_subtitles(cx);
         cx.notify();
     }
 

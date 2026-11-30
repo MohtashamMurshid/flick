@@ -173,7 +173,8 @@ impl PipView {
 impl Render for PipView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.a11y.begin(window, cx);
-        let (frame, playing, title, mut buffering, native) = self
+        let covered = if self.chrome.visible() { 48. } else { 0. };
+        let (frame, playing, title, mut buffering, native, subtitles) = self
             .flick
             .upgrade()
             .map(|flick| {
@@ -187,9 +188,10 @@ impl Render for PipView {
                         .native_video
                         .clone()
                         .filter(|_| flick.native_picture_shown()),
+                    flick.subtitle_overlay(covered),
                 )
             })
-            .unwrap_or_else(|| (None, false, String::new(), Fade::at(0.), None));
+            .unwrap_or_else(|| (None, false, String::new(), Fade::at(0.), None, None));
         let t = cx.theme().clone();
         // Reduce motion turned on mid-fade lands both fades where they are
         // heading, on this render.
@@ -272,6 +274,7 @@ impl Render for PipView {
                 cx.stop_propagation();
             }))
             .when_some(frame, |d, frame| d.child(frame))
+            .children(subtitles)
             .when(buffering > 0., |d| {
                 d.child(h_flex().absolute().inset_0().justify_center().child(
                     player_ui::buffering_pill(&t, "pip-buffering-spinner", 12.).opacity(buffering),

@@ -196,12 +196,15 @@ fn paint_line(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
+    // Flick: Centered and right-aligned text can paint beyond the natural line
+    // width. Include the alignment area when ordering overlapping layers.
+    let width = match align {
+        TextAlign::Left => layout.width,
+        _ => layout.width.max(align_width.unwrap_or(layout.width)),
+    };
     let line_bounds = Bounds::new(
         origin,
-        size(
-            layout.width,
-            line_height * (wrap_boundaries.len() as f32 + 1.),
-        ),
+        size(width, line_height * (wrap_boundaries.len() as f32 + 1.)),
     );
     window.paint_layer(line_bounds, |window| {
         let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
