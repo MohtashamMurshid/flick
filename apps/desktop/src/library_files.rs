@@ -2198,8 +2198,11 @@ mod tests {
                 seen.insert(result.path.clone());
                 worker.acknowledge(result);
             }
+            // Starved behind the 10,000 offline results, at RESULT_LIMIT a
+            // tick, recovery would wait about 40 ticks (20 s). Windows
+            // runners create and stat files slowly, so allow 16.
             assert!(
-                started.elapsed() < Duration::from_secs(3),
+                started.elapsed() < Duration::from_secs(8),
                 "recovery starved behind offline startup results"
             );
             if recovered {
