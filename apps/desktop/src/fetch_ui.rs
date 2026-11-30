@@ -7,9 +7,11 @@ use super::{
     *,
 };
 use crate::i18n::{tr, trf};
+use crate::services::YtdlpInstall;
 use flick_core::library::format_bytes;
 use flick_fetch::{
     FetchProgress, FetchSource, FetchStage, FetchUpdate, WebLink, archive::ArchiveItem,
+    ytdlp::MissingYtdlp,
 };
 use flick_remote::protocol::{FetchPhase, FetchRow};
 use gpui::{
@@ -26,6 +28,19 @@ pub(super) struct Fetches {
     listing: Option<String>,
     item: Option<ArchiveItem>,
     chosen: HashSet<usize>,
+    /// Installing yt-dlp for the downloads that need it.
+    ytdlp: YtdlpState,
+}
+
+#[derive(Default)]
+enum YtdlpState {
+    #[default]
+    Idle,
+    Installing {
+        done: u64,
+        total: Option<u64>,
+    },
+    Failed(String),
 }
 
 impl Fetches {
@@ -91,6 +106,13 @@ enum JobState {
     Cancelling,
     Done,
     Failed(String),
+}
+
+impl Job {
+    /// Failed only because yt-dlp isn't installed.
+    fn needs_ytdlp(&self) -> bool {
+        matches!(&self.state, JobState::Failed(error) if MissingYtdlp::matches(error))
+    }
 }
 
 impl Flick {
@@ -190,6 +212,24 @@ impl Flick {
         cx: &mut Context<Self>,
     ) {
         self.show_downloads(cx);
+        // The same link to the same folder again: a failed row tries again
+        // and a running one carries on, rather than a second row.
+        if let Some(job) =
+            self.fetches.jobs.iter().find(|job| {
+                job.source == source && job.folder == folder && job.state != JobState::Done
+            })
+        {
+            let key = job.key;
+            if matches!(job.state, JobState::Failed(_)) {
+                if job.needs_ytdlp() {
+                    self.install_ytdlp(cx);
+                } else {
+                    self.retry_fetch(key, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
         let (id, state) = self.send_fetch(&source, &folder);
         self.fetches.jobs.insert(
             0,
@@ -249,6 +289,45 @@ impl Flick {
             job.last_fraction = None;
             *job.waiting.borrow_mut() = Default::default();
             job.wait_shown(cx);
+        }
+        cx.notify();
+    }
+
+    /// Installs yt-dlp for the downloads that failed without it; they start
+    /// again once it is in place.
+    pub(super) fn install_ytdlp(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.fetches.ytdlp, YtdlpState::Installing { .. }) {
+            return;
+        }
+        self.fetches.ytdlp = YtdlpState::Installing {
+            done: 0,
+            total: None,
+        };
+        if let Err(error) = self.services.send(ServiceCommand::InstallYtdlp) {
+            self.fetches.ytdlp = YtdlpState::Failed(error);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn ytdlp_install_event(&mut self, update: YtdlpInstall, cx: &mut Context<Self>) {
+        match update {
+            YtdlpInstall::Progress { done, total } => {
+                self.fetches.ytdlp = YtdlpState::Installing { done, total };
+            }
+            YtdlpInstall::Done => {
+                self.fetches.ytdlp = YtdlpState::Idle;
+                let waiting: Vec<u64> = self
+                    .fetches
+                    .jobs
+                    .iter()
+                    .filter(|job| job.needs_ytdlp())
+                    .map(|job| job.key)
+                    .collect();
+                for key in waiting {
+                    self.retry_fetch(key, cx);
+                }
+            }
+            YtdlpInstall::Failed(error) => self.fetches.ytdlp = YtdlpState::Failed(error),
         }
         cx.notify();
     }
@@ -373,7 +452,27 @@ impl Flick {
         let key = job.key;
         let p = job.progress;
         let waiting = job.wait_shown(cx);
+        let needs_ytdlp = job.needs_ytdlp();
+        let installing = match self.fetches.ytdlp {
+            YtdlpState::Installing { done, total } if needs_ytdlp => Some((done, total)),
+            _ => None,
+        };
         let (color, bar, detail) = match &job.state {
+            JobState::Failed(_) if let Some((done, total)) = installing => {
+                let mut detail = tr("Installing yt-dlp…").to_owned();
+                let bar = match total.filter(|total| *total > 0) {
+                    Some(total) => {
+                        detail.push_str(&format!(
+                            " · {} of {}",
+                            format_bytes(done),
+                            format_bytes(total)
+                        ));
+                        Bar::Fraction((done as f32 / total as f32).min(1.))
+                    }
+                    None => Bar::Waiting,
+                };
+                (t.accent, bar, detail)
+            }
             JobState::Running | JobState::Cancelling => {
                 let detail = if job.state == JobState::Cancelling {
                     tr("Cancelling…").to_owned()
@@ -421,7 +520,8 @@ impl Flick {
             .gap_3()
             .px_3()
             .py_2p5()
-            .child(fetch_icon(&t, failed, color))
+            // While yt-dlp installs, the row is working again, not failed.
+            .child(fetch_icon(&t, failed && installing.is_none(), color))
             .child(
                 v_flex()
                     .flex_1()
@@ -445,6 +545,14 @@ impl Flick {
                     )
                     .when_some(
                         match &job.state {
+                            _ if installing.is_some() => None,
+                            JobState::Failed(_) if needs_ytdlp => Some(match &self.fetches.ytdlp {
+                                YtdlpState::Failed(error) => {
+                                    trf("Could not install yt-dlp: {0}", &[error])
+                                }
+                                _ => tr("Video sites need yt-dlp, a free downloader. Flick can install it for you.")
+                                    .to_owned(),
+                            }),
                             JobState::Failed(error) => Some(error.clone()),
                             _ => None,
                         },
@@ -468,7 +576,17 @@ impl Flick {
                     move |this, w, cx| this.open(path.clone(), this.chosen_by, w, cx),
                 ))
             })
-            .when(failed, |d| {
+            .when(failed && needs_ytdlp && installing.is_none(), |d| {
+                d.child(self.button(
+                    ("fetch-install-ytdlp", row_key),
+                    Some("download"),
+                    tr("Install yt-dlp"),
+                    true,
+                    cx,
+                    move |this, _, cx| this.install_ytdlp(cx),
+                ))
+            })
+            .when(failed && !needs_ytdlp, |d| {
                 d.child(self.button(
                     ("fetch-retry", row_key),
                     None,

@@ -32,6 +32,9 @@ pub enum Command {
         folder: PathBuf,
     },
     CancelFetch(u64),
+    /// Download and install yt-dlp's standalone build into Flick's tools
+    /// folder, when the person asks; see [`fetch::ytdlp::install`].
+    InstallYtdlp,
     /// List an Internet Archive item's video files.
     ResolveArchive(String),
     /// Search OpenSubtitles for a video, by title and file hash.
@@ -101,6 +104,7 @@ pub enum Event {
         id: u64,
         update: FetchUpdate,
     },
+    YtdlpInstall(YtdlpInstall),
     ArchiveResolved {
         identifier: String,
         result: Result<ArchiveItem, String>,
@@ -1300,9 +1304,23 @@ fn subtitles(command: Command, events: &mpsc::Sender<Event>) -> Option<Command> 
     None
 }
 
+/// Installing yt-dlp, as [`Command::InstallYtdlp`] reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum YtdlpInstall {
+    /// Bytes downloaded so far, and the size when known.
+    Progress {
+        done: u64,
+        total: Option<u64>,
+    },
+    Done,
+    Failed(String),
+}
+
 /// Link downloads, keyed by the identifier the UI chose.
 #[derive(Default)]
 struct Fetches {
+    /// Installing yt-dlp; at most one at a time.
+    installing: Option<tokio::task::JoinHandle<()>>,
     jobs: HashMap<u64, (CancellationToken, tokio::task::JoinHandle<()>)>,
     retiring: Vec<tokio::task::JoinHandle<()>>,
     /// Paired Flicks' link downloads, newest first, with their last update.
@@ -1337,6 +1355,42 @@ impl Fetches {
                 if let Some((cancel, _)) = self.jobs.get(&id) {
                     cancel.cancel();
                 }
+            }
+            Command::InstallYtdlp => {
+                if self
+                    .installing
+                    .as_ref()
+                    .is_some_and(|job| !job.is_finished())
+                {
+                    return None;
+                }
+                let events = events.clone();
+                self.installing = Some(tokio::spawn(async move {
+                    // At most a few progress events a second.
+                    let mut last = None::<Instant>;
+                    let result = fetch::ytdlp::install(&CancellationToken::new(), |done, total| {
+                        let now = Instant::now();
+                        if last.is_none_or(|last| now - last >= Duration::from_millis(150))
+                            || total == Some(done)
+                        {
+                            last = Some(now);
+                            let _ = events
+                                .send(Event::YtdlpInstall(YtdlpInstall::Progress { done, total }));
+                        }
+                    })
+                    .await;
+                    let update = match result {
+                        Ok(_) => YtdlpInstall::Done,
+                        Err(error) => {
+                            tracing::warn!(
+                                error = format!("{error:#}"),
+                                "Could not install yt-dlp"
+                            );
+                            YtdlpInstall::Failed(format!("{error:#}"))
+                        }
+                    };
+                    let _ = events.send(Event::YtdlpInstall(update));
+                }));
             }
             Command::ResolveArchive(identifier) => {
                 let events = events.clone();

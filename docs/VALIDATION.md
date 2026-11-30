@@ -6,6 +6,25 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Installing yt-dlp from a failed link download on 2026-11-30
+
+On the Mac mini (Apple M6, macOS 27.2, screen locked), an unbundled debug build (`--features runtime-shaders`) against the shipping 0.1.2 DMG's libmpv, with `FLICK_AUDIO=null`, a throwaway profile, and downloads going to a scratch folder that was deleted afterwards.
+
+- **Backend tests.**
+  - `cargo test -p flick-fetch` passed 54 tests, with 1 opt-in ignored. New tests cover the release checksum list (binary-mode marks, upper-case digits, missing or short entries) and the release file for each platform. They also check that a missing yt-dlp is recognized by its error type and by the message a failed download carries.
+  - A loopback install serves a stand-in script and its checksum from two local servers. The script is installed executable, started with `--version`, and its progress ends at its full size. A wrong checksum fails with a checksum error and leaves the folder empty.
+- **Desktop tests and lint.**
+  - `cargo test -p flick --features runtime-shaders` passed 555 tests, with 45 ignored, including the catalog coverage test with the four new strings in all 85 catalogs.
+  - `cargo fmt --all -- --check` and strict clippy passed on macOS.
+  - With stand-in C tools, strict clippy also passed for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`.
+- **Seen in the app.** yt-dlp is installed on this Mac, through Homebrew and `~/.local/bin`, and Flick always looks in those folders. So for this run only, an uncommitted switch limited the search to Flick's `tools` folder. A temporary in-app driver, also kept out of the commit, started the link download and pressed the button.
+  - Without yt-dlp, the row said "Download failed" and "Video sites need yt-dlp, a free downloader. Flick can install it for you.", with a blue **Install yt-dlp** button where Try Again was.
+  - Pressing it turned the row into "Installing yt-dlp… · 5.9 MB of 35.7 MB" with a filling bar, then 35.7 of 35.7 MB.
+  - Flick logged `Installed yt-dlp path=…/data/tools/yt-dlp version=2026.11.23`. The file was 37,478,576 bytes and executable, and the download started again by itself.
+  - yt-dlp then ran. yt-dlp's own test video reported "This video is unavailable".
+  - **Found, not yet fixed: YouTube downloads also need FFmpeg.** A current YouTube video failed with "Requested format is not available" and Flick's hint to install FFmpeg. YouTube no longer offers files with both video and audio, and this Mac's FFmpeg was outside the narrowed search, as it would be on a Mac without Homebrew. Bundling FFmpeg, or installing it as yt-dlp is, is the next step.
+- **Not covered.** Windows and Linux installs (`yt-dlp.exe`, `yt-dlp_arm64.exe`, `yt-dlp_linux`, `yt-dlp_linux_aarch64`), an install interrupted by a dropped connection, a GitHub outage, and a full download after an install.
+
 ### Mirrored right-to-left window, PiP after the library, and CI check fixes on 2026-11-30
 
 On the Mac mini (Apple M6, macOS 27.2, screen locked), an unbundled debug build (`--features runtime-shaders`) against the shipping 0.1.2 DMG's libmpv, with `FLICK_AUDIO=null` and throwaway settings. Windows were drawn by forcing frames from a temporary in-app driver kept out of the commit and captured by window id.

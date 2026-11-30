@@ -1352,6 +1352,7 @@ impl Flick {
                     }
                 }
                 ServiceEvent::Fetch { id, update } => self.fetch_event(id, update, cx),
+                ServiceEvent::YtdlpInstall(update) => self.ytdlp_install_event(update, cx),
                 ServiceEvent::ArchiveResolved { identifier, result } => {
                     self.archive_listed(identifier, result)
                 }
