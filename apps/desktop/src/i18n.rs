@@ -492,6 +492,13 @@ mod tests {
             for (source, localized) in catalog {
                 assert!(!localized.trim().is_empty(), "{language:?}: {source}");
                 assert_eq!(slots(source), slots(localized), "{language:?}: {source}");
+                // mpv options in examples are typed as written: never translated.
+                for option in ["interpolation=yes", "video-sync=display-resample"] {
+                    assert!(
+                        !source.contains(option) || localized.contains(option),
+                        "{language:?}: {source} must keep {option}"
+                    );
+                }
             }
         }
     }

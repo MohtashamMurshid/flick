@@ -932,7 +932,7 @@
   "Server is newer than this Flick (protocol {0})": "Serveri është më i ri se ky Flick (protokolli {0})",
   "Server name": "Emri i serverit",
   "Set Up Again…": "Konfiguro sërish…",
-  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Vendosur pas të Flick-ut, si p.sh. interpolation=po; video-sync=shfaq-rishembull",
+  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Vendosur pas të Flick-ut, si p.sh. interpolation=yes; video-sync=display-resample",
   "Set up Flick again": "Konfiguro sërish Flick",
   "Settings": "Cilësimet",
   "Settings…": "Cilësimet…",

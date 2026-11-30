@@ -932,7 +932,7 @@
   "Server is newer than this Flick (protocol {0})": "Tá an freastalaí níos nuaí ná an Flick seo (prótacal {0})",
   "Server name": "Ainm freastalaí",
   "Set Up Again…": "Socraigh Arís…",
-  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Socraigh tar éis Flick féin, mar idirshuíomh = tá; video-sync=display-resample",
+  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Socraigh tar éis Flick féin, mar interpolation=yes; video-sync=display-resample",
   "Set up Flick again": "Socraigh Flick arís",
   "Settings": "Socruithe",
   "Settings…": "Socruithe…",

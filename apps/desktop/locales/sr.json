@@ -932,7 +932,7 @@
   "Server is newer than this Flick (protocol {0})": "Сервер је новији од овог Flick (протокол {0})",
   "Server name": "Име сервера",
   "Set Up Again…": "Подесите поново…",
-  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Поставља се после сопственог Flick, као што је интерполација=да; видео-синц=дисплаи-ресампле",
+  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Поставља се после сопственог Flick, као што је interpolation=yes; video-sync=display-resample",
   "Set up Flick again": "Поново подесите Flick",
   "Settings": "Подешавања",
   "Settings…": "Подешавања…",

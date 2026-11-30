@@ -932,7 +932,7 @@
   "Server is newer than this Flick (protocol {0})": "Mae'r gweinydd yn fwy newydd na'r Flick hwn (protocol {0})",
   "Server name": "Enw gweinydd",
   "Set Up Again…": "Gosod eto…",
-  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Wedi'i osod ar ôl un Flick ei hun, megis rhyngosod=ie; video-sync = arddangos-ailsampl",
+  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Wedi'i osod ar ôl un Flick ei hun, megis interpolation=yes; video-sync=display-resample",
   "Set up Flick again": "Gosodwch Flick eto",
   "Settings": "Gosodiadau",
   "Settings…": "Gosodiadau…",

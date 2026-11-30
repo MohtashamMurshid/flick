@@ -932,7 +932,7 @@
   "Server is newer than this Flick (protocol {0})": "Zerbitzaria hau baino berriagoa da Flick (protokoloa {0})",
   "Server name": "Zerbitzariaren izena",
   "Set Up Again…": "Konfiguratu berriro…",
-  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Ezarri Flick-ren ondoren, esate baterako, interpolation=yes; video-sync=pantaila-berriragin",
+  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Ezarri Flick-ren ondoren, esate baterako, interpolation=yes; video-sync=display-resample",
   "Set up Flick again": "Konfiguratu berriro Flick",
   "Settings": "Ezarpenak",
   "Settings…": "Ezarpenak…",

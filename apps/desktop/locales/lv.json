@@ -932,7 +932,7 @@
   "Server is newer than this Flick (protocol {0})": "Serveris ir jaunāks par šo Flick (protokols {0})",
   "Server name": "Servera nosaukums",
   "Set Up Again…": "Iestatīt vēlreiz…",
-  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Iestatīt pēc paša Flick, piemēram, interpolācija=jā; video-sync=display-resample",
+  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Iestatīt pēc paša Flick, piemēram, interpolation=yes; video-sync=display-resample",
   "Set up Flick again": "Vēlreiz iestatiet Flick",
   "Settings": "Iestatījumi",
   "Settings…": "Iestatījumi…",

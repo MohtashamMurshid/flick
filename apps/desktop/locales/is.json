@@ -932,7 +932,7 @@
   "Server is newer than this Flick (protocol {0})": "Þjónninn er nýrri en þessi Flick (samskiptareglur {0})",
   "Server name": "Nafn netþjóns",
   "Set Up Again…": "Setja upp aftur…",
-  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Stillt á eftir Flick's own, svo sem interpolation=yes; video-sync = sýna-endursýni",
+  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Stillt á eftir stillingum Flick sjálfs, svo sem interpolation=yes; video-sync=display-resample",
   "Set up Flick again": "Settu upp Flick aftur",
   "Settings": "Stillingar",
   "Settings…": "Stillingar…",

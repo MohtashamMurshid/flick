@@ -932,7 +932,7 @@
   "Server is newer than this Flick (protocol {0})": "El servidor es más nuevo que este Flick (protocolo {0})",
   "Server name": "Nombre del servidor",
   "Set Up Again…": "Configurar de nuevo…",
-  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Establecido después del propio Flick, como interpolación = yes; video-sync=mostrar-muestreo",
+  "Set after Flick's own, such as interpolation=yes; video-sync=display-resample": "Establecido después del propio Flick, como interpolation=yes; video-sync=display-resample",
   "Set up Flick again": "Configurar Flick nuevamente",
   "Settings": "Configuración",
   "Settings…": "Configuración…",
