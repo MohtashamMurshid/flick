@@ -81,7 +81,7 @@ function Measure-Player([string] $Name, [string] $Path, [string[]] $Arguments, [
         if ($Ready) {
             $log = Join-Path $Environment['FLICK_DATA_DIR'] 'logs/flick.log'
             while ((Get-Date) -lt $deadline) {
-                if ((Test-Path -LiteralPath $log) -and (Get-Content -LiteralPath $log -Raw).Contains($Ready)) { break }
+                if ((Test-Path -LiteralPath $log) -and ([string](Get-Content -LiteralPath $log -Raw)).Contains($Ready)) { break }
                 if ($process.HasExited) { throw "$Name exited before its first picture." }
                 Start-Sleep -Milliseconds 250
             }
@@ -140,7 +140,7 @@ $flickPath = (Resolve-Path -LiteralPath $Executable).Path
 $results = @()
 $gpu = New-FlickProfile $(if ($remote) { 'gpu' } else { '' })
 $results += Measure-Player 'Flick, Direct3D 11' $flickPath @('--new-instance', '--repeat', $quoted) $gpu 'First video presentation submitted'
-$gpuLog = Get-Content -LiteralPath (Join-Path $gpu['FLICK_DATA_DIR'] 'logs/flick.log') -Raw
+$gpuLog = [string](Get-Content -LiteralPath (Join-Path $gpu['FLICK_DATA_DIR'] 'logs/flick.log') -Raw -ErrorAction SilentlyContinue)
 if (-not $gpuLog.Contains("Presenting video through libmpv's Direct3D 11 output")) {
     Write-Host '::warning::Flick did not use its Direct3D 11 output in the CPU comparison.'
 }

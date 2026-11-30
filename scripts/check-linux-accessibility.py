@@ -128,6 +128,8 @@ def main(executable):
             "FLICK_DOWNLOAD_DIR": str(Path(profile, "downloads")),
             "FLICK_LOCAL_TRANSFERS": "1",
             "FLICK_AUDIO": "null",
+            # Logs each action AT-SPI sends and what Flick did with it.
+            "RUST_LOG": "flick=info,flick::a11y_accesskit=debug",
         }
         with subprocess.Popen([executable], env=env) as process:
             try:

@@ -74,8 +74,10 @@ $presenting = "Presenting video through libmpv's Direct3D 11 output"
 $software = 'drawing video in software'
 $shown = 'First video presentation submitted'
 
+# Windows PowerShell's Get-Content -Raw gives $null for an empty file, which
+# Flick's log is until its first line.
 function Read-Log {
-    if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+    if (Test-Path -LiteralPath $log) { [string](Get-Content -LiteralPath $log -Raw) } else { '' }
 }
 
 function Wait-For([scriptblock] $Ready, [string] $Description, [int] $Seconds = 30) {

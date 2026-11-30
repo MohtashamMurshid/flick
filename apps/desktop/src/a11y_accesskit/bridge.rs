@@ -43,6 +43,12 @@ struct ActionQueue(mpsc::UnboundedSender<ActionRequest>);
 
 impl accesskit::ActionHandler for ActionQueue {
     fn do_action(&mut self, request: ActionRequest) {
+        // Called on the adapter's thread, not GPUI's.
+        tracing::debug!(
+            action = ?request.action,
+            node = ?request.target_node,
+            "A screen reader asked for an action"
+        );
         let _ = self.0.send(request);
     }
 }
@@ -105,11 +111,21 @@ impl Bridge {
                 let (action, request) = {
                     let native = native.borrow();
                     let Some(action) = native.actions.get(&request.target_node).cloned() else {
+                        tracing::debug!(
+                            node = ?request.target_node,
+                            "Ignored an accessibility action: no handler for its node"
+                        );
                         continue;
                     };
+                    let kind = request.action;
                     let Some(request) = native.published.lock().unwrap().request(request) else {
+                        tracing::debug!(
+                            action = ?kind,
+                            "Ignored an accessibility action its node doesn't support"
+                        );
                         continue;
                     };
+                    tracing::debug!(action = ?kind, "Performing an accessibility action");
                     (action, request)
                 };
                 if cx
