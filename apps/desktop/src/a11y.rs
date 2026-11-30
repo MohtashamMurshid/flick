@@ -319,6 +319,16 @@ impl Tree {
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         let _ = (window, cx);
     }
+
+    /// Has the screen reader speak `text`: VoiceOver at once, and on Windows
+    /// and Linux a live region published with this window's next frame.
+    pub(crate) fn announce(&self, text: &str) {
+        tracing::debug!(text, "Screen reader announcement");
+        #[cfg(target_os = "macos")]
+        crate::announce::speak(text);
+        #[cfg(any(target_os = "linux", windows))]
+        self.native.borrow_mut().announce(text);
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]

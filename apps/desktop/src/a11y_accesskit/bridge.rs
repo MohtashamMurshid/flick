@@ -138,6 +138,14 @@ impl Bridge {
         }));
     }
 
+    /// Speaks `text` with the next frame's update, once a screen reader
+    /// could be listening.
+    pub(crate) fn announce(&mut self, text: &str) {
+        if self.adapter.is_some() {
+            self.translation.announce(text);
+        }
+    }
+
     pub(crate) fn sync(
         &mut self,
         window: &Window,
