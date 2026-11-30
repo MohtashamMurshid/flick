@@ -243,7 +243,10 @@ mod tests {
               "prerelease": false,
               "assets": [
                 {{"name": "{DMG}.sha256", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/{DMG}.sha256"}},
-                {{"name": "{DMG}", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/{DMG}"}}
+                {{"name": "{DMG}", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/{DMG}"}},
+                {{"name": "Flick-macOS-x86_64.dmg", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/Flick-macOS-x86_64.dmg"}},
+                {{"name": "Flick-Windows-x86_64.zip", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/Flick-Windows-x86_64.zip"}},
+                {{"name": "Flick-Linux-x86_64.tar.gz", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/Flick-Linux-x86_64.tar.gz"}}
               ]
             }}"#
         )
