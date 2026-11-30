@@ -819,6 +819,12 @@ mod mac {
                     let item: *mut AnyObject =
                         msg_send![class!(AVPlayerItem), playerItemWithAsset: asset];
                     let _: *mut AnyObject = msg_send![item, retain];
+                    if mkv.is_some() {
+                        // Segments come from this computer as fast as asked:
+                        // a few seconds ahead is enough, where AVPlayer's own
+                        // choice for HLS held a minute of 4K in memory.
+                        let _: () = msg_send![item, setPreferredForwardBufferDuration: 8.0f64];
+                    }
                     let player: *mut AnyObject =
                         msg_send![class!(AVPlayer), playerWithPlayerItem: item];
                     let _: *mut AnyObject = msg_send![player, retain];

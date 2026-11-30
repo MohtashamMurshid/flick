@@ -26,7 +26,7 @@ Flick plays a video through one of two engines. **AVFoundation**, Apple's own, t
 | Memory, 4K60 H.264 | **173 MB** | 210 MB | |
 | Dropped frames while playing | 0 | 0 | |
 
-On a 4K60 H.264/AAC MKV, Flick used **3.85%** of one core through AVFoundation with HLS remuxing and **8.94%** through libmpv. That pair used the same fixture over 20 seconds in each engine. [Validation](VALIDATION.md#local-mkv-playback-through-avfoundation-on-2026-11-30)
+On a 4K60 H.264/AAC MKV, back to back with VLC: Flick **3.3%** of a core, energy impact **5.6**, GPU about 2%, with WindowServer at **5%**; VLC 7.7%, 12.3, 10%, and 23%. Through libmpv the same file took 8.94%. AVPlayer's memory for a remuxed MKV peaked at about 430 MB in the first minute and then settled at 120–190 MB; VLC held about 215 MB throughout. [Validation](VALIDATION.md#local-mkv-playback-through-avfoundation-on-2026-11-30)
 
 For the tested files played through libmpv, Flick costs more than VLC: 5.0% against 4.0% at 1080p30 and 10.4% against 5.6% at 4K60, with half VLC's GPU time. libmpv draws each frame through OpenGL, which Apple runs on Metal; most of the cost is mapping each VideoToolbox frame into OpenGL and compositing the result. mpv's own Metal (Vulkan) output measured more, 13.9%, and this libmpv has no AVFoundation video output.
 
@@ -147,16 +147,15 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 
 | VLC | Flick | Notes |
 | --- | --- | --- |
-| macOS | Partial | A release for Apple silicon; Intel Macs build from source. |
-| Windows and Linux | Partial | Build from source; no packaged releases. GPU presentation is macOS only; they draw in software. |
+| macOS | Have | Apple silicon and Intel DMGs; the install script picks one by the Mac's hardware. Both built in CI; the Intel DMG's playback check runs from the next CI run. |
+| Windows and Linux | Partial | A Windows zip with libmpv inside, and a Linux `.deb` and tarball on the system's libmpv, each built and played in CI and published with releases. They draw video in software, which costs more power than VLC's GPU output there. |
 | iOS, Android, tvOS | Missing | |
 
 ## What is left
 
-Of 79 rows, Flick has or betters VLC in 69, has a smaller version of 9, and lacks 1. What would take it past VLC everywhere, by what each needs:
+Of 79 rows, Flick has or betters VLC in 70, has a smaller version of 8, and lacks 1. What would take it past VLC everywhere, by what each needs:
 
-1. **CPU for files only libmpv plays** (unsupported MKVs, active subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation.
-2. **DVD menus**, which need libdvdnav (missing from the bundled Homebrew libmpv) and a menu interface, since mpv itself has none, and browsing teletext pages beyond subtitles.
+1. **CPU for files only libmpv plays** (unsupported MKVs, AVI and WebM, active subtitles, effects): a Metal render path in libmpv, or its frames handed straight to Core Animation. And GPU presentation on Windows and Linux.
+2. **DVD and Blu-ray menus**, which need libdvdnav and BD-J in the bundled libmpv and a menu interface, since mpv itself has none; browsing teletext pages beyond subtitles; and the video-wall filter.
 3. **More languages** (eleven now, VLC about 100), and a full accessibility tree for screen readers (AccessKit in GPUI).
-4. **Packaged releases for Intel Macs, Windows, and Linux,** and GPU presentation on Windows and Linux. The release workflow, install script, and download links name one Apple-silicon DMG today.
-5. The video-wall filter, and mobile apps.
+4. **Mobile apps.**

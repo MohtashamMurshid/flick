@@ -125,8 +125,8 @@ jobs:
         run: |
           prefix=$(brew --prefix)
           echo "FLICK_HIDDEN_HOMEBREW=$prefix" >> "$GITHUB_ENV"
-          mv "$prefix/Cellar" "$prefix/Cellar.hidden"
-          mv "$prefix/opt" "$prefix/opt.hidden"
+          sudo mv "$prefix/Cellar" "$prefix/Cellar.hidden" # /usr/local is root-owned on Intel
+          sudo mv "$prefix/opt" "$prefix/opt.hidden"
           test ! -e "$prefix/lib/libmpv.2.dylib"
 
       - name: Play the test video from the DMG
@@ -145,8 +145,8 @@ jobs:
         if: always() && env.FLICK_HIDDEN_HOMEBREW != ''
         run: |
           prefix="$FLICK_HIDDEN_HOMEBREW"
-          if [ -d "$prefix/Cellar.hidden" ]; then mv "$prefix/Cellar.hidden" "$prefix/Cellar"; fi
-          if [ -d "$prefix/opt.hidden" ]; then mv "$prefix/opt.hidden" "$prefix/opt"; fi
+          if [ -d "$prefix/Cellar.hidden" ]; then sudo mv "$prefix/Cellar.hidden" "$prefix/Cellar"; fi
+          if [ -d "$prefix/opt.hidden" ]; then sudo mv "$prefix/opt.hidden" "$prefix/opt"; fi
 
       - name: Remove the signing keychain
         if: always() && env.FLICK_CODESIGN_KEYCHAIN != ''

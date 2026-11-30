@@ -523,7 +523,16 @@ async fn serve(State(state): State<StateData>, Path(file): Path<String>) -> Resp
             .await
             {
                 Ok(Ok(Some(data))) => {
-                    ([(header::CONTENT_TYPE, "video/iso.segment")], data).into_response()
+                    // Not kept by the URL loading system's cache: a segment
+                    // is read once, and a film's worth would pile up.
+                    (
+                        [
+                            (header::CONTENT_TYPE, "video/iso.segment"),
+                            (header::CACHE_CONTROL, "no-store"),
+                        ],
+                        data,
+                    )
+                        .into_response()
                 }
                 Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
                 error => {
