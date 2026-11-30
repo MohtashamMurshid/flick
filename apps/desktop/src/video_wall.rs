@@ -111,6 +111,7 @@ mod mac {
     use super::{Grid, Picture, layout};
     use crate::gpu_present::{CGPoint, CGRect, CGSize, SharedLayer};
     use crate::i18n::trf;
+    use crate::video_geometry::{Geometry, VideoSize, mac::PlayerLayer};
     use anyhow::{Result, ensure};
     use objc2::encode::{Encoding, RefEncode};
     use objc2::rc::autoreleasepool;
@@ -146,6 +147,7 @@ mod mac {
         frame: *mut AnyObject,
         /// The wall-sized layer inside it, showing the picture.
         picture: *mut AnyObject,
+        player: Option<PlayerLayer>,
         column: u8,
         row: u8,
     }
@@ -250,6 +252,7 @@ mod mac {
                             window,
                             frame,
                             picture: std::ptr::null_mut(),
+                            player: None,
                             column,
                             row,
                         });
@@ -289,23 +292,16 @@ mod mac {
                                 let layer: *mut AnyObject = msg_send![class!(CALayer), new];
                                 let _: () =
                                     msg_send![layer, setContentsGravity: ns_string("resize")];
+                                set_black(layer);
                                 layer
                             }
                             Picture::Player(player) => {
-                                let player = player as *mut AnyObject;
-                                let layer: *mut AnyObject = msg_send![
-                                    class!(AVPlayerLayer),
-                                    playerLayerWithPlayer: player
-                                ];
-                                let _: *mut AnyObject = msg_send![layer, retain];
-                                let _: () = msg_send![
-                                    layer,
-                                    setVideoGravity: ns_string("AVLayerVideoGravityResize")
-                                ];
+                                let player = PlayerLayer::new(player as *mut AnyObject);
+                                let layer = player.root();
+                                tile.player = Some(player);
                                 layer
                             }
                         };
-                        set_black(layer);
                         let columns = f64::from(self.grid.columns);
                         let rows = f64::from(self.grid.rows);
                         // Wall-sized, offset so this window's part shows; the
@@ -341,6 +337,16 @@ mod mac {
             self.showing = Some(picture);
         }
 
+        pub fn place_player(&self, video: VideoSize, geometry: Geometry) {
+            for tile in &self.tiles {
+                if let Some(player) = &tile.player {
+                    // SAFETY: the tile owns a live window.
+                    let scale: f64 = unsafe { msg_send![tile.window, backingScaleFactor] };
+                    player.place_in_tile(scale, video, geometry);
+                }
+            }
+        }
+
         fn clear_pictures(&mut self) {
             autoreleasepool(|_| {
                 // SAFETY: picture layers retained by `show`, released once.
@@ -352,9 +358,11 @@ mod mac {
                         if tile.picture.is_null() {
                             continue;
                         }
-                        self.layer.remove_mirror(tile.picture);
-                        let _: () = msg_send![tile.picture, removeFromSuperlayer];
-                        let _: () = msg_send![tile.picture, release];
+                        if tile.player.take().is_none() {
+                            self.layer.remove_mirror(tile.picture);
+                            let _: () = msg_send![tile.picture, removeFromSuperlayer];
+                            let _: () = msg_send![tile.picture, release];
+                        }
                         tile.picture = std::ptr::null_mut();
                     }
                     let _: () = msg_send![transaction, commit];

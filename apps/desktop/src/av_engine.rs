@@ -19,6 +19,7 @@
 
 use crate::playback::{PlaybackSnapshot, PlayerEvent, VideoLayer};
 use crate::video_adjust::LayerFilter;
+use crate::video_geometry::{Geometry, VideoSize};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -93,7 +94,7 @@ fn meaning(name: &str, value: &str) -> Meaning {
         | "saturation" | "gamma" | "hue" | "audio-delay" => zero(),
         "video-rotate" => off(&["0", "no"]),
         "video-aspect-override" => off(&["no", "-1", "0"]),
-        "video-unscaled" | "deinterlace" => off(&["no"]),
+        "video-unscaled" | "deinterlace" | "deband" => off(&["no"]),
         "ab-loop-a" | "ab-loop-b" => off(&["no"]),
         "sub-fps" => zero(),
         "sub-codepage" => off(&["auto", "utf-8", "UTF-8"]),
@@ -106,6 +107,28 @@ fn meaning(name: &str, value: &str) -> Meaning {
         "aid" => off(&["1", "auto"]),
         _ => Meaning::Neutral,
     }
+}
+
+/// Properties already represented by Flick's native layout and filters.
+fn layer_property(name: &str) -> bool {
+    matches!(
+        name,
+        "video-aspect-override"
+            | "video-crop"
+            | "video-unscaled"
+            | "panscan"
+            | "video-zoom"
+            | "video-pan-x"
+            | "video-pan-y"
+            | "video-rotate"
+            | "brightness"
+            | "contrast"
+            | "saturation"
+            | "gamma"
+            | "hue"
+            | "glsl-shaders"
+            | "vf"
+    )
 }
 
 /// What a command means for AVPlayer: handled, ignored, or for libmpv.
@@ -176,8 +199,9 @@ pub struct Native {
     engine: RefCell<Option<mac::Engine>>,
     fallback: RefCell<Option<Fallback>>,
     picture: Cell<bool>,
-    /// Colors and effects the compositor applies to AVPlayer's layer, set
-    /// when the picture adjustment is all filters Core Image has.
+    geometry: Cell<Geometry>,
+    scale: Cell<f32>,
+    /// Colors and effects Core Image applies alongside the layer geometry.
     filters: RefCell<Option<Vec<LayerFilter>>>,
 }
 
@@ -189,6 +213,8 @@ impl Native {
             engine: RefCell::new(None),
             fallback: RefCell::new(None),
             picture: Cell::new(false),
+            geometry: Cell::new(Geometry::default()),
+            scale: Cell::new(1.),
             filters: RefCell::new(None),
         }
     }
@@ -245,6 +271,7 @@ impl Native {
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("There is no video layer"))?;
             let engine = mac::Engine::open(path, layer, from)?;
+            engine.place(f64::from(self.scale.get()), self.geometry.get());
             engine.set_filters(self.filters.borrow().as_deref().unwrap_or_default());
             *self.engine.borrow_mut() = Some(engine);
             Ok(())
@@ -300,11 +327,22 @@ impl Native {
         Some(fallback)
     }
 
-    /// Draws the picture adjustment with `filters` on AVPlayer's layer, or
-    /// stops with None, when libmpv must draw it. While set, the picture
-    /// properties it stands for no longer hand playback to libmpv, which
-    /// still receives them.
-    pub fn set_filters(&self, filters: Option<Vec<LayerFilter>>) {
+    /// Applies Flick's picture adjustment to the native layer. A missing
+    /// filter chain means that libmpv must draw the whole adjustment.
+    pub fn set_picture(&self, geometry: Geometry, filters: Option<Vec<LayerFilter>>) {
+        if self.geometry.replace(geometry) != geometry {
+            if geometry != Geometry::default()
+                && self
+                    .video_geometry()
+                    .is_some_and(|(video, _)| !video.supports_layout())
+            {
+                tracing::info!(
+                    "Handing playback to libmpv for video geometry with an unsupported display transform"
+                );
+                self.need_libmpv(None);
+            }
+            self.place(self.scale.get());
+        }
         if *self.filters.borrow() == filters {
             return;
         }
@@ -315,9 +353,26 @@ impl Native {
         *self.filters.borrow_mut() = filters;
     }
 
+    /// Refits the native layer after the view has moved or resized.
+    pub fn place(&self, scale: f32) {
+        self.scale.set(scale);
+        #[cfg(target_os = "macos")]
+        if let Some(engine) = self.engine.borrow().as_ref() {
+            engine.place(f64::from(scale), self.geometry.get());
+        }
+    }
+
+    pub fn video_geometry(&self) -> Option<(VideoSize, Geometry)> {
+        #[cfg(target_os = "macos")]
+        if let Some(engine) = self.engine.borrow().as_ref() {
+            return Some((engine.video_size(), self.geometry.get()));
+        }
+        None
+    }
+
     /// Applies a property to AVPlayer. Returns true for subtitle settings
     /// owned by the active engine, since its track IDs can differ from libmpv's.
-    pub fn property(&self, name: &str, value: &str) -> bool {
+    pub fn property(&self, name: &str, value: &str, picture: bool) -> bool {
         if !self.active() {
             return false;
         }
@@ -350,12 +405,7 @@ impl Native {
         if pending {
             return false;
         }
-        if self.filters.borrow().is_some()
-            && matches!(
-                name,
-                "brightness" | "contrast" | "saturation" | "gamma" | "hue" | "glsl-shaders" | "vf"
-            )
-        {
+        if picture && self.filters.borrow().is_some() && layer_property(name) {
             return false;
         }
         let meaning = meaning(name, value);
@@ -601,12 +651,13 @@ fn codec_name(code: u32) -> String {
 
 #[cfg(target_os = "macos")]
 pub(crate) mod mac {
-    use super::{Action, LayerFilter, Meaning, Target, amplitude, codec_name};
+    use super::{Action, Geometry, LayerFilter, Meaning, Target, VideoSize, amplitude, codec_name};
     use crate::gpu_present::CGSize;
     use crate::mkv_hls::{Mkv, Server};
     use crate::native_subtitles::{Subtitles, mov};
     use crate::playback::{Chapter, PlaybackSnapshot, PlayerEvent, Track, VideoLayer};
     use crate::subtitles::{Display, Wake};
+    use crate::video_geometry::mac::{AffineTransform, PlayerLayer};
     use anyhow::Context;
     use objc2::encode::{Encode, Encoding, RefEncode};
     use objc2::rc::autoreleasepool;
@@ -641,12 +692,9 @@ pub(crate) mod mac {
     }
 
     #[repr(C)]
-    struct CGColor {
-        _private: [u8; 0],
-    }
-    // SAFETY: CGColorRef is a pointer to the opaque struct CGColor.
-    unsafe impl RefEncode for CGColor {
-        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGColor", &[]));
+    struct CMVideoDimensions {
+        width: i32,
+        height: i32,
     }
 
     #[repr(C)]
@@ -665,6 +713,12 @@ pub(crate) mod mac {
         static kCMTimeZero: CMTime;
         static kCMTimePositiveInfinity: CMTime;
         fn CMFormatDescriptionGetMediaSubType(description: *const c_void) -> u32;
+        fn CMVideoFormatDescriptionGetDimensions(description: *const c_void) -> CMVideoDimensions;
+        fn CMVideoFormatDescriptionGetPresentationDimensions(
+            description: *const c_void,
+            use_pixel_aspect_ratio: u8,
+            use_clean_aperture: u8,
+        ) -> CGSize;
     }
 
     #[link(name = "VideoToolbox", kind = "framework")]
@@ -678,8 +732,6 @@ pub(crate) mod mac {
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
-        fn CGColorCreateSRGB(red: f64, green: f64, blue: f64, alpha: f64) -> *mut CGColor;
-        fn CGColorRelease(color: *mut CGColor);
         fn CGImageRelease(image: *mut CGImage);
     }
 
@@ -753,27 +805,33 @@ pub(crate) mod mac {
         }
     }
 
-    pub(crate) unsafe fn subtype(track: *mut AnyObject) -> u32 {
+    unsafe fn format_description(track: *mut AnyObject) -> Option<*const c_void> {
         // SAFETY: guaranteed by the caller: a live AVAssetTrack.
         unsafe {
             let descriptions: *mut AnyObject = msg_send![track, formatDescriptions];
             if descriptions.is_null() {
-                return 0;
+                return None;
             }
             let count: usize = msg_send![descriptions, count];
             if count == 0 {
-                return 0;
+                return None;
             }
             let first: *mut AnyObject = msg_send![descriptions, objectAtIndex: 0usize];
-            CMFormatDescriptionGetMediaSubType(first.cast_const().cast())
+            Some(first.cast_const().cast())
+        }
+    }
+
+    pub(crate) unsafe fn subtype(track: *mut AnyObject) -> u32 {
+        // SAFETY: guaranteed by the caller: a live AVAssetTrack.
+        unsafe {
+            format_description(track).map_or(0, |desc| CMFormatDescriptionGetMediaSubType(desc))
         }
     }
 
     /// What Flick shows of a file AVPlayer plays.
     pub struct Probe {
         duration: f64,
-        width: u32,
-        height: u32,
+        video: VideoSize,
         fps: f64,
         bitrate: f64,
         video_codec: String,
@@ -861,13 +919,19 @@ pub(crate) mod mac {
                 return None;
             }
             let subtitles = mov::probe(asset)?;
-            let codec = subtype(video[0]);
+            let description = format_description(video[0])?;
+            let codec = CMFormatDescriptionGetMediaSubType(description);
             if !hardware_decode_supported(codec) {
                 return None;
             }
             let duration: CMTime = msg_send![asset, duration];
             let duration = seconds(duration);
-            let size: CGSize = msg_send![video[0], naturalSize];
+            let stored = CMVideoFormatDescriptionGetDimensions(description);
+            let square = CMVideoFormatDescriptionGetPresentationDimensions(description, 0, 0);
+            let display = CMVideoFormatDescriptionGetPresentationDimensions(description, 1, 0);
+            let par = (display.width * square.height) / (display.height * square.width);
+            let transform: AffineTransform = msg_send![video[0], preferredTransform];
+            let rotation = transform.b.atan2(transform.a).to_degrees().round() as i32;
             let fps: f32 = msg_send![video[0], nominalFrameRate];
             let bitrate: f32 = msg_send![video[0], estimatedDataRate];
             let audio = audio.first().map(|track| {
@@ -876,8 +940,11 @@ pub(crate) mod mac {
             });
             (duration > 0.).then(|| Probe {
                 duration,
-                width: size.width.round() as u32,
-                height: size.height.round() as u32,
+                video: VideoSize {
+                    pixels: (stored.width.max(0) as u32, stored.height.max(0) as u32),
+                    pixel_aspect: if par.is_finite() && par > 0. { par } else { 1. },
+                    rotation: rotation.rem_euclid(360) as u16,
+                },
                 fps: f64::from(fps),
                 bitrate: f64::from(bitrate),
                 video_codec: codec_name(codec),
@@ -892,7 +959,7 @@ pub(crate) mod mac {
         probe: Probe,
         player: *mut AnyObject,
         item: *mut AnyObject,
-        layer: *mut AnyObject,
+        layer: PlayerLayer,
         mkv: Option<Server>,
         timeline_offset: f64,
         tracks: Vec<Track>,
@@ -934,8 +1001,11 @@ pub(crate) mod mac {
                         .context("Missing MKV audio")?;
                     let probe = Probe {
                         duration: mkv.duration(),
-                        width: video.width,
-                        height: video.height,
+                        video: VideoSize {
+                            pixels: (video.width, video.height),
+                            pixel_aspect: mkv.pixel_aspect(),
+                            rotation: video.rotation,
+                        },
                         fps: mkv.fps(),
                         bitrate: mkv.bitrate,
                         video_codec: codec_name(mkv.video_codec()),
@@ -1023,23 +1093,12 @@ pub(crate) mod mac {
                     }
                     // Hold the last frame at the end, as libmpv's keep-open does.
                     let _: () = msg_send![player, setActionAtItemEnd: 1isize];
-                    let layer: *mut AnyObject =
-                        msg_send![class!(AVPlayerLayer), playerLayerWithPlayer: player];
-                    let _: *mut AnyObject = msg_send![layer, retain];
-                    let gravity = ns_string("AVLayerVideoGravityResizeAspect");
-                    let _: () = msg_send![layer, setVideoGravity: gravity];
-                    let black = CGColorCreateSRGB(0., 0., 0., 1.);
-                    let _: () = msg_send![layer, setBackgroundColor: black.cast_const()];
-                    CGColorRelease(black);
+                    let layer = PlayerLayer::new(player);
                     let host = host.raw();
                     let transaction = class!(CATransaction);
                     let _: () = msg_send![transaction, begin];
                     let _: () = msg_send![transaction, setDisableActions: true];
-                    let bounds: crate::gpu_present::CGRect = msg_send![host, bounds];
-                    let _: () = msg_send![layer, setFrame: bounds];
-                    // Width and height follow the host's.
-                    let _: () = msg_send![layer, setAutoresizingMask: 18u32];
-                    let _: () = msg_send![host, addSublayer: layer];
+                    let _: () = msg_send![host, addSublayer: layer.root()];
                     let _: () = msg_send![transaction, commit];
                     let engine = Self {
                         path: path.to_owned(),
@@ -1076,6 +1135,14 @@ pub(crate) mod mac {
             self.player as usize
         }
 
+        pub fn video_size(&self) -> VideoSize {
+            self.probe.video
+        }
+
+        pub fn place(&self, scale: f64, geometry: Geometry) {
+            self.layer.place(scale, self.video_size(), geometry);
+        }
+
         /// Sets the Core Image filters the compositor applies to the
         /// picture; none removes them.
         pub fn set_filters(&self, filters: &[LayerFilter]) {
@@ -1108,7 +1175,7 @@ pub(crate) mod mac {
                     let transaction = class!(CATransaction);
                     let _: () = msg_send![transaction, begin];
                     let _: () = msg_send![transaction, setDisableActions: true];
-                    let _: () = msg_send![self.layer, setFilters: list];
+                    let _: () = msg_send![self.layer.video, setFilters: list];
                     let _: () = msg_send![transaction, commit];
                 }
             });
@@ -1287,7 +1354,7 @@ pub(crate) mod mac {
 
         pub fn ready_for_display(&self) -> bool {
             // SAFETY: the layer is live.
-            unsafe { msg_send![self.layer, isReadyForDisplay] }
+            unsafe { msg_send![self.layer.video, isReadyForDisplay] }
         }
 
         pub fn events(&mut self) -> Vec<PlayerEvent> {
@@ -1410,8 +1477,9 @@ pub(crate) mod mac {
                 kind: "video".into(),
                 selected: true,
                 codec: Some(self.probe.video_codec.clone()),
-                width: self.probe.width,
-                height: self.probe.height,
+                width: self.probe.video.pixels.0,
+                height: self.probe.video.pixels.1,
+                rotation: self.probe.video.rotation,
                 ..Default::default()
             }];
             if let Some((codec, language)) = &self.probe.audio {
@@ -1469,7 +1537,7 @@ pub(crate) mod mac {
                     "Video",
                     join(vec![
                         probe.video_codec.clone(),
-                        format!("{}×{}", probe.width, probe.height),
+                        format!("{}×{}", probe.video.pixels.0, probe.video.pixels.1),
                         format!("{} fps", (probe.fps * 1000.).round() / 1000.),
                         format!("{:.1} Mb/s", probe.bitrate / 1e6),
                     ]),
@@ -1519,12 +1587,6 @@ pub(crate) mod mac {
                 // SAFETY: objects retained in `open`, released once here.
                 unsafe {
                     let _: () = msg_send![self.player, pause];
-                    let transaction = class!(CATransaction);
-                    let _: () = msg_send![transaction, begin];
-                    let _: () = msg_send![transaction, setDisableActions: true];
-                    let _: () = msg_send![self.layer, removeFromSuperlayer];
-                    let _: () = msg_send![transaction, commit];
-                    let _: () = msg_send![self.layer, release];
                     let _: () = msg_send![self.player, release];
                     let _: () = msg_send![self.item, release];
                 }
@@ -1607,6 +1669,7 @@ mod tests {
             ("video-rotate", "0"),
             ("video-aspect-override", "no"),
             ("deinterlace", "no"),
+            ("deband", "no"),
             ("brightness", "0"),
             ("audio-channels", "auto-safe"),
             ("pitch", "1.000000"),
@@ -1624,6 +1687,7 @@ mod tests {
             ("video-zoom", "0.5"),
             ("video-rotate", "90"),
             ("deinterlace", "yes"),
+            ("deband", "yes"),
             ("contrast", "10"),
             ("volume", "150"),
             ("speed", "8"),

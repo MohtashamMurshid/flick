@@ -228,6 +228,12 @@ impl Mkv {
         u32::from_be_bytes(self.video.codec)
     }
 
+    pub fn pixel_aspect(&self) -> f64 {
+        self.video
+            .pixel_aspect
+            .map_or(1., |(w, h)| f64::from(w) / f64::from(h))
+    }
+
     pub fn fps(&self) -> f64 {
         self.video
             .frame_ns

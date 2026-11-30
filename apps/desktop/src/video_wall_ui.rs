@@ -84,6 +84,13 @@ impl Flick {
                 return None;
             }
             wall.show(picture);
+            if let Some((video, geometry)) = self
+                .player
+                .as_ref()
+                .and_then(|player| player.native_video_geometry())
+            {
+                wall.place_player(video, geometry);
+            }
             (picture == Picture::Surface).then(|| wall.target())
         }
         #[cfg(not(target_os = "macos"))]

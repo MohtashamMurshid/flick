@@ -6,6 +6,23 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Picture geometry on AVFoundation on 2026-11-30
+
+- **Desktop tests and lint.** `cargo test -p flick --features runtime-shaders` passed with 517 passing and 32 ignored. The existing storage-lock test failed once with `os error 35` and passed on rerun. Layout tests cover every aspect and crop choice, all zoom modes and step limits, pan limits, all quarter turns paired with flip and mirror, portrait and landscape layouts, and rotation metadata. `cargo clippy -p flick --features runtime-shaders --all-targets -- -D warnings` and `cargo fmt --all -- --check` passed.
+- **Desktop build.** `CARGO_INCREMENTAL=0 cargo build -p flick --features runtime-shaders` passed on the Apple M6 Mac mini with macOS 27.2.
+- **Playback in the app.** An unbundled debug build used libmpv 0.42.0 from the shipping 0.1.2 DMG with `DYLD_LIBRARY_PATH`, `FLICK_MPV_LIBRARY`, `FLICK_AUDIO=null`, and fresh settings and data directories. The console was locked, so a temporary driver ran Flick's picture controls and requested redraws. A Swift window lister and `screencapture -x -o -l` captured 41 pairs from both engines, at 960 × 600 and 780 × 820 backing pixels. The static H.264 pattern included colored reference edges and asymmetric markers. Pairs covered all offered aspects and crops, all five zoom modes, step extremes, pan limits, rotations, reflections, mixed settings, a portrait source, quarter-turn metadata, and anamorphic pixels. Stable edges generally aligned within 1–2 pixels. Color-region classification matched for at least 99.81% of pixels in the comparison area after accounting for the engines’ different color output. At maximum zoom the scalers differed around some colored edges. Captures and the temporary driver were kept outside the commit.
+- **Engine continuity.** Geometry, Sepia, and contrast stayed on AVFoundation, including an adjusted reopen and a move into and out of picture in picture. A 2 × 1 wall showed the rotated crop across its tiles. Wave handed playback to libmpv at 4.86 s and kept the geometry and effects. Separate starts verified that Auto deinterlacing, 360° view, and Puzzle each handed over. The property test covers Deband routing. Layout tests reject display angles other than quarter turns, which use libmpv if geometry changes. Flick's native SRT stayed upright over the adjusted picture and was centered and larger than libass's rendering in the paired capture. Native captions use the visible picture for sizing and stay inside it. Libass can place them in the letterbox.
+
+**4K60 H.264 CPU sample.** Flick played `/tmp/flick-fixtures/bench-4k60-h264.mp4` at a 90° turn and 2:1 zoom in a 1920 × 965 window. A separate instance used `FLICK_ENGINE=mpv` with the same settings. VLC 3.0.24 used `--video-filter=transform --transform-type=90 --zoom=2` with dummy audio. The actual VLC video window was 363 × 682 and showed the entire portrait image. It displayed 1,199 additional pictures during the sample and its lost-picture counter rose by 15. The transform logged an unsupported VideoToolbox pixel format and the rotated image was visible in the capture.
+
+Each run used one 20-second `ps -o time=` CPU sample after about eight seconds of warm-up. Forced GPUI redraws stopped before sampling. The two Flick windows showed moving frames before and after sampling. Figures are percentages of one logical core. Decoder and WindowServer figures include other work those system processes performed on the locked console.
+
+| Engine | App | VTDecoderXPCService | WindowServer | Combined |
+| --- | ---: | ---: | ---: | ---: |
+| Flick AVFoundation | 2.88% | 5.27% | 8.80% | 16.96% |
+| Flick libmpv | 7.59% | 6.15% | 9.17% | 22.90% |
+| VLC 3.0.24 | 90.37% | 5.63% | 20.91% | 116.90% |
+
 ### Picture adjustments on AVFoundation's layer on 2026-11-30
 
 On the Mac mini (Apple M6, macOS 27.2, screen locked), branch `t3/vlc-feature-parity`, release build with `runtime-shaders`, libmpv from the 0.1.2 DMG.

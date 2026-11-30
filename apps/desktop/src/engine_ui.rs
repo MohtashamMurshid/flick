@@ -17,10 +17,8 @@ impl Flick {
             .source()
             .is_some_and(|playing| same_video(playing, &Source::Local(path.to_owned())));
         // A new video starts without the last one's adjustments. Those
-        // Core Image can draw stay on AVFoundation.
-        let adjusted = reopened
-            && self.video_adjust != Default::default()
-            && self.video_adjust.layer_filters().is_none();
+        // the layer and compositor can draw stay on AVFoundation.
+        let adjusted = reopened && self.video_adjust.layer_filters().is_none();
         let speed = self.store.data.speed;
         preferences.system_player
             && std::env::var("FLICK_ENGINE").as_deref() != Ok("mpv")
