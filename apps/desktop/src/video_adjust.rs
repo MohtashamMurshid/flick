@@ -42,6 +42,14 @@ const GPU_DEINTERLACER: &str = if cfg!(target_os = "linux") {
     "yadif_videotoolbox"
 };
 
+/// Automatic deinterlacing where libmpv's frames are in memory: Bob Weaver
+/// at the frame rate, on frames flagged interlaced only. libmpv's own
+/// automatic choice there is Bob Weaver at the field rate, which draws
+/// twice as many pictures; VLC's default deinterlacer and Flick's on
+/// AVFoundation give one picture a frame, as this does. The field-rate
+/// filters stay a choice away (Bwdif, Yadif 2×).
+const AUTO_DEINTERLACER: &str = "bwdif=mode=send_frame:deint=interlaced";
+
 /// Aspect ratios offered, with their `video-aspect-override` values. The
 /// first keeps the video's own.
 pub const ASPECTS: [(&str, &str); 8] = [
@@ -592,6 +600,11 @@ pub struct Target {
     /// The video area's width over its height, for a 360° view, which
     /// takes the window's shape.
     pub area_aspect: Option<f32>,
+    /// libmpv decodes the video on the CPU, so the GPU renderer's frames
+    /// are in memory too, where a CPU filter costs no copy. Interlaced
+    /// H.264, MPEG-2, and VC-1 decode this way on Apple silicon, whose
+    /// VideoToolbox decodes none of them in hardware.
+    pub software_decoding: bool,
 }
 
 /// A Core Image filter and its numeric inputs, for a Core Animation layer
@@ -883,8 +896,19 @@ impl VideoAdjust {
 
     /// The GPU renderer's `vf` chain: only deinterlacing, which is the one
     /// adjustment that needs a filter there.
-    fn gpu_filters(&self) -> String {
+    fn gpu_filters(&self, target: Target) -> String {
+        if self.auto_in_memory(target) {
+            return AUTO_DEINTERLACER.to_owned();
+        }
         self.deinterlace.filter().unwrap_or_default().to_owned()
+    }
+
+    /// Automatic deinterlacing on frames in memory, which Flick does with
+    /// [`AUTO_DEINTERLACER`] rather than libmpv's `deinterlace`: always for
+    /// the software renderer, which copies frames back from the decoder,
+    /// and for the GPU renderer once the video decodes in software.
+    fn auto_in_memory(&self, target: Target) -> bool {
+        self.deinterlace == Deinterlace::Auto && (!target.gpu || target.software_decoding)
     }
 
     /// `video-crop` for the GPU renderer, in the stored picture's pixels:
@@ -952,7 +976,7 @@ impl VideoAdjust {
                 .to_owned(),
         };
         let deinterlace = match self.deinterlace {
-            Deinterlace::Auto => "auto",
+            Deinterlace::Auto if !self.auto_in_memory(target) => "auto",
             _ => "no",
         };
         let (unscaled, zoom) = match self.zoom {
@@ -989,7 +1013,7 @@ impl VideoAdjust {
                     }
                     .to_owned(),
                 ),
-                ("vf", self.gpu_filters()),
+                ("vf", self.gpu_filters(target)),
                 (
                     "glsl-shader-opts",
                     self.view360
@@ -1013,7 +1037,15 @@ impl VideoAdjust {
                     .map(|color| (color.property(), self.color(color).to_string())),
             );
         } else {
-            properties.push(("vf", self.filters(target.file_rotation)));
+            let filters = self.filters(target.file_rotation);
+            let chain = if !self.auto_in_memory(target) {
+                filters
+            } else if filters.is_empty() {
+                AUTO_DEINTERLACER.to_owned()
+            } else {
+                format!("{AUTO_DEINTERLACER},{filters}")
+            };
+            properties.push(("vf", chain));
         }
         properties
     }
@@ -1191,6 +1223,7 @@ mod tests {
             file_rotation: 0,
             size: Some(size),
             area_aspect: None,
+            software_decoding: false,
         }
     }
 
@@ -1211,13 +1244,14 @@ mod tests {
         let properties = adjust.properties(software());
         for (name, value) in [
             ("video-aspect-override", "no"),
-            // Interlaced video is deinterlaced by default, as in VLC.
-            ("deinterlace", "auto"),
+            // Interlaced video is deinterlaced by default, as in VLC, by
+            // Flick's filter on frames in memory.
+            ("deinterlace", "no"),
             ("video-unscaled", "no"),
             ("panscan", "0"),
             ("video-zoom", "0"),
             ("video-pan-x", "0"),
-            ("vf", ""),
+            ("vf", AUTO_DEINTERLACER),
         ] {
             assert_eq!(property(&properties, name), value, "{name}");
         }
@@ -1228,6 +1262,8 @@ mod tests {
             ("deband", "no"),
             ("brightness", "0"),
             ("hue", "0"),
+            // libmpv picks the deinterlacer for frames on the GPU.
+            ("deinterlace", "auto"),
             ("vf", ""),
         ] {
             assert_eq!(property(&properties, name), value, "{name}");
@@ -1365,10 +1401,24 @@ mod tests {
             deinterlace: Deinterlace::Auto,
             ..Default::default()
         };
+        // Hardware frames: libmpv's own choice, on the GPU where it has one.
+        let hardware = adjust.properties(gpu((1920, 1080)));
+        assert_eq!(property(&hardware, "deinterlace"), "auto");
+        assert_eq!(property(&hardware, "vf"), "");
+        // Frames in memory: one picture a frame, from interlaced frames only,
+        // ahead of the software renderer's other filters.
+        let decoded_in_software = adjust.properties(Target {
+            software_decoding: true,
+            ..gpu((1920, 1080))
+        });
+        assert_eq!(property(&decoded_in_software, "deinterlace"), "no");
+        assert_eq!(property(&decoded_in_software, "vf"), AUTO_DEINTERLACER);
+        adjust.flip = true;
         assert_eq!(
-            property(&adjust.properties(software()), "deinterlace"),
-            "auto"
+            property(&adjust.properties(software()), "vf"),
+            format!("{AUTO_DEINTERLACER},vflip")
         );
+        adjust.flip = false;
         adjust.deinterlace = Deinterlace::Ivtc;
         adjust.rotate();
         assert_eq!(
