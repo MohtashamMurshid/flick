@@ -418,6 +418,7 @@ pub fn disc_language(code: &str) -> &'static str {
     match code {
         "af" => "afr",
         "am" => "amh",
+        "an" => "arg",
         "ar" => "ara",
         "as" => "asm",
         "az" => "aze",
@@ -426,6 +427,7 @@ pub fn disc_language(code: &str) -> &'static str {
         "bn" => "ben",
         "bs" => "bos",
         "ca" => "cat",
+        "co" => "cos",
         "cs" => "ces",
         "cy" => "cym",
         "da" => "dan",
@@ -456,6 +458,7 @@ pub fn disc_language(code: &str) -> &'static str {
         "km" => "khm",
         "kn" => "kan",
         "ko" => "kor",
+        "ks" => "kas",
         "lt" => "lit",
         "lv" => "lav",
         "mk" => "mkd",
@@ -488,6 +491,7 @@ pub fn disc_language(code: &str) -> &'static str {
         "ur" => "urd",
         "uz" => "uzb",
         "vi" => "vie",
+        "wa" => "wln",
         "zh" => "zho",
         _ => "eng",
     }
@@ -2003,6 +2007,10 @@ pub(crate) mod tests {
         assert_eq!(disc_language("fil"), "fil");
         assert_eq!(disc_language("tl"), "fil");
         assert_eq!(disc_language("zh"), "zho");
+        assert_eq!(disc_language("an"), "arg");
+        assert_eq!(disc_language("co"), "cos");
+        assert_eq!(disc_language("ks"), "kas");
+        assert_eq!(disc_language("wa"), "wln");
         assert_eq!(disc_language("xx"), "eng");
     }
 

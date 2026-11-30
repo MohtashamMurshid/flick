@@ -802,3 +802,29 @@ impl AsCacheKeyRef for CacheKeyRef<'_> {
         *self
     }
 }
+
+// Flick: right-to-left detection covers every Arabic-script language Flick
+// ships, Kashmiri's own letters and vowel signs included.
+#[cfg(test)]
+mod flick_tests {
+    use super::has_right_to_left;
+
+    #[test]
+    fn detects_right_to_left_scripts() {
+        for text in [
+            "العربية",
+            "עברית",
+            "فارسی",
+            "اردو",
+            "ئۇيغۇرچە",
+            "کٲشُر",
+            "\u{0620}\u{0672}\u{0673}\u{06C4}\u{06C5}\u{06D0}\u{065F}\u{0654}\u{0655}\u{0656}",
+            "Flick چھُ",
+        ] {
+            assert!(has_right_to_left(text), "{text}");
+        }
+        for text in ["Flick", "मैथिली", "बर’", "Ελληνικά"] {
+            assert!(!has_right_to_left(text), "{text}");
+        }
+    }
+}
