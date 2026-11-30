@@ -7,6 +7,7 @@
 // Only macOS plays through it; elsewhere it is built for its tests.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+mod audio;
 mod codecs;
 mod matroska;
 mod mp4;
@@ -42,6 +43,8 @@ pub struct Mkv {
     video: Video,
     hevc: Option<codecs::HevcHeaders>,
     audio: Audio,
+    /// Audio AVPlayer can't play, decoded to PCM.
+    decoded: Option<audio::Decoded>,
     video_track: u64,
     audio_track: u64,
     audio_start: i64,
@@ -94,8 +97,9 @@ impl Mkv {
             .find(|track| track.flag_default())
             .or_else(|| audio_tracks().next())
             .context("Missing audio track")?;
+        let decoder = audio::decoder(source_audio);
         ensure!(
-            codecs::supported_audio(source_audio.codec_id()),
+            codecs::supported_audio(source_audio.codec_id()) || decoder.is_some(),
             "Unsupported MKV audio codec"
         );
         let video_track = source_video.track_number().get();
@@ -119,7 +123,7 @@ impl Mkv {
         let hevc = (video.codec == *b"hvc1")
             .then(|| codecs::HevcHeaders::new(&mut video.config))
             .transpose()?;
-        let (audio_ns, audio) = loop {
+        let (audio_ns, delay, audio) = loop {
             let block = first.next()?.context("First MKV fragment has no audio")?;
             if block.track == audio_track {
                 let frame = first
@@ -127,12 +131,12 @@ impl Mkv {
                     .into_iter()
                     .next()
                     .context("Missing audio frame")?;
-                let audio = codecs::audio(source_audio, &frame)?;
+                let (audio, delay) = audio::choose(source_audio, &frame, decoder.is_some(), scale)?;
                 let pts = index
                     .nanos(block.timestamp)?
-                    .checked_sub(audio.delay)
+                    .checked_sub(delay)
                     .context("Invalid audio CodecDelay")?;
-                break (pts, audio);
+                break (pts, delay, audio);
             }
         };
         // tfdt uses unsigned decode times. Preserve the relative start
@@ -145,6 +149,24 @@ impl Mkv {
             duration_ns.checked_add(shift).is_some(),
             "Audio CodecDelay is too large"
         );
+        let (audio, decoded) = match (audio, decoder) {
+            (Some(audio), _) => (audio, None),
+            (None, parameters) => {
+                let decoded = audio::Decoded::open(
+                    parameters.context("Missing audio decoder")?,
+                    &mut reader,
+                    &index,
+                    audio_track,
+                    delay,
+                    shift,
+                    // The first block's time: what decodes before it is
+                    // priming. Some decoders (Vorbis in FFmpeg 9.0) drop
+                    // it themselves; then nothing precedes it.
+                    audio_ns + delay + shift,
+                )?;
+                (decoded.audio(), Some(decoded))
+            }
+        };
         let audio_start = ticks(audio_ns + shift, audio.rate)?;
         let mut chapters = mkv
             .chapters()
@@ -203,6 +225,7 @@ impl Mkv {
             video,
             hevc,
             audio,
+            decoded,
             video_track,
             audio_track,
             audio_start,
@@ -287,7 +310,9 @@ impl Mkv {
         let mut bytes = 0;
         let mut audio_samples = self.audio.samples;
         while let Some(block) = blocks.next()? {
-            if block.track != self.video_track && block.track != self.audio_track {
+            if block.track != self.video_track
+                && (block.track != self.audio_track || self.decoded.is_some())
+            {
                 continue;
             }
             let time = self.index.nanos(block.timestamp)?;
@@ -342,6 +367,8 @@ impl Mkv {
                         audio_samples = header.samples;
                     } else if self.audio.codec == *b"Opus" {
                         audio_samples = codecs::opus_samples(&data)?;
+                    } else if let Some(samples) = audio::frame_samples(&self.audio, &data)? {
+                        audio_samples = samples;
                     }
                     audio.push(Sample {
                         data,
@@ -359,6 +386,18 @@ impl Mkv {
             video.first().is_some_and(|sample| sample.key),
             "Fragment must start with a keyframe"
         );
+        if let Some(decoded) = &mut self.decoded {
+            // Decoded audio starts with the video, even in the first
+            // segment: AVFoundation starts each track at its own first
+            // time, so tracks that start apart would play apart.
+            let last = number + 1 == self.index.boundaries.len();
+            (audio, audio_samples) = decoded.segment(
+                &mut self.reader,
+                &self.index,
+                start + self.shift,
+                (!last).then_some(end + self.shift),
+            )?;
+        }
         let end = ticks(end + self.shift, VIDEO_TIMESCALE)?;
         mp4::fragment(
             u32::try_from(number + 1)?,
@@ -438,6 +477,9 @@ fn video(track: &TrackEntry, first: &[u8]) -> Result<Video> {
 }
 
 fn track_codec(track: &TrackEntry) -> &str {
+    if let Some(name) = audio::codec_name(track) {
+        return name;
+    }
     match track.codec_id() {
         "V_MPEG4/ISO/AVC" => "h264",
         "V_MPEGH/ISO/HEVC" => "hevc",
@@ -593,5 +635,7 @@ async fn serve(State(state): State<StateData>, Path(file): Path<String>) -> Resp
     }
 }
 
+#[cfg(test)]
+mod audio_tests;
 #[cfg(test)]
 mod tests;
