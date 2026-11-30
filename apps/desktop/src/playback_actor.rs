@@ -367,6 +367,12 @@ impl PlayerProxy {
         self.native.open(path, &from)
     }
 
+    /// Has AVFoundation draw the picture adjustment as Core Image filters,
+    /// or leaves it to libmpv with None; see `VideoAdjust::layer_filters`.
+    pub fn set_native_filters(&self, filters: Option<Vec<crate::video_adjust::LayerFilter>>) {
+        self.native.set_filters(filters);
+    }
+
     /// AVFoundation's player object while it plays the file.
     #[cfg(target_os = "macos")]
     pub fn native_player_object(&self) -> Option<usize> {

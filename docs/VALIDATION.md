@@ -6,6 +6,16 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Picture adjustments on AVFoundation's layer on 2026-11-30
+
+On the Mac mini (Apple M6, macOS 27.2, screen locked), branch `t3/vlc-feature-parity`, release build with `runtime-shaders`, libmpv from the 0.1.2 DMG.
+
+- Backend: `colors_and_core_image_effects_become_layer_filters` (brightness, contrast, and saturation become one `CIColorControls`, gamma a `CIGammaAdjust` power of 8, then the effects in order) and `geometry_and_libmpv_only_effects_keep_libmpv` (wave, a quarter turn, or a mirror return none) pass; 502 desktop tests and strict clippy pass.
+- Experiment first: a temporary driver command set Core Image filters on the video layer while AVFoundation played. `CISepiaTone` and `CIColorControls` (saturation 0, contrast 1.5) showed on the picture in window captures, and AVFoundation kept playing.
+- In the app: on the 1080p `testsrc2` MP4, Sepia and five contrast steps stayed on AVFoundation (no handover in the log), and the capture showed the sepia picture with raised contrast. Turning on Wave then handed playback to libmpv at 6.5 s ("Handing playback to libmpv name=glsl-shaders"), which played on with sepia, contrast, and wave (capture at 10.1 s). A first run of that capture showed a black window: the test driver's continuous redraw had been turned off, and with the screen locked nothing redraws on its own, so the first frame after the handover was never painted. With redraws on, it showed as expected.
+- 4K60 H.264 with sepia and contrast, 20 s after warm-up (`sample.sh`): Flick on AVFoundation 1.5% of a core, energy impact 2.3, GPU 9%, 176 MB; Flick on libmpv (`FLICK_ENGINE=mpv`) 5.3%, 6.4, 31%, 232 MB. VLC 3.0.24 with `--video-filter=sepia:adjust --contrast=1.5`, 30 s: 16.1% of a core, energy 16.9, GPU 16%, and it displayed 2,212 of 4,443 decoded frames, about 30 of 60 per second.
+- Not covered: AVFoundation's screenshots (`S`) don't include the filters, and the video wall's windows show the picture unfiltered.
+
 ### DVD navigation on 2026-11-30
 
 - **Local fixture and ABI.** `scripts/make-test-dvd.sh target/dvd-fixture-final` built a 16:9 NTSC `VIDEO_TS` folder and a UDF ISO with FFmpeg 7.0, dvdauthor and spumux 0.7.2, and `hdiutil`. The fixture has three authored menu buttons, two titles, two chapters in the first title, audio tones, and a timed forced subpicture in Extras. A C probe against the installed libdvdnav 7.0.0 and libdvdread 7.1.1 headers agreed with the Rust ABI assertions, including a 979-byte PCI, 18-byte button, 20-byte highlight area, and 64-byte CLUT. Playback tests used only the generated media and null audio.

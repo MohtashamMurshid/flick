@@ -19,6 +19,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use crate::playback::{PlaybackSnapshot, PlayerEvent, VideoLayer};
+use crate::video_adjust::LayerFilter;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -176,6 +177,9 @@ pub struct Native {
     engine: RefCell<Option<mac::Engine>>,
     fallback: RefCell<Option<Fallback>>,
     picture: Cell<bool>,
+    /// Colors and effects the compositor applies to AVPlayer's layer, set
+    /// when the picture adjustment is all filters Core Image has.
+    filters: RefCell<Option<Vec<LayerFilter>>>,
 }
 
 impl Native {
@@ -186,6 +190,7 @@ impl Native {
             engine: RefCell::new(None),
             fallback: RefCell::new(None),
             picture: Cell::new(false),
+            filters: RefCell::new(None),
         }
     }
 
@@ -241,6 +246,7 @@ impl Native {
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("There is no video layer"))?;
             let engine = mac::Engine::open(path, layer, from)?;
+            engine.set_filters(self.filters.borrow().as_deref().unwrap_or_default());
             *self.engine.borrow_mut() = Some(engine);
             Ok(())
         }
@@ -283,10 +289,33 @@ impl Native {
         Some(fallback)
     }
 
+    /// Draws the picture adjustment with `filters` on AVPlayer's layer, or
+    /// stops with None, when libmpv must draw it. While set, the picture
+    /// properties it stands for no longer hand playback to libmpv, which
+    /// still receives them.
+    pub fn set_filters(&self, filters: Option<Vec<LayerFilter>>) {
+        if *self.filters.borrow() == filters {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(engine) = self.engine.borrow().as_ref() {
+            engine.set_filters(filters.as_deref().unwrap_or_default());
+        }
+        *self.filters.borrow_mut() = filters;
+    }
+
     /// Applies a property AVPlayer understands; others that change the
     /// picture or sound hand playback to libmpv.
     pub fn property(&self, name: &str, value: &str) {
         if !self.active() || self.fallback.borrow().is_some() {
+            return;
+        }
+        if self.filters.borrow().is_some()
+            && matches!(
+                name,
+                "brightness" | "contrast" | "saturation" | "gamma" | "hue" | "glsl-shaders" | "vf"
+            )
+        {
             return;
         }
         let meaning = meaning(name, value);
@@ -479,7 +508,7 @@ fn codec_name(code: u32) -> String {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{Action, Meaning, Target, amplitude, codec_name};
+    use super::{Action, LayerFilter, Meaning, Target, amplitude, codec_name};
     use crate::gpu_present::CGSize;
     use crate::mkv_hls::{Mkv, Server};
     use crate::playback::{Chapter, PlaybackSnapshot, PlayerEvent, Track, VideoLayer};
@@ -895,6 +924,44 @@ mod mac {
 
         pub fn player_object(&self) -> usize {
             self.player as usize
+        }
+
+        /// Sets the Core Image filters the compositor applies to the
+        /// picture; none removes them.
+        pub fn set_filters(&self, filters: &[LayerFilter]) {
+            autoreleasepool(|_| {
+                // SAFETY: Core Image and Core Animation objects made and
+                // set on the main thread; the layer is live and retained.
+                unsafe {
+                    let list: *mut AnyObject = msg_send![class!(NSMutableArray), array];
+                    for filter in filters {
+                        let made: *mut AnyObject =
+                            msg_send![class!(CIFilter), filterWithName: ns_string(filter.name)];
+                        if made.is_null() {
+                            tracing::warn!(name = filter.name, "Core Image has no such filter");
+                            continue;
+                        }
+                        let _: () = msg_send![made, setDefaults];
+                        for (key, value) in &filter.inputs {
+                            let number: *mut AnyObject =
+                                msg_send![class!(NSNumber), numberWithDouble: *value];
+                            let _: () = msg_send![made, setValue: number, forKey: ns_string(key)];
+                        }
+                        let _: () = msg_send![list, addObject: made];
+                    }
+                    let count: usize = msg_send![list, count];
+                    let list = if count == 0 {
+                        std::ptr::null_mut()
+                    } else {
+                        list
+                    };
+                    let transaction = class!(CATransaction);
+                    let _: () = msg_send![transaction, begin];
+                    let _: () = msg_send![transaction, setDisableActions: true];
+                    let _: () = msg_send![self.layer, setFilters: list];
+                    let _: () = msg_send![transaction, commit];
+                }
+            });
         }
 
         pub fn is_mkv(&self) -> bool {

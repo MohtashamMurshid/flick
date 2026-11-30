@@ -572,6 +572,14 @@ pub struct Target {
     pub area_aspect: Option<f32>,
 }
 
+/// A Core Image filter and its numeric inputs, for a Core Animation layer
+/// to apply as it is composited; see [`VideoAdjust::layer_filters`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerFilter {
+    pub name: &'static str,
+    pub inputs: Vec<(&'static str, f64)>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VideoAdjust {
     /// An index into [`ASPECTS`].
@@ -608,6 +616,86 @@ pub struct VideoAdjust {
 impl VideoAdjust {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The adjustment as Core Image filters, when all of it can be: the
+    /// colors and the effects Core Image has. AVFoundation's picture then
+    /// keeps playing, filtered by the compositor on the GPU, instead of
+    /// handing over to libmpv. None when anything else is on: geometry,
+    /// deinterlacing, 360°, the puzzle, or an effect only libmpv draws.
+    pub fn layer_filters(&self) -> Option<Vec<LayerFilter>> {
+        let shape = Self {
+            effects: Vec::new(),
+            brightness: 0,
+            contrast: 0,
+            saturation: 0,
+            gamma: 0,
+            hue: 0,
+            ..self.clone()
+        };
+        if !shape.is_default() {
+            return None;
+        }
+        let filter = |name, inputs: &[(&'static str, f64)]| LayerFilter {
+            name,
+            inputs: inputs.to_vec(),
+        };
+        let mut filters = Vec::new();
+        // As libmpv's video equalizer: brightness adds, contrast and
+        // saturation scale from 0 to 2, gamma is a power of 8, and hue
+        // turns up to half a circle either way.
+        if (self.brightness, self.contrast, self.saturation) != (0, 0, 0) {
+            filters.push(filter(
+                "CIColorControls",
+                &[
+                    ("inputBrightness", f64::from(self.brightness) / 100.),
+                    ("inputContrast", f64::from(self.contrast + 100) / 100.),
+                    ("inputSaturation", f64::from(self.saturation + 100) / 100.),
+                ],
+            ));
+        }
+        if self.gamma != 0 {
+            filters.push(filter(
+                "CIGammaAdjust",
+                &[("inputPower", 8f64.powf(-f64::from(self.gamma) / 100.))],
+            ));
+        }
+        if self.hue != 0 {
+            filters.push(filter(
+                "CIHueAdjust",
+                &[(
+                    "inputAngle",
+                    f64::from(self.hue) / 100. * std::f64::consts::PI,
+                )],
+            ));
+        }
+        for effect in Effect::ALL
+            .into_iter()
+            .filter(|&effect| self.effect(effect))
+        {
+            filters.push(match effect {
+                Effect::Sharpen => filter("CISharpenLuminance", &[("inputSharpness", 0.8)]),
+                Effect::Denoise => filter(
+                    "CINoiseReduction",
+                    &[("inputNoiseLevel", 0.02), ("inputSharpness", 0.4)],
+                ),
+                Effect::Blur => filter("CIGaussianBlur", &[("inputRadius", 3.)]),
+                Effect::Grayscale => filter("CIColorControls", &[("inputSaturation", 0.)]),
+                Effect::Sepia => filter("CISepiaTone", &[("inputIntensity", 1.)]),
+                Effect::Invert => filter("CIColorInvert", &[]),
+                Effect::Posterize => filter("CIColorPosterize", &[("inputLevels", 6.)]),
+                Effect::Edges => filter("CIEdges", &[("inputIntensity", 4.)]),
+                Effect::Vignette => {
+                    filter("CIVignette", &[("inputIntensity", 1.), ("inputRadius", 2.)])
+                }
+                Effect::Deband
+                | Effect::Grain
+                | Effect::Psychedelic
+                | Effect::Wave
+                | Effect::Ripple => return None,
+            });
+        }
+        Some(filters)
     }
 
     pub fn color(&self, color: Color) -> i32 {
@@ -952,6 +1040,55 @@ fn number(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_and_core_image_effects_become_layer_filters() {
+        assert_eq!(VideoAdjust::default().layer_filters(), Some(Vec::new()));
+        let mut adjust = VideoAdjust {
+            brightness: 10,
+            contrast: -50,
+            gamma: 100,
+            ..Default::default()
+        };
+        adjust.toggle_effect(Effect::Sepia);
+        adjust.toggle_effect(Effect::Grayscale);
+        let filters = adjust.layer_filters().unwrap();
+        let names: Vec<_> = filters.iter().map(|filter| filter.name).collect();
+        assert_eq!(
+            names,
+            [
+                "CIColorControls",
+                "CIGammaAdjust",
+                "CIColorControls",
+                "CISepiaTone"
+            ]
+        );
+        assert_eq!(
+            filters[0].inputs,
+            [
+                ("inputBrightness", 0.1),
+                ("inputContrast", 0.5),
+                ("inputSaturation", 1.)
+            ]
+        );
+        assert!((filters[1].inputs[0].1 - 0.125).abs() < 1e-9);
+    }
+
+    #[test]
+    fn geometry_and_libmpv_only_effects_keep_libmpv() {
+        let mut adjust = VideoAdjust::default();
+        adjust.toggle_effect(Effect::Wave);
+        assert_eq!(adjust.layer_filters(), None);
+        let mut adjust = VideoAdjust::default();
+        adjust.rotate();
+        assert_eq!(adjust.layer_filters(), None);
+        let adjust = VideoAdjust {
+            mirror: true,
+            brightness: 20,
+            ..Default::default()
+        };
+        assert_eq!(adjust.layer_filters(), None);
+    }
 
     #[test]
     fn the_puzzle_shuffles_swaps_and_solves() {

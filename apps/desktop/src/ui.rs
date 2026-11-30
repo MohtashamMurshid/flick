@@ -2882,6 +2882,15 @@ impl Flick {
 
     /// Sends mpv the picture and filter properties that changed.
     fn apply_picture(&mut self, cx: &mut Context<Self>) {
+        // AVFoundation draws colors and Core Image's effects as filters on
+        // its layer, so it keeps playing; libmpv still gets the properties.
+        if let Some(player) = &self.player {
+            player.set_native_filters(
+                self.video_adjust
+                    .layer_filters()
+                    .filter(|_| self.store.data.player.video_filters.trim().is_empty()),
+            );
+        }
         let wanted = self.picture_properties();
         for (name, value) in &wanted {
             if !self.picture_sent.contains(&(*name, value.clone())) {
