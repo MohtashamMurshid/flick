@@ -677,12 +677,17 @@ impl Flick {
                         .text_color(t.muted)
                         .child(file.size.map(format_bytes).unwrap_or_default()),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.fetches.chosen.remove(&index) {
-                        this.fetches.chosen.insert(index);
-                    }
-                    cx.notify();
-                }));
+                .a11y_click(
+                    A11y::new(id.clone(), A11yRole::Toggle, &file.name)
+                        .checked(self.fetches.chosen.contains(&index))
+                        .focus(self.control_handle(&id, cx)),
+                    cx.listener(move |this, _, _, cx| {
+                        if !this.fetches.chosen.remove(&index) {
+                            this.fetches.chosen.insert(index);
+                        }
+                        cx.notify();
+                    }),
+                );
             rows.push(
                 self.focusable(el, &id, None, t.radius, (-RING_INSET, -RING_INSET), cx)
                     .into_any_element(),

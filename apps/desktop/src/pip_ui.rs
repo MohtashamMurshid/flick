@@ -20,6 +20,7 @@ const PIP_SIZE: (f32, f32) = (480., 270.);
 const PIP_MARGIN: f32 = 24.;
 
 pub(super) struct PipView {
+    a11y: crate::a11y::Tree,
     flick: WeakEntity<Flick>,
     focus: FocusHandle,
     /// The hover controls and their dimmer; reverses from where it is when
@@ -155,6 +156,7 @@ impl PipView {
         let focus = cx.focus_handle();
         focus.focus(window);
         Self {
+            a11y: Default::default(),
             flick,
             focus,
             chrome: Fade::at(0.),
@@ -170,6 +172,7 @@ impl PipView {
 
 impl Render for PipView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.a11y.begin(window, cx);
         let (frame, playing, title, mut buffering, native) = self
             .flick
             .upgrade()
@@ -200,7 +203,8 @@ impl Render for PipView {
         let buffering = buffering.frame(window);
         // On their way out the controls are inert: no clicks, hovers, or
         // tooltips. A press then moves the window, as it does elsewhere.
-        let live = self.chrome.target() > 0.;
+        let accessible = cfg!(target_os = "macos") && crate::announce::screen_reader_active();
+        let live = accessible || self.chrome.target() > 0.;
         let control = |id: &'static str, name: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -273,7 +277,7 @@ impl Render for PipView {
                     player_ui::buffering_pill(&t, "pip-buffering-spinner", 12.).opacity(buffering),
                 ))
             })
-            .when(self.chrome.visible(), |d| {
+            .when(accessible || self.chrome.visible(), |d| {
                 d.child(
                     v_flex()
                         .absolute()
@@ -281,7 +285,7 @@ impl Render for PipView {
                         .justify_between()
                         .p_2()
                         .bg(rgba(0x00000040))
-                        .opacity(chrome)
+                        .opacity(if accessible { 1. } else { chrome })
                         .child(
                             h_flex()
                                 .gap_2()
@@ -297,11 +301,17 @@ impl Render for PipView {
                                 .child(
                                     control("pip-return", "maximize", tr("Back to Flick (Esc)"))
                                         .when(live, |d| {
-                                            d.on_click(cx.listener(|this, _, _, cx| {
-                                                this.flick(cx, |flick, cx| {
-                                                    flick.close_pip(true, cx)
-                                                })
-                                            }))
+                                            d.a11y_click(
+                                                A11y::button(
+                                                    "pip-return",
+                                                    tr("Back to Flick (Esc)"),
+                                                ),
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.flick(cx, |flick, cx| {
+                                                        flick.close_pip(true, cx)
+                                                    })
+                                                }),
+                                            )
                                         }),
                                 ),
                         )
@@ -317,11 +327,23 @@ impl Render for PipView {
                                     },
                                 )
                                 .when(live, |d| {
-                                    d.on_click(cx.listener(|this, _, _, cx| {
-                                        this.flick(cx, |flick, cx| {
-                                            flick.command(&["cycle", "pause"], cx);
-                                        })
-                                    }))
+                                    d.a11y_click(
+                                        A11y::new(
+                                            "pip-play",
+                                            A11yRole::Toggle,
+                                            if playing {
+                                                tr("Pause (Space)")
+                                            } else {
+                                                tr("Play (Space)")
+                                            },
+                                        )
+                                        .checked(playing),
+                                        cx.listener(|this, _, _, cx| {
+                                            this.flick(cx, |flick, cx| {
+                                                flick.command(&["cycle", "pause"], cx);
+                                            })
+                                        }),
+                                    )
                                 }),
                             ),
                         ),

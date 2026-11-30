@@ -23,6 +23,8 @@ desktop = [
     "dep:windows-core",
     "dep:raw-window-handle",
     "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:objc2-foundation",
     "dep:block2",
     "dep:zbus",
 ]
@@ -82,6 +84,8 @@ matroska-demuxer = "0.8.1"
 # Float on Top, and media keys and Now Playing through MediaPlayer.framework.
 objc2 = { version = "0.6", optional = true }
 block2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityElement", "NSAccessibilityProtocols", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSArray", "NSGeometry", "NSObject", "NSString", "NSValue"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # MPRIS media controls and the screensaver inhibitor on the session bus.

@@ -1677,12 +1677,23 @@ impl Flick {
                             } else {
                                 tr("Show All")
                             }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.remote_ui.expanded.remove(&id) {
-                                    this.remote_ui.expanded.insert(id.clone());
-                                }
-                                cx.notify();
-                            })),
+                            .a11y_click(
+                                A11y::button(
+                                    SharedString::from(format!("remote-all:{id}")),
+                                    if expanded {
+                                        tr("Show Less")
+                                    } else {
+                                        tr("Show All")
+                                    },
+                                )
+                                .expanded(expanded),
+                                cx.listener(move |this, _, _, cx| {
+                                    if !this.remote_ui.expanded.remove(&id) {
+                                        this.remote_ui.expanded.insert(id.clone());
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
                         &SharedString::from(format!("remote-all:{}", server.id)).into(),
                         None,
                         t.radius,
@@ -1854,9 +1865,20 @@ impl Flick {
             .w(px(width))
             .gap_1()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.open_remote_video(&server, &video, player_ui::Origin::of(event), window, cx)
-            }))
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Row, card.title)
+                    .help(card.detail.as_str())
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.open_remote_video(
+                        &server,
+                        &video,
+                        player_ui::Origin::of(event),
+                        window,
+                        cx,
+                    )
+                }),
+            )
             .child(
                 poster
                     .relative()
@@ -2292,9 +2314,13 @@ impl Flick {
                 Some("share-2"),
                 tr("Share my library on Tailscale"),
                 Some(detail.into()),
-                self.switch("remote-serve", on, cx, move |this, _, cx| {
-                    this.set_serving(!on, cx)
-                }),
+                self.switch(
+                    "remote-serve",
+                    tr("Share my library on Tailscale"),
+                    on,
+                    cx,
+                    move |this, _, cx| this.set_serving(!on, cx),
+                ),
             )
             .into_any_element(),
         ];
@@ -2867,10 +2893,15 @@ impl Flick {
                         gpui::MouseButton::Left,
                         cx.listener(|this, _, _, _| this.control_pressed = true),
                     )
-                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        on_select(this, choice.clone(), window, cx);
-                    }));
+                    .a11y_click(
+                        A11y::new(id.clone(), A11yRole::Tab, &destination.name)
+                            .selected(on)
+                            .focus(self.control_handle(&id, cx)),
+                        cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            on_select(this, choice.clone(), window, cx);
+                        }),
+                    );
                 segments = segments.child(self.focusable(item, &id, None, 5., (0., 0.), cx));
             } else {
                 segments = segments.child(item.opacity(0.45));
@@ -3009,14 +3040,20 @@ impl Flick {
                         .child(file.path.clone()),
                 )
                 .child(div().text_color(t.muted).child(format_bytes(file.size)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(sheet) = this.remote_ui.save_to.remote_torrent.as_mut()
-                        && !sheet.selected.remove(&index)
-                    {
-                        sheet.selected.insert(index);
-                    }
-                    cx.notify();
-                }));
+                .a11y_click(
+                    A11y::new(id.clone(), A11yRole::Toggle, &file.path)
+                        .checked(sheet.selected.contains(&index))
+                        .help(format_bytes(file.size))
+                        .focus(self.control_handle(&id, cx)),
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(sheet) = this.remote_ui.save_to.remote_torrent.as_mut()
+                            && !sheet.selected.remove(&index)
+                        {
+                            sheet.selected.insert(index);
+                        }
+                        cx.notify();
+                    }),
+                );
             rows.push(
                 self.focusable(
                     el,
@@ -3277,11 +3314,16 @@ impl Flick {
                                 );
                             }
                             if entry.dir {
-                                line = line.cursor_pointer().hover(|s| s.bg(t.selection)).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.browse_remote(&server, open.clone(), cx)
-                                    }),
-                                );
+                                line = line
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(t.selection))
+                                    .a11y_click(
+                                        A11y::new(id.clone(), A11yRole::Row, &entry.name)
+                                            .focus(self.control_handle(&id, cx)),
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.browse_remote(&server, open.clone(), cx)
+                                        }),
+                                    );
                             }
                             if sheet.sharing.is_none() {
                                 let server = server_id.clone();
@@ -3562,6 +3604,7 @@ impl Flick {
             }
         }
         self.transfer_entry(
+            SharedString::from(key).into(),
             &super::library_ui::RowFigures::remote(transfer),
             actions,
             cx,

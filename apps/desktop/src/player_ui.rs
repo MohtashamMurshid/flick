@@ -695,8 +695,10 @@ impl Flick {
         // pressing the pointer brings the bars back (see `wake_controls`).
         self.hud_inert.set(leaving);
         let titlebar = show.then(|| hud_layer(self.player_titlebar(window, cx), hud));
-        let controls =
-            (show && self.file_loaded).then(|| hud_layer(self.player_controls(window, cx), hud));
+        let controls = (show && self.file_loaded).then(|| {
+            A11y::new("player-controls", A11yRole::Group, tr("Player controls"))
+                .scope(hud_layer(self.player_controls(window, cx), hud))
+        });
         self.hud_inert.set(false);
         // Over a picture on the GPU layer, nothing opaque is painted, so
         // the layer beneath GPUI's view shows through.
@@ -899,6 +901,16 @@ impl Flick {
         let native = self.native_video.clone().filter(|_| self.pip.is_none());
         div()
             .id("video")
+            .when(
+                self.file_loaded && self.pip.is_none() && !audio_only(&self.snapshot.tracks),
+                |d| {
+                    d.a11y(A11y::new(
+                        "video-picture",
+                        A11yRole::Image,
+                        self.playing_title(),
+                    ))
+                },
+            )
             .absolute()
             .inset_0()
             .flex()
@@ -1234,11 +1246,14 @@ impl Flick {
             .when(!self.hud_inert.get(), |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(rgba(ON_VIDEO_HOVER)))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.overlays.clicked(event);
-                        cx.stop_propagation();
-                        this.handle(control, window, cx);
-                    }))
+                    .a11y_click(
+                        A11y::button(id, label).focus(self.control_handle(&id.into(), cx)),
+                        cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.overlays.clicked(event);
+                            cx.stop_propagation();
+                            this.handle(control, window, cx);
+                        }),
+                    )
             })
             .child(icon(name, 16., rgb(ON_VIDEO)))
             .child(label);
@@ -1506,10 +1521,15 @@ impl Flick {
                 d.cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .tooltip(move |_, cx| cx.new(|_| Hint(tip.into())).into())
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.handle(Control::Play, window, cx);
-                    }))
+                    .a11y_click(
+                        A11y::new("play", A11yRole::Toggle, tip)
+                            .checked(playing)
+                            .focus(self.control_handle(&"play".into(), cx)),
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.handle(Control::Play, window, cx);
+                        }),
+                    )
             })
             .child(icon(
                 name,
@@ -1673,34 +1693,60 @@ impl Flick {
                     }),
             )
             .when(live, |d| {
-                d.group(TIMELINE_GROUP)
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
-                            this.control_pressed = true;
-                            this.scrubbing = true;
-                            this.seek_at(e.position.x, cx);
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
-                        if this.scrubbing {
-                            this.seek_at(e.position.x, cx);
-                        } else {
-                            this.hover_timeline(e.position.x, cx);
-                        }
-                    }))
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if !hovered {
-                            this.timeline_hover.leave();
-                            this.cancel_preview();
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.finish_scrub(cx)),
-                    )
+                d.a11y(
+                    A11y::new("timeline", A11yRole::Slider, tr("Position"))
+                        .number(
+                            self.snapshot.position,
+                            (0., duration),
+                            Some(format!(
+                                "{} / {}",
+                                format_time(self.snapshot.position),
+                                format_time(duration)
+                            )),
+                        )
+                        .disabled(duration <= 0.)
+                        .live_value()
+                        .adjust(cx.listener(
+                            |this, request: &A11yRequest, window, cx| match *request {
+                                A11yRequest::Increment => this.handle(Control::Forward, window, cx),
+                                A11yRequest::Decrement => this.handle(Control::Back, window, cx),
+                                A11yRequest::Number(time) => {
+                                    let time = time.clamp(0., this.snapshot.duration);
+                                    let flags = this.store.data.player.seek_flags();
+                                    this.command(&["seek", &time.to_string(), flags], cx);
+                                }
+                                _ => {}
+                            },
+                        )),
+                )
+                .group(TIMELINE_GROUP)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                        this.control_pressed = true;
+                        this.scrubbing = true;
+                        this.seek_at(e.position.x, cx);
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
+                    if this.scrubbing {
+                        this.seek_at(e.position.x, cx);
+                    } else {
+                        this.hover_timeline(e.position.x, cx);
+                    }
+                }))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if !hovered {
+                        this.timeline_hover.leave();
+                        this.cancel_preview();
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.finish_scrub(cx)),
+                )
             })
             .when_some(self.timeline_preview(cx), |d, preview| d.child(preview))
     }
@@ -1830,25 +1876,51 @@ impl Flick {
                     .child(div().w(relative(volume)).h_full().rounded_full().bg(fill)),
             )
             .when(!self.hud_inert.get(), |d| {
-                d.cursor_pointer()
-                    .tooltip(|_, cx| cx.new(|_| Hint(tr("Volume").into())).into())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
-                            this.control_pressed = true;
-                            this.changing_volume = true;
-                            this.volume_at(e.position.x, cx);
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
-                        if this.changing_volume {
-                            this.volume_at(e.position.x, cx);
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.changing_volume = false),
-                    )
+                d.a11y(
+                    A11y::new("volume-slider", A11yRole::Slider, tr("Volume"))
+                        .number(
+                            self.snapshot.volume,
+                            (0., max),
+                            Some(if self.snapshot.muted {
+                                tr("Muted").to_owned()
+                            } else {
+                                trf(
+                                    "Volume {0}%",
+                                    &[&format_args!("{:.0}", self.snapshot.volume)],
+                                )
+                            }),
+                        )
+                        .adjust(cx.listener(
+                            |this, request: &A11yRequest, window, cx| match *request {
+                                A11yRequest::Increment => this.handle(Control::Louder, window, cx),
+                                A11yRequest::Decrement => this.handle(Control::Quieter, window, cx),
+                                A11yRequest::Number(volume) => {
+                                    let volume = volume.clamp(0., this.playback_volume_limit());
+                                    this.property("volume", &volume.to_string(), cx);
+                                }
+                                _ => {}
+                            },
+                        )),
+                )
+                .cursor_pointer()
+                .tooltip(|_, cx| cx.new(|_| Hint(tr("Volume").into())).into())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                        this.control_pressed = true;
+                        this.changing_volume = true;
+                        this.volume_at(e.position.x, cx);
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
+                    if this.changing_volume {
+                        this.volume_at(e.position.x, cx);
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| this.changing_volume = false),
+                )
             })
     }
 
@@ -1877,10 +1949,16 @@ impl Flick {
                 d.cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .tooltip(|_, cx| cx.new(|_| Hint(tr("Playback speed").into())).into())
-                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                        this.overlays.clicked(event);
-                        this.handle(Control::Speed, window, cx)
-                    }))
+                    .a11y_click(
+                        A11y::button("speed", tr("Playback speed"))
+                            .text(format!("{}×", self.snapshot.speed))
+                            .expanded(self.menu == Some(Menu::Speed))
+                            .focus(self.control_handle(&"speed".into(), cx)),
+                        cx.listener(|this, event: &ClickEvent, window, cx| {
+                            this.overlays.clicked(event);
+                            this.handle(Control::Speed, window, cx)
+                        }),
+                    )
             })
             .child(format!("{}×", self.snapshot.speed));
         self.focusable(
@@ -2485,9 +2563,14 @@ impl Flick {
                         .rounded(px(t.radius))
                         .cursor_pointer()
                         .hover(|s| s.bg(t.selection))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.download_subtitle(choice.clone(), cx)
-                        }))
+                        .a11y_click(
+                            A11y::new(id.clone(), A11yRole::Row, &result.release)
+                                .help(detail.join(" · "))
+                                .focus(self.control_handle(&id, cx)),
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.download_subtitle(choice.clone(), cx)
+                            }),
+                        )
                         .child(
                             div()
                                 .overflow_hidden()
@@ -2643,6 +2726,9 @@ impl Flick {
         };
         let option = |id: SharedString, label: String, selected: bool| {
             let id = ElementId::from(id);
+            let node = A11y::new(id.clone(), A11yRole::MenuItem, &label)
+                .selected(selected)
+                .focus(self.control_handle(&id, cx));
             let el = h_flex()
                 .id(id.clone())
                 .relative()
@@ -2657,7 +2743,10 @@ impl Flick {
                         .when(selected, |d| d.child(icon("check", 16., t.accent))),
                 )
                 .child(label);
-            self.focusable(el, &id, None, t.radius, (-2., -2.), cx)
+            crate::a11y::ClickTarget::new(
+                self.focusable(el, &id, None, t.radius, (-2., -2.), cx),
+                node,
+            )
         };
         let mut panel = super::chrome_ui::popover(&t)
             .id("panel")
@@ -3025,14 +3114,14 @@ impl Flick {
                     let current = playing == Some(index);
                     let mut row = h_flex().child(
                         option(format!("queue-{}", item.id).into(), item.title(), current)
-                            .flex_1()
-                            .min_w(px(0.))
-                            .overflow_hidden()
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if this.queue.current() != Some(index) {
                                     this.open_queue_item(index, Origin::of(event), window, cx);
                                 }
-                            })),
+                            }))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden(),
                     );
                     if !current {
                         row = row
@@ -3712,7 +3801,7 @@ impl Flick {
                 );
             }
         }
-        Some(panel.into_any_element())
+        Some(A11y::new(title, A11yRole::Group, title).scope(panel))
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::a11y::{A11y, A11yClickExt, A11yScopeExt, Role as A11yRole};
 use crate::i18n::{tr, trf};
 use std::{
     collections::{HashMap, HashSet},
@@ -362,6 +363,8 @@ impl Flick {
         };
         let cover = ((width - 12. * (columns - 1) as f32) / columns as f32).clamp(96., 184.);
         let entity = cx.entity().downgrade();
+        let viewport = A11y::new("music-results", A11yRole::ScrollArea, tr("Music"))
+            .scrolling(&self.music.scroll.0.borrow().base_handle);
         page.child(
             uniform_list(
                 "music-results",
@@ -394,7 +397,8 @@ impl Flick {
             )
             .track_scroll(self.music.scroll.clone())
             .flex_1()
-            .min_h(px(0.)),
+            .min_h(px(0.))
+            .a11y_scope(viewport),
         )
     }
 
@@ -412,9 +416,14 @@ impl Flick {
             .rounded(px(t.card_radius))
             .hover(|d| d.bg(t.control_hover))
             .active(|d| d.bg(t.control))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.play_song(&first, Origin::of(event), window, cx);
-            }))
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Row, &album.title)
+                    .help(album.artist.as_deref().unwrap_or_default())
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.play_song(&first, Origin::of(event), window, cx);
+                }),
+            )
             .child(
                 div()
                     .relative()
@@ -475,11 +484,14 @@ impl Flick {
             .active(|d| d.bg(t.control))
             .child(crate::assets::icon("audio-lines", 16., t.muted))
             .child(div().flex_1().min_w(px(0.)).truncate().child(name.clone()))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.music.artist = Some(name.clone());
-                this.music.reset_results();
-                cx.notify();
-            }));
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Row, artist).focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, _, _, cx| {
+                    this.music.artist = Some(name.clone());
+                    this.music.reset_results();
+                    cx.notify();
+                }),
+            );
         self.focusable(row, &id, None, t.radius, (-2., -2.), cx)
     }
 
@@ -553,9 +565,14 @@ impl Flick {
             .cursor_pointer()
             .hover(|d| d.bg(t.control_hover))
             .active(|d| d.bg(t.control))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.play_song(&playing, Origin::of(event), window, cx);
-            }))
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Row, &song.title)
+                    .help(format!("{artist} · {} · {duration}", album.title))
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.play_song(&playing, Origin::of(event), window, cx);
+                }),
+            )
             .child(song_column(
                 div().px_2().truncate().child(song.title.clone()),
                 SongSort::Title,

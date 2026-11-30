@@ -1,3 +1,6 @@
+use crate::a11y::{
+    A11y, A11yClickExt, A11yExt, A11yScopeExt, Request as A11yRequest, Role as A11yRole,
+};
 use crate::i18n::{tr, trf};
 #[path = "cast_ui.rs"]
 mod cast_ui;
@@ -429,6 +432,7 @@ struct RemoteAudio {
 }
 
 pub struct Flick {
+    a11y: crate::a11y::Tree,
     player: Option<Player>,
     snapshot: PlaybackSnapshot,
     store: Store,
@@ -774,7 +778,8 @@ impl Flick {
         .detach();
         let services = Services::start(&store.data.transfers);
         let download_folder = services.download_dir.clone();
-        let magnet_field = cx.new(TextInput::read_only);
+        let magnet_field =
+            cx.new(|cx| TextInput::read_only(cx).with_accessibility_label(tr("Magnet link")));
         let subtitle_query =
             cx.new(|cx| TextInput::with_placeholder(cx, tr("Title to search for")));
         cx.subscribe(&subtitle_query, |this, _, event, cx| {
@@ -796,7 +801,8 @@ impl Flick {
         })
         .detach();
         let subtitle_languages_field = cx.new(|cx| {
-            let mut field = TextInput::with_placeholder(cx, "en");
+            let mut field = TextInput::with_placeholder(cx, "en")
+                .with_accessibility_label(tr("Subtitle languages"));
             field.set_value(store.data.subtitle_languages.clone(), cx);
             field
         });
@@ -809,7 +815,7 @@ impl Flick {
         .detach();
         let preference_fields = PreferenceFields::new(&store.data, cx);
         let folder_field = cx.new(|cx| {
-            let mut field = TextInput::read_only(cx);
+            let mut field = TextInput::read_only(cx).with_accessibility_label(tr("Folder"));
             field.set_value(download_folder.to_string_lossy().into_owned(), cx);
             field
         });
@@ -889,6 +895,7 @@ impl Flick {
         let needs_setup = onboarding_ui::needs_setup(&store.data);
         let music = music_ui::MusicView::new(&store.data.music);
         let mut this = Self {
+            a11y: Default::default(),
             player,
             snapshot: PlaybackSnapshot::default(),
             store,
@@ -3257,11 +3264,12 @@ impl Flick {
     }
 
     /// Player controls hide while video plays and the pointer is still.
-    fn controls_wanted(&self) -> bool {
+    fn controls_wanted(&mut self) -> bool {
         self.view != View::Player
             || !self.file_loaded
             || !self.playing()
             || !self.store.data.appearance.autohide_controls
+            || (cfg!(target_os = "macos") && self.announcer.listening())
             || self.menu.is_some()
             || self.scrubbing
             || self.changing_volume
@@ -5233,6 +5241,7 @@ fn shader_files(shaders: &[(&'static str, String)]) -> String {
 
 impl Render for Flick {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.a11y.begin(window, cx);
         self.fullscreen = window.is_fullscreen();
         if self.quitting {
             let t = cx.theme();

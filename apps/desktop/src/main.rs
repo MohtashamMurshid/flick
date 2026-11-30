@@ -1,3 +1,6 @@
+mod a11y;
+#[cfg(target_os = "macos")]
+mod a11y_mac;
 mod announce;
 mod assets;
 mod av_engine;

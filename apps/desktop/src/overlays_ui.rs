@@ -748,6 +748,7 @@ impl Flick {
                 .font_weight(FontWeight::MEDIUM)
         }
         .max_w(px(width))
+        .a11y(A11y::new("status", A11yRole::Text, view.text))
         .child(view.text.clone());
         let host = h_flex().absolute().left_0().right_0().justify_center();
         let host = match self.view {

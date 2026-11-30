@@ -1774,7 +1774,16 @@ impl Flick {
     ) -> AnyElement {
         let t = cx.theme().clone();
         let title = self.page.title();
-        let body = self.page_body(window, cx);
+        let body = A11y::new(
+            "library-content",
+            if self.page == Page::Settings {
+                A11yRole::Group
+            } else {
+                A11yRole::List
+            },
+            title,
+        )
+        .scope(self.page_body(window, cx));
         let controls = self.window_controls(window, false, cx);
         match t.style {
             // macOS 27: an edge-to-edge sidebar beside a uniform toolbar,
@@ -1820,7 +1829,10 @@ impl Flick {
                             .flex_1()
                             .min_w(px(0.))
                             .h_full()
-                            .child(self.titlebar_area(toolbar, cx))
+                            .child(
+                                A11y::new("library-toolbar", A11yRole::Group, title)
+                                    .scope(self.titlebar_area(toolbar, cx)),
+                            )
                             .child(body),
                     )
                     .into_any_element()
@@ -2118,7 +2130,7 @@ impl Flick {
             )
     }
 
-    fn sidebar(&self, controls: Option<AnyElement>, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, controls: Option<AnyElement>, cx: &Context<Self>) -> AnyElement {
         let t = cx.theme().clone();
         let active = self
             .downloads
@@ -2160,7 +2172,7 @@ impl Flick {
                 .text_color(t.muted)
                 .child(text)
         };
-        match t.style {
+        let sidebar = match t.style {
             // macOS 27's sidebar runs edge to edge, with no float, border,
             // or shadow. Rows sit 10 pt in, under the traffic lights.
             Style::Mac => {
@@ -2447,7 +2459,8 @@ impl Flick {
                             .child(settings),
                     )
             }
-        }
+        };
+        A11y::new("sidebar", A11yRole::Group, tr("Library")).scope(sidebar)
     }
 
     fn nav_item(
@@ -2483,75 +2496,80 @@ impl Flick {
             t.selection
         };
         let id = ElementId::from(SharedString::from(format!("nav-{}", page.title())));
-        let el =
-            h_flex()
-                .id(id.clone())
-                .relative()
-                .flex_none()
-                .h(px(height))
-                .px(px(pad))
-                .gap(px(gap))
-                .rounded(px(radius))
-                .cursor_pointer()
-                .when(on, |d| d.bg(t.selection))
-                .when(!on, |d| d.hover(move |s| s.bg(hover)))
-                // macOS 27 and GNOME bolden the current page.
-                .when(on && matches!(t.style, Style::Gnome | Style::Mac), |d| {
-                    d.font_weight(FontWeight::SEMIBOLD)
-                })
-                .when(t.style.is_company(), |d| d.font_weight(FontWeight::MEDIUM))
-                .when_some(label_color, |d, color| d.text_color(color))
-                .when_some(label_size, |d, size| d.text_size(t.font(size)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _| this.control_pressed = true),
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        let el = h_flex()
+            .id(id.clone())
+            .relative()
+            .flex_none()
+            .h(px(height))
+            .px(px(pad))
+            .gap(px(gap))
+            .rounded(px(radius))
+            .cursor_pointer()
+            .when(on, |d| d.bg(t.selection))
+            .when(!on, |d| d.hover(move |s| s.bg(hover)))
+            // macOS 27 and GNOME bolden the current page.
+            .when(on && matches!(t.style, Style::Gnome | Style::Mac), |d| {
+                d.font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(t.style.is_company(), |d| d.font_weight(FontWeight::MEDIUM))
+            .when_some(label_color, |d, color| d.text_color(color))
+            .when_some(label_size, |d, size| d.text_size(t.font(size)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.control_pressed = true),
+            )
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Tab, page.title())
+                    .selected(on)
+                    .help(badge.as_deref().unwrap_or_default())
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.show_page(page, window, cx)
-                }))
-                .when(on && t.style == Style::Windows, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(px(10.))
-                            .w(px(3.))
-                            .h(px(16.))
-                            .rounded_full()
-                            .bg(t.accent),
-                    )
-                })
-                .child(icon(name, icon_size, icon_color))
-                .child(
+                }),
+            )
+            .when(on && t.style == Style::Windows, |d| {
+                d.child(
                     div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(t.case(page.title())),
-                )
-                .when_some(badge, |d, badge| {
-                    let pill = div()
-                        .px_1p5()
+                        .absolute()
+                        .left_0()
+                        .top(px(10.))
+                        .w(px(3.))
+                        .h(px(16.))
                         .rounded_full()
-                        .text_size(t.font(11.))
-                        .child(badge);
-                    d.child(match t.style {
-                        Style::Mac | Style::Linear => pill.text_color(t.muted),
-                        // Kumo's sidebar badge: a dashed outline.
-                        Style::Cloudflare => pill
-                            .py_0p5()
-                            .border_1()
-                            .border_dashed()
-                            .border_color(t.border)
-                            .font_weight(FontWeight::MEDIUM),
-                        Style::Vercel => pill
-                            .bg(t.inset)
-                            .text_color(t.text)
-                            .font_weight(FontWeight::MEDIUM),
-                        _ => pill.bg(t.accent).text_color(t.on_accent),
-                    })
-                });
+                        .bg(t.accent),
+                )
+            })
+            .child(icon(name, icon_size, icon_color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(t.case(page.title())),
+            )
+            .when_some(badge, |d, badge| {
+                let pill = div()
+                    .px_1p5()
+                    .rounded_full()
+                    .text_size(t.font(11.))
+                    .child(badge);
+                d.child(match t.style {
+                    Style::Mac | Style::Linear => pill.text_color(t.muted),
+                    // Kumo's sidebar badge: a dashed outline.
+                    Style::Cloudflare => pill
+                        .py_0p5()
+                        .border_1()
+                        .border_dashed()
+                        .border_color(t.border)
+                        .font_weight(FontWeight::MEDIUM),
+                    Style::Vercel => pill
+                        .bg(t.inset)
+                        .text_color(t.text)
+                        .font_weight(FontWeight::MEDIUM),
+                    _ => pill.bg(t.accent).text_color(t.on_accent),
+                })
+            });
         self.focusable(el, &id, None, radius, (0., 0.), cx)
     }
 
@@ -2872,7 +2890,13 @@ impl Flick {
             Page::Messages => self.messages_page(cx),
         };
         body = body.child(page.when(!virtual_page, |d| d.flex_none()));
-        pin(body.into_any_element())
+        pin(if virtual_page {
+            body.into_any_element()
+        } else {
+            A11y::new("page-scroll", A11yRole::ScrollArea, self.page.title())
+                .scrolling(&self.library_ui_state.page_scroll)
+                .scope(body)
+        })
     }
 
     /// The title above a page, with its actions: Windows' page header,
@@ -3426,6 +3450,7 @@ impl Flick {
             ),
             None => panel.into_any_element(),
         };
+        let panel = A11y::new("search-results", A11yRole::Menu, tr("Search")).scope(panel);
         // Hangs from the field's right edge, as the field sits at the right
         // of the macOS toolbar.
         Some(
@@ -3466,12 +3491,17 @@ impl Flick {
             .h_auto()
             .min_h(px(44.))
             .py_1()
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.chosen_by = player_ui::Origin::of(event);
-                action(this, window, cx);
-                this.chosen_by = player_ui::Origin::Pointer;
-                cx.notify();
-            }))
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::MenuItem, &title)
+                    .help(detail.as_ref().map_or("", AsRef::<str>::as_ref))
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.chosen_by = player_ui::Origin::of(event);
+                    action(this, window, cx);
+                    this.chosen_by = player_ui::Origin::Pointer;
+                    cx.notify();
+                }),
+            )
             .child(leading)
             .child(
                 v_flex()
@@ -3782,17 +3812,21 @@ impl Flick {
         for (index, (name, label, action)) in items.into_iter().enumerate() {
             let id = ElementId::from(("card-menu", index));
             let item = menu_item(&t, h_flex().id(id.clone()).relative())
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    // An item can open a dialog.
-                    this.overlays.clicked(event);
-                    this.close_menus();
-                    this.focus.focus(window);
-                    this.chosen_by = player_ui::Origin::of(event);
-                    action(this, window, cx);
-                    this.chosen_by = player_ui::Origin::Pointer;
-                    this.persist();
-                    cx.notify();
-                }))
+                .a11y_click(
+                    A11y::new(id.clone(), A11yRole::MenuItem, &label)
+                        .focus(self.control_handle(&id, cx)),
+                    cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        // An item can open a dialog.
+                        this.overlays.clicked(event);
+                        this.close_menus();
+                        this.focus.focus(window);
+                        this.chosen_by = player_ui::Origin::of(event);
+                        action(this, window, cx);
+                        this.chosen_by = player_ui::Origin::Pointer;
+                        this.persist();
+                        cx.notify();
+                    }),
+                )
                 .child(icon(name, 16., t.muted))
                 .child(t.case(label));
             panel = panel.child(self.focusable(item, &id, None, t.radius, (-2., -2.), cx));
@@ -3808,6 +3842,7 @@ impl Flick {
             ),
             None => panel.into_any_element(),
         };
+        let panel = A11y::new("card-menu-panel", A11yRole::Menu, "").scope(panel);
         deferred(
             div()
                 .id("card-menu-backdrop")
@@ -3865,8 +3900,9 @@ impl Flick {
             } else {
                 24.
             };
-            return h_flex().flex_none().child(
-                self.tinted_icon_button(
+            return h_flex()
+                .flex_none()
+                .child(self.tinted_icon_button_with_state(
                     action_id(section, &path, FocusSlot::Remove),
                     "more-horizontal",
                     tr("More Actions"),
@@ -3874,13 +3910,12 @@ impl Flick {
                     t.muted,
                     t.control_hover,
                     None,
+                    None,
                     cx,
-                    |_, _, _| {},
-                )
-                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                    this.open_card_menu(path.clone(), e.position(), window, cx);
-                })),
-            );
+                    move |this, e, window, cx| {
+                        this.open_card_menu(path.clone(), e.position(), window, cx);
+                    },
+                ));
         }
         // The company styles' small buttons: Linear's 24 px and Lemon UI's
         // xsmall.
@@ -3959,9 +3994,14 @@ impl Flick {
             .w(px(width))
             .gap_1()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.open(path.clone(), player_ui::Origin::of(event), window, cx)
-            }))
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Row, title)
+                    .help(&detail)
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.open(path.clone(), player_ui::Origin::of(event), window, cx)
+                }),
+            )
             .child(
                 self.poster(&menu_path, title, width, height, t.card_radius, cx)
                     .relative()
@@ -4183,9 +4223,14 @@ impl Flick {
             .py_2()
             .cursor_pointer()
             .hover(|s| s.bg(t.selection))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.open(open_path.clone(), player_ui::Origin::of(event), window, cx)
-            }))
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Row, title)
+                    .help(&detail)
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.open(open_path.clone(), player_ui::Origin::of(event), window, cx)
+                }),
+            )
             .child(self.poster(path, title, 80., 45., t.radius, cx))
             .child(
                 v_flex()
@@ -4341,6 +4386,8 @@ impl Flick {
             px((width * 9. / 16.).round() + 16.) + cx.theme().font(text)
         };
         let measure = first_visible_row(&scroll, row_height, count.div_ceil(columns));
+        let viewport = A11y::new(section, A11yRole::ScrollArea, self.page.title())
+            .scrolling(&scroll.0.borrow().base_handle);
         uniform_list(section, count.div_ceil(columns), move |range, _, cx| {
             let Some(entity) = entity.upgrade() else {
                 return Vec::new();
@@ -4383,7 +4430,7 @@ impl Flick {
         .flex_1()
         .min_h(px(0.))
         .w_full()
-        .into_any_element()
+        .a11y_scope(viewport)
     }
 
     /// Home always shows everything; search results open in the search menu.
@@ -4454,7 +4501,9 @@ impl Flick {
                     .text_color(t.accent_text)
                     .cursor_pointer()
                     .child(t.case(tr("See All")))
-                    .on_click(
+                    .a11y_click(
+                        A11y::button("see-all", tr("See All"))
+                            .focus(self.control_handle(&"see-all".into(), cx)),
                         cx.listener(|this, _, window, cx| this.show_page(Page::Videos, window, cx)),
                     ),
                 &"see-all".into(),
@@ -4643,6 +4692,8 @@ impl Flick {
             self.register_video_section("episode", paths, 1, scroll.clone());
             let entity = cx.entity().downgrade();
             let measure = first_visible_row(&scroll, t.font(88.), count);
+            let viewport = A11y::new("episode-list", A11yRole::ScrollArea, &show.title)
+                .scrolling(&scroll.0.borrow().base_handle);
             page = page.child(
                 uniform_list("episode-list", count, move |range, _, cx| {
                     let Some(entity) = entity.upgrade() else {
@@ -4680,7 +4731,8 @@ impl Flick {
                 .track_scroll(scroll)
                 .flex_1()
                 .min_h(px(0.))
-                .w_full(),
+                .w_full()
+                .a11y_scope(viewport),
             );
             return page;
         }
@@ -4699,6 +4751,8 @@ impl Flick {
             px((card * 9. / 16.).round() + gap) + t.font(68.),
             count.div_ceil(cols),
         );
+        let viewport = A11y::new("shows-grid", A11yRole::ScrollArea, self.page.title())
+            .scrolling(&scroll.0.borrow().base_handle);
         v_flex().flex_1().min_h(px(0.)).w_full().child(
             uniform_list("shows-grid", count.div_ceil(cols), move |range, _, cx| {
                 let Some(entity) = entity.upgrade() else {
@@ -4727,7 +4781,8 @@ impl Flick {
             .track_scroll(scroll)
             .flex_1()
             .min_h(px(0.))
-            .w_full(),
+            .w_full()
+            .a11y_scope(viewport),
         )
     }
 
@@ -4757,27 +4812,32 @@ impl Flick {
             .w(px(width))
             .gap_1()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.selected_show = Some(key.clone());
-                if this.keyboard_nav
-                    && let Some(path) = this
-                        .store
-                        .data
-                        .shows()
-                        .iter()
-                        .find(|show| {
-                            show.episodes
-                                .first()
-                                .is_some_and(|(e, _)| e.show_key() == key)
-                        })
-                        .and_then(|show| show.episodes.first())
-                        .map(|(_, path)| path)
-                {
-                    this.control_handle(&video_id("episode", path), cx)
-                        .focus(window);
-                }
-                cx.notify();
-            }))
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Row, &show.title)
+                    .help(&detail)
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.selected_show = Some(key.clone());
+                    if this.keyboard_nav
+                        && let Some(path) = this
+                            .store
+                            .data
+                            .shows()
+                            .iter()
+                            .find(|show| {
+                                show.episodes
+                                    .first()
+                                    .is_some_and(|(e, _)| e.show_key() == key)
+                            })
+                            .and_then(|show| show.episodes.first())
+                            .map(|(_, path)| path)
+                    {
+                        this.control_handle(&video_id("episode", path), cx)
+                            .focus(window);
+                    }
+                    cx.notify();
+                }),
+            )
             .child(
                 match show.episodes.first() {
                     Some((_, path)) => self.poster(
@@ -4874,6 +4934,8 @@ impl Flick {
         self.register_video_section("history", paths.clone(), 1, scroll.clone());
         let entity = cx.entity().downgrade();
         let measure = first_visible_row(&scroll, t.font(88.), count);
+        let viewport = A11y::new("history-list", A11yRole::ScrollArea, self.page.title())
+            .scrolling(&scroll.0.borrow().base_handle);
         v_flex().flex_1().min_h(px(0.)).w_full().child(
             uniform_list("history-list", count, move |range, _, cx| {
                 let Some(entity) = entity.upgrade() else {
@@ -4903,7 +4965,8 @@ impl Flick {
             .track_scroll(scroll)
             .flex_1()
             .min_h(px(0.))
-            .w_full(),
+            .w_full()
+            .a11y_scope(viewport),
         )
     }
 
@@ -5172,6 +5235,7 @@ impl Flick {
             let mut busy = div().id(id.clone());
             *busy.style() = frame.style().clone();
             busy.opacity(0.6)
+                .a11y(A11y::button(id.clone(), tr("Retrying…")).disabled(true))
         } else {
             frame
                 .cursor_pointer()
@@ -5179,10 +5243,14 @@ impl Flick {
                     MouseButton::Left,
                     cx.listener(|this, _, _, _| this.control_pressed = true),
                 )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.retry_transfers(cx);
-                }))
+                .a11y_click(
+                    A11y::new(id.clone(), A11yRole::Button, label)
+                        .focus(self.control_handle(&id, cx)),
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.retry_transfers(cx);
+                    }),
+                )
         };
         let retry_label = tr("Retrying…");
         let shown = if retrying { retry_label } else { label };
@@ -5505,7 +5573,12 @@ impl Flick {
                 TransferTarget::Local(id),
                 cx,
             ));
-        self.transfer_entry(&RowFigures::local(download), actions, cx)
+        self.transfer_entry(
+            SharedString::from(download.infohash.clone()).into(),
+            &RowFigures::local(download),
+            actions,
+            cx,
+        )
     }
 
     /// A Downloads row's More button: Export, Remove, and Delete live in
@@ -5517,8 +5590,12 @@ impl Flick {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         // The menu opens where the button was clicked, so it needs the event.
-        self.icon_button(id, "more-horizontal", tr("More Actions"), cx, |_, _, _| {})
-            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+        self.icon_button_with_event(
+            id,
+            "more-horizontal",
+            tr("More Actions"),
+            cx,
+            move |this, e, window, cx| {
                 this.close_menus();
                 this.transfer_menu = Some(TransferMenu {
                     position: e.position(),
@@ -5529,7 +5606,8 @@ impl Flick {
                         .focus(window);
                 }
                 cx.notify();
-            }))
+            },
+        )
     }
 
     /// The More menu of a Downloads row on this computer or another one.
@@ -5579,6 +5657,7 @@ impl Flick {
     /// progress, state, rates, and error.
     pub(super) fn transfer_entry(
         &self,
+        id: ElementId,
         figures: &RowFigures,
         actions: Div,
         cx: &Context<Self>,
@@ -5626,6 +5705,10 @@ impl Flick {
                             .font_weight(FontWeight::MEDIUM)
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .a11y(
+                                A11y::new(id, A11yRole::Row, &figures.name)
+                                    .help(format!("{state} · {:.0}%", progress * 100.)),
+                            )
                             .child(figures.name.clone()),
                     )
                     .child(actions.flex_none()),
@@ -5961,12 +6044,22 @@ impl Flick {
                         .child(file.relative_path.to_string_lossy().into_owned()),
                 )
                 .child(div().text_color(t.muted).child(format_bytes(file.length)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.selected_files.remove(&index) {
-                        this.selected_files.insert(index);
-                    }
-                    cx.notify();
-                }));
+                .a11y_click(
+                    A11y::new(
+                        id.clone(),
+                        A11yRole::Toggle,
+                        file.relative_path.to_string_lossy(),
+                    )
+                    .checked(self.selected_files.contains(&index))
+                    .help(format_bytes(file.length))
+                    .focus(self.control_handle(&id, cx)),
+                    cx.listener(move |this, _, _, cx| {
+                        if !this.selected_files.remove(&index) {
+                            this.selected_files.insert(index);
+                        }
+                        cx.notify();
+                    }),
+                );
             rows.push(
                 self.focusable(el, &id, None, t.radius, (-RING_INSET, -RING_INSET), cx)
                     .into_any_element(),
