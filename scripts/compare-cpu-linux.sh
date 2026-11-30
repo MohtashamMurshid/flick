@@ -56,6 +56,11 @@ cpu_ticks() {
 }
 
 rows=()
+# The display server whose CPU is read beside each player's, and how the
+# screen is captured: sway and grim first, then Xvfb and ImageMagick.
+server=$sway
+capture() { grim "$1" 2> /dev/null || true; }
+place() { :; }
 # measure NAME READY_FILE READY_TEXT -- COMMAND...
 measure() {
   local name=$1 ready_file=$2 ready_text=$3
@@ -69,6 +74,7 @@ measure() {
       sleep 0.5
     done
   fi
+  place "$pid"
   sleep "$warm_up"
   if ! kill -0 "$pid" 2> /dev/null; then
     echo "::warning::$name exited before it was measured"
@@ -78,15 +84,15 @@ measure() {
   fi
   local player_before sway_before start player_after sway_after end
   player_before=$(cpu_ticks "$pid")
-  sway_before=$(cpu_ticks "$sway")
+  sway_before=$(cpu_ticks "$server")
   start=$(date +%s.%N)
   sleep "$seconds"
   player_after=$(cpu_ticks "$pid")
-  sway_after=$(cpu_ticks "$sway")
+  sway_after=$(cpu_ticks "$server")
   end=$(date +%s.%N)
   local rss
   rss=$(awk '/VmRSS/ { printf "%d", $2 / 1024 }' "/proc/$pid/status" 2> /dev/null || echo '?')
-  grim "$out/${name// /-}.png" 2> /dev/null || true
+  capture "$out/${name// /-}.png"
   kill "$pid" 2> /dev/null || true
   wait "$pid" 2> /dev/null || true
   sleep 2
@@ -138,12 +144,66 @@ measure "VLC ${vlc_version:-?}, OpenGL on Wayland" '' '' -- \
   --no-snapshot-preview "$video"
 
 rm -rf "$gpu" "$software"
+wayland_rows=("${rows[@]}")
+rows=()
+
+# X11, under Xvfb with no window manager: Flick's textures shared with
+# GPUI, and VLC's own X11 output, which VLC 3.0 still opens. Each window is
+# placed at 0,0 and sized to the 1280 x 720 screen, so both draw the same.
+x11_rows=()
+if command -v Xvfb > /dev/null && command -v xdotool > /dev/null; then
+  Xvfb :98 -screen 0 1280x720x24 -nolisten tcp > "$out/xvfb.log" 2>&1 &
+  xvfb=$!
+  for _ in $(seq 50); do
+    [ -e /tmp/.X11-unix/X98 ] && break
+    sleep 0.1
+  done
+  server=$xvfb
+  capture() { DISPLAY=:98 import -window root "$1" 2> /dev/null || true; }
+  place() {
+    local window=''
+    for _ in $(seq 40); do
+      window=$(DISPLAY=:98 xdotool search --onlyvisible --pid "$1" 2> /dev/null | head -n 1)
+      [ -n "$window" ] && break
+      sleep 0.25
+    done
+    if [ -n "$window" ]; then
+      DISPLAY=:98 xdotool windowmove "$window" 0 0 windowsize "$window" 1280 720 || true
+    fi
+    # The pointer rests in a corner, so Flick's controls hide.
+    DISPLAY=:98 xdotool mousemove 1279 719 || true
+  }
+  x11=$(flick_profile)
+  measure 'Flick, X11 shared textures' "$x11/data/logs/flick.log" 'First video presentation submitted' -- \
+    env -u WAYLAND_DISPLAY DISPLAY=:98 LIBGL_ALWAYS_SOFTWARE=1 FLICK_SETTINGS_PATH="$x11/settings.json" \
+    FLICK_DATA_DIR="$x11/data" FLICK_DOWNLOAD_DIR="$x11/downloads" FLICK_LOCAL_TRANSFERS=1 FLICK_AUDIO=null \
+    "$flick" --new-instance --repeat "$video"
+  if ! grep -q 'Presenting video through a shared GPU texture on X11' "$x11/data/logs/flick.log" 2> /dev/null; then
+    echo '::warning::Flick did not present through shared textures on X11 in the CPU comparison'
+  fi
+  cp "$x11/data/logs/flick.log" "$out/flick-x11.log" 2> /dev/null || true
+  measure "VLC ${vlc_version:-?}, X11" '' '' -- \
+    env -u WAYLAND_DISPLAY DISPLAY=:98 LIBGL_ALWAYS_SOFTWARE=1 cvlc --aout=adummy --loop --no-video-title-show \
+    --no-snapshot-preview "$video"
+  kill "$xvfb" 2> /dev/null || true
+  rm -rf "$x11"
+  x11_rows=("${rows[@]}")
+fi
+
 {
   echo "### CPU while playing $(basename "$video") on Wayland (sway, ${seconds} s after ${warm_up} s warm-up, % of one core, Mesa software rendering)"
   echo
   echo '| Player | Process CPU | sway | Resident memory |'
   echo '| --- | --- | --- | --- |'
-  printf '%s\n' "${rows[@]}"
+  printf '%s\n' "${wayland_rows[@]}"
+  if [ "${#x11_rows[@]}" -gt 0 ]; then
+    echo
+    echo "### CPU while playing $(basename "$video") on X11 (Xvfb, 1280 x 720 windows, ${seconds} s after ${warm_up} s warm-up, % of one core, Mesa software rendering)"
+    echo
+    echo '| Player | Process CPU | Xvfb | Resident memory |'
+    echo '| --- | --- | --- | --- |'
+    printf '%s\n' "${x11_rows[@]}"
+  fi
 } | tee "$out/cpu.md"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   { cat "$out/cpu.md"; echo; } >> "$GITHUB_STEP_SUMMARY"

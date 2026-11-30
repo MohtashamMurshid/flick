@@ -542,7 +542,8 @@ jobs:
         continue-on-error: true
         timeout-minutes: 10
         run: |
-          sudo apt-get install --no-install-recommends -y vlc-bin vlc-plugin-base vlc-plugin-video-output
+          sudo apt-get install --no-install-recommends -y vlc-bin vlc-plugin-base vlc-plugin-video-output \
+            xvfb xdotool imagemagick
           ffmpeg -hide_banner -loglevel warning -nostdin -n -f lavfi -i 'testsrc2=size=1920x1080:rate=30:duration=30' \
             -c:v libx264 -preset veryfast -pix_fmt yuv420p -an "$RUNNER_TEMP/flick-1080p.mp4"
           scripts/compare-cpu-linux.sh /usr/bin/flick "$RUNNER_TEMP/flick-1080p.mp4" "$RUNNER_TEMP/cpu-comparison"
