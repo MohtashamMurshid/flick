@@ -5,6 +5,7 @@
 #[cfg(any(target_os = "macos", test))]
 pub mod ass;
 pub mod bitmap;
+pub mod dvb;
 #[cfg(target_os = "macos")]
 pub mod mov;
 pub mod pgs;

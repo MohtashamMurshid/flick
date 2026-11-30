@@ -123,6 +123,8 @@ pub enum Format {
     StyledAss,
     Pgs,
     VobSub,
+    /// DVB bitmap subtitles, from transport streams and Matroska.
+    Dvb,
 }
 
 impl Format {
@@ -164,6 +166,7 @@ impl Format {
                 })
             }
             "S_HDMV/PGS" => Some(Self::Pgs),
+            "S_DVBSUB" => Some(Self::Dvb),
             "S_VOBSUB"
                 if private
                     .and_then(|data| std::str::from_utf8(data).ok())
@@ -844,7 +847,7 @@ mod tests {
             ),
             ("S_HDMV/PGS", None, Some(Format::Pgs)),
             ("S_VOBSUB", None, None),
-            ("S_DVBSUB", None, None),
+            ("S_DVBSUB", None, Some(Format::Dvb)),
         ] {
             assert_eq!(Format::mkv(codec, private), expected, "{codec}");
         }
