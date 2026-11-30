@@ -1,0 +1,89 @@
+{
+  "protocol": 1,
+  "server_name": "Flick Android Verification",
+  "qualities": [
+    "original",
+    "1080p-high",
+    "1080p",
+    "720p",
+    "480p"
+  ],
+  "capabilities": [],
+  "storage": null,
+  "hardware": null,
+  "videos": [
+    {
+      "id": "947876646fecaa60ff3b2475f04da52db4c46705",
+      "title": "Flick Test S01E02.mp4",
+      "file_name": "Flick Test S01E02.mp4",
+      "size": 2411767,
+      "duration": 24.0,
+      "width": 640,
+      "height": 360,
+      "mime": "video/mp4",
+      "episode": {
+        "show": "Flick Test",
+        "season": 1,
+        "number": 2
+      },
+      "complete": true,
+      "progress": 1.0,
+      "poster": false,
+      "subtitles": [
+        {
+          "index": 0,
+          "file_name": "Flick Test S01E02.en.srt",
+          "language": "en"
+        }
+      ],
+      "embedded_subtitles": [],
+      "audio_tracks": [
+        {
+          "track": 0,
+          "language": null,
+          "title": null,
+          "channels": 2
+        }
+      ],
+      "resume": null
+    },
+    {
+      "id": "286ce123b497cde920a30ba845c11daad22dd83c",
+      "title": "Generated Film.mkv",
+      "file_name": "Generated Film.mkv",
+      "size": 141667,
+      "duration": 20.021,
+      "width": 640,
+      "height": 360,
+      "mime": "video/x-matroska",
+      "episode": null,
+      "complete": true,
+      "progress": 1.0,
+      "poster": false,
+      "subtitles": [],
+      "embedded_subtitles": [
+        {
+          "track": 0,
+          "language": "eng",
+          "title": null,
+          "text": true
+        }
+      ],
+      "audio_tracks": [
+        {
+          "track": 0,
+          "language": "eng",
+          "title": "Main",
+          "channels": 2
+        },
+        {
+          "track": 1,
+          "language": "fra",
+          "title": "Commentary",
+          "channels": 1
+        }
+      ],
+      "resume": null
+    }
+  ]
+}
