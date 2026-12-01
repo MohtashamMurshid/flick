@@ -79,6 +79,8 @@ The file names carry no version, so `https://github.com/MohtashamMurshid/flick/r
 
 The macOS job first checks that no tag exists for the version in `Cargo.toml` and that `CHANGELOG.md` has its section, so a release can never be published twice.
 
+**A new workspace crate** must be added to `versioned_files` in `knope.toml`. Otherwise its `Cargo.lock` entry keeps the old version, and the release build stops at `cargo --locked`. `scripts/check-knope-crates.sh` checks this in CI.
+
 **If a release run fails**, nothing is tagged or published, but the new version is already on `main`. To retry a failure that wasn't caused by the code, such as a Homebrew outage, use **Re-run failed jobs** on that run. If the code needs a fix, merge the fix in a normal pull request, then go to **Actions → Release → Run workflow** on `main`. That builds `main` and publishes the version in `Cargo.toml` with its changelog section. A changeset in the fix goes into the next release.
 
 ## Signing and notarization
