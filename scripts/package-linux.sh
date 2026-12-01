@@ -32,28 +32,13 @@ mkdir -p "$work"
 
 cargo build --locked --release -p flick
 
-desktop_entry() {
-  cat <<EOF
-[Desktop Entry]
-Type=Application
-Name=Flick
-GenericName=Media Player
-Comment=Play videos, music, streams, and torrents
-Exec=$1 %U
-Icon=flick
-Terminal=false
-Categories=AudioVideo;Video;Audio;Player;
-MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;audio/mpeg;audio/flac;audio/mp4;audio/x-wav;application/x-bittorrent;x-scheme-handler/magnet;x-scheme-handler/flick;
-EOF
-}
-
 # The portable tarball.
 stage=$work/Flick
 mkdir -p "$stage"
 install -m 755 target/release/flick "$stage/flick"
 install -m 644 packaging/macos/Flick-icon-1024.png "$stage/flick.png"
 install -m 644 LICENSE "$stage/LICENSE"
-desktop_entry flick > "$stage/flick.desktop"
+install -m 644 packaging/linux/flick.desktop "$stage/flick.desktop"
 cat > "$stage/README" <<EOF
 Flick $version for Linux (x86_64)
 
@@ -79,7 +64,7 @@ deb=$work/deb
 mkdir -p "$deb/DEBIAN" "$deb/usr/bin" "$deb/usr/share/applications" \
   "$deb/usr/share/icons/hicolor/512x512/apps" "$deb/usr/share/doc/flick"
 install -m 755 target/release/flick "$deb/usr/bin/flick"
-desktop_entry flick > "$deb/usr/share/applications/flick.desktop"
+install -m 644 packaging/linux/flick.desktop "$deb/usr/share/applications/flick.desktop"
 if command -v convert >/dev/null 2>&1; then
   convert packaging/macos/Flick-icon-1024.png -resize 512x512 \
     "$deb/usr/share/icons/hicolor/512x512/apps/flick.png"

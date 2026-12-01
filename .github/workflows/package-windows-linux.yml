@@ -20,6 +20,7 @@ on:
       - 'scripts/fetch-windows-disc-libraries.ps1'
       - 'scripts/build-libbluray-jar.ps1'
       - 'scripts/package-linux.sh'
+      - 'packaging/linux/flick.desktop'
       - 'apps/desktop/src/playback.rs' # where Flick looks for libmpv
       - 'apps/desktop/src/dvd_nav.rs' # and libdvdnav
       - 'apps/desktop/src/bluray_nav.rs' # and libbluray
@@ -46,6 +47,7 @@ on:
       - 'scripts/fetch-windows-disc-libraries.ps1'
       - 'scripts/build-libbluray-jar.ps1'
       - 'scripts/package-linux.sh'
+      - 'packaging/linux/flick.desktop'
       - 'apps/desktop/src/playback.rs'
       - 'apps/desktop/src/dvd_nav.rs'
       - 'apps/desktop/src/bluray_nav.rs'

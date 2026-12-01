@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Flick
+GenericName=Media Player
+Comment=Play videos, music, streams, and torrents
+Exec=flick %U
+Icon=flick
+Terminal=false
+Categories=AudioVideo;Video;Audio;Player;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;audio/mpeg;audio/flac;audio/mp4;audio/x-wav;application/x-bittorrent;x-scheme-handler/magnet;x-scheme-handler/flick;

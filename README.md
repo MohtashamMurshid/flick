@@ -40,11 +40,21 @@ curl -fsSL https://flick.mohtasham.dev/install.sh | bash
 
 Or download the DMG for [Apple silicon](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-arm64.dmg) or [Intel](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-x86_64.dmg). Flick isn't notarized, so the first launch needs **System Settings → Privacy & Security → Open Anyway**. The script skips that and checks the download's checksum; [read it](scripts/install-macos.sh) first. [Why it isn't notarized](docs/PACKAGING.md#distributing-without-a-developer-id).
 
-On Windows, download the [zip](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Windows-x86_64.zip), unzip it, and run `flick.exe`; libmpv is inside. On Debian or Ubuntu, install the [.deb](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Linux-amd64.deb) (`sudo apt install ./Flick-Linux-amd64.deb`); elsewhere, the [tarball](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Linux-x86_64.tar.gz) runs with the system's libmpv. Intel, Windows, and Linux builds are published from release 0.2 on; on Windows and on Linux under X11, video is drawn in software, which costs more power than on a Mac. On Wayland, Flick draws it on the GPU, a new path so far checked only in CI.
+On Windows, extract the [zip](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Windows-x86_64.zip) and run `flick.exe`. The zip includes libmpv. On Debian or Ubuntu, install the [.deb](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Linux-amd64.deb) (`sudo apt install ./Flick-Linux-amd64.deb`). Other Linux distributions can use the [tarball](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Linux-x86_64.tar.gz) with their system's libmpv.
+
+On Fedora Workstation 44 or newer (x86_64), download `Flick-Linux-x86_64.rpm` from the [latest release](https://github.com/MohtashamMurshid/flick/releases/latest) when available and install it with DNF.
+
+```sh
+sudo dnf install ./Flick-Linux-x86_64.rpm
+```
+
+DNF installs the required libraries from Fedora's repositories. Open Flick from the application menu or run `flick`.
+
+See [Validation](docs/VALIDATION.md) for playback checks on Windows, X11, and Wayland.
 
 ## Build from source
 
-1. Install [Rust](https://rust-lang.org/tools/install/) and libmpv: `brew install mpv` (and full Xcode) on macOS, `sudo apt-get install libmpv2` on Ubuntu, or an mpv DLL beside `flick.exe` on Windows. [Other prerequisites](docs/VALIDATION.md#native-build-prerequisites).
+1. Install [Rust](https://rust-lang.org/tools/install/) and libmpv. Use `brew install mpv` (and full Xcode) on macOS, `sudo apt-get install libmpv2` on Ubuntu, `sudo dnf install mpv-libs` on Fedora, or an mpv DLL beside `flick.exe` on Windows. [Other prerequisites](docs/VALIDATION.md#native-build-prerequisites).
 2. Run it:
 
    ```sh
