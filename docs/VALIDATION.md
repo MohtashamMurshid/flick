@@ -6,6 +6,14 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### README screenshot shows the translucent sidebar on 2026-12-02
+
+Requested by the user: the README's picture should show the new glass look from #38. `docs/screenshots/release/mac-dark-home.png` was captured again from `main` at `c19e4df`.
+- **Build:** the `runtime-shaders` debug build, on the Mac mini, with IINA's libmpv and an isolated profile: macOS style, dark scheme, update checks off. A temporary, uncommitted driver in `ui.rs` resized the window to 1040×640, switched to All Videos and back to Home with `show_page` to force a fresh layout, and forced frames. The screen was locked, so the window was never active. The driver also made Flick draw its active look (`window_active`), which is what shows the glass, because an inactive window's sidebar is solid.
+- **Films:** the same four Blender open movies as the previous README picture, from download.blender.org: Sintel, Tears of Steel 720p, Elephants Dream 480p, and Big Buck Bunny 640×360. Sintel, Tears of Steel, and Elephants Dream had saved positions, and Big Buck Bunny was marked watched. The thumbnail worker made the posters.
+- **Backdrop:** a borderless window just below Flick's, painted with a dark abstract gradient (navy to plum, with teal, coral, violet, magenta, and blue glows). The picture is the window server's composite of Flick's window and that backdrop (`CGWindowListCreateImage`), with a 48 px margin: 1136×736 at 1×. The blur in the sidebar is macOS's real blur of that window, not of a real desktop or wallpaper.
+- **Not done:** no input was sent, nothing was played, and no Retina capture was made. The driver was removed (`git diff` shows no `SHOT` lines).
+
 ### Release 0.1.3 retried after a stale Cargo.lock on 2026-12-02
 
 The first 0.1.3 release run (Actions run 46691470543) failed in both macOS jobs at `cargo build --locked`: "cannot update the lock file". The release pull request had bumped `Cargo.toml` to 0.1.3, but `Cargo.lock` still listed `flick-cast`, `flick-control`, `flick-network`, and `flick-tags` at 0.1.2, because `knope.toml` names only the crates whose lock entries it bumps, and those four were added after it was written. Nothing was tagged or published. The release pull request's own builds would have caught it, but they waited for a maintainer's approval and the pull request was merged without them.
