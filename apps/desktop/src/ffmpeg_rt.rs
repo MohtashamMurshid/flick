@@ -1,9 +1,10 @@
-//! A minimal runtime binding to FFmpeg's audio decoders. Flick ships
-//! libavcodec and libavutil beside libmpv, which links them, and loads them
-//! the way it loads libmpv: at runtime, from the same places, so a missing
-//! library only turns the feature off. Only the API the audio transcoder
-//! uses is bound, against FFmpeg 9 (libavcodec 63, libavutil 61); other
-//! major versions change the structures and are refused.
+//! A minimal runtime binding to FFmpeg's decoders. Flick ships libavcodec
+//! and libavutil beside libmpv, which links them, and loads them the way it
+//! loads libmpv: at runtime, from the same places, so a missing library
+//! only turns the feature off. Only the API the audio transcoder and the
+//! software video decoder use is bound, against FFmpeg 9 (libavcodec 63,
+//! libavutil 61); other major versions change the structures and are
+//! refused.
 
 // Only macOS plays through it; elsewhere it is built for its tests.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -38,9 +39,17 @@ mod offset {
     pub const PACKET_PTS: usize = 8;
     pub const PACKET_DATA: usize = 24;
     pub const PACKET_SIZE: usize = 32;
+    pub const FRAME_DATA: usize = 0;
+    pub const FRAME_LINESIZE: usize = 64;
+    pub const FRAME_WIDTH: usize = 104;
+    pub const FRAME_HEIGHT: usize = 108;
+    pub const FRAME_FLAGS: usize = 276;
+    pub const CONTEXT_THREAD_COUNT: usize = 656;
 }
 
+const AVMEDIA_TYPE_VIDEO: c_int = 0;
 const AVMEDIA_TYPE_AUDIO: c_int = 1;
+const AV_FRAME_FLAG_INTERLACED: c_int = 1 << 3;
 const AV_CHANNEL_ORDER_NATIVE: c_int = 1;
 const AV_NOPTS_VALUE: i64 = i64::MIN;
 const AV_INPUT_BUFFER_PADDING_SIZE: usize = 64;
@@ -108,6 +117,7 @@ struct Api {
     frame_alloc: Alloc,
     frame_free: FreePointer,
     frame_unref: Unref,
+    flush_buffers: Unref,
     mallocz: Mallocz,
     default_layout: DefaultLayout,
     // Keeps the functions above loaded for the life of the process.
@@ -204,6 +214,7 @@ fn bind(library: Library) -> Result<Api> {
         frame_alloc: symbol!(Alloc, "av_frame_alloc"),
         frame_free: symbol!(FreePointer, "av_frame_free"),
         frame_unref: symbol!(Unref, "av_frame_unref"),
+        flush_buffers: symbol!(Unref, "avcodec_flush_buffers"),
         mallocz: symbol!(Mallocz, "av_mallocz"),
         default_layout: symbol!(DefaultLayout, "av_channel_layout_default"),
         _library: library,
@@ -288,6 +299,49 @@ pub struct Frame<'a> {
     pub planes: Vec<&'a [u8]>,
 }
 
+/// 8-bit planar YUV, the layouts FFmpeg's MPEG-2 and H.264 decoders give
+/// for broadcast and DVD video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PixelFormat {
+    /// Chroma at half the width and half the height.
+    Yuv420,
+    /// Chroma at half the width and the full height (MPEG-2 4:2:2).
+    Yuv422,
+}
+
+impl PixelFormat {
+    /// The format and whether it is full range (FFmpeg's `yuvj` formats).
+    fn from_raw(raw: c_int) -> Option<(Self, bool)> {
+        match raw {
+            0 => Some((Self::Yuv420, false)),
+            4 => Some((Self::Yuv422, false)),
+            12 => Some((Self::Yuv420, true)),
+            13 => Some((Self::Yuv422, true)),
+            _ => None,
+        }
+    }
+
+    /// Rows of chroma for `height` rows of luma.
+    pub fn chroma_rows(self, height: usize) -> usize {
+        match self {
+            Self::Yuv420 => height.div_ceil(2),
+            Self::Yuv422 => height,
+        }
+    }
+}
+
+/// A decoded picture, borrowed from the decoder until the next call.
+pub struct Picture<'a> {
+    pub width: usize,
+    pub height: usize,
+    pub format: PixelFormat,
+    pub pts: Option<i64>,
+    /// The frame holds two fields.
+    pub interlaced: bool,
+    /// Y, Cb, and Cr, each with its stride in bytes.
+    pub planes: [(&'a [u8], usize); 3],
+}
+
 pub struct Decoder {
     api: &'static Api,
     context: *mut c_void,
@@ -309,17 +363,57 @@ unsafe fn field<T>(base: *mut c_void, offset: usize) -> *mut T {
 
 impl Decoder {
     pub fn new(parameters: &Parameters) -> Result<Self> {
+        let rate = c_int::try_from(parameters.rate)?;
+        let block_align = c_int::try_from(parameters.block_align)?;
+        Self::open(
+            parameters.decoder,
+            AVMEDIA_TYPE_AUDIO,
+            &parameters.extradata,
+            1,
+            |api, codec_parameters| {
+                // SAFETY: `open` passes live codec parameters, whose fields
+                // are at these offsets in FFmpeg 9.
+                unsafe {
+                    *field::<c_int>(codec_parameters, offset::PAR_SAMPLE_RATE) = rate;
+                    *field::<c_int>(codec_parameters, offset::PAR_BITS_PER_CODED_SAMPLE) =
+                        c_int::from(parameters.bits);
+                    *field::<c_int>(codec_parameters, offset::PAR_BLOCK_ALIGN) = block_align;
+                    (api.default_layout)(
+                        field(codec_parameters, offset::PAR_CH_LAYOUT),
+                        c_int::from(parameters.channels),
+                    );
+                }
+            },
+        )
+    }
+
+    /// A video decoder, `mpeg2video` or `h264`, with the sample entry's
+    /// configuration (`avcC`, or MPEG-2's sequence header) as extradata.
+    /// It decodes on the caller's thread: 1080i H.264 took 2.5 ms a
+    /// picture there, and libavcodec's frame threads cost more CPU in all
+    /// for a player decoding a few pictures at a time (23% of a core with
+    /// two threads and 32% with its own choice, against 19% with one).
+    pub fn video(name: &'static str, extradata: &[u8]) -> Result<Self> {
+        Self::open(name, AVMEDIA_TYPE_VIDEO, extradata, 1, |_, _| {})
+    }
+
+    /// Opens libavcodec's `name` decoder for `media`, with `extradata`,
+    /// after `fill` sets the codec parameters' other fields. A thread count
+    /// of 0 lets libavcodec choose.
+    fn open(
+        name: &'static str,
+        media: c_int,
+        extradata: &[u8],
+        threads: c_int,
+        fill: impl FnOnce(&Api, *mut c_void),
+    ) -> Result<Self> {
         let api = api()?;
-        let name = CString::new(parameters.decoder)?;
+        let decoder_name = CString::new(name)?;
         // SAFETY: FFmpeg calls with live objects; each allocation is checked
         // and owned by the decoder (or freed here on failure).
         unsafe {
-            let codec = (api.find_decoder)(name.as_ptr());
-            ensure!(
-                !codec.is_null(),
-                "libavcodec has no {} decoder",
-                parameters.decoder
-            );
+            let codec = (api.find_decoder)(decoder_name.as_ptr());
+            ensure!(!codec.is_null(), "libavcodec has no {name} decoder");
             let decoder = Self {
                 api,
                 context: (api.alloc_context)(codec),
@@ -333,24 +427,15 @@ impl Decoder {
             let mut codec_parameters = (api.parameters_alloc)();
             ensure!(!codec_parameters.is_null(), "Out of memory for FFmpeg");
             let filled = (|| {
-                *field::<c_int>(codec_parameters, offset::PAR_CODEC_TYPE) = AVMEDIA_TYPE_AUDIO;
+                *field::<c_int>(codec_parameters, offset::PAR_CODEC_TYPE) = media;
                 *field::<c_int>(codec_parameters, offset::PAR_CODEC_ID) =
                     *field::<c_int>(codec.cast_mut(), offset::CODEC_ID);
-                *field::<c_int>(codec_parameters, offset::PAR_SAMPLE_RATE) =
-                    c_int::try_from(parameters.rate)?;
-                *field::<c_int>(codec_parameters, offset::PAR_BITS_PER_CODED_SAMPLE) =
-                    c_int::from(parameters.bits);
-                *field::<c_int>(codec_parameters, offset::PAR_BLOCK_ALIGN) =
-                    c_int::try_from(parameters.block_align)?;
-                (api.default_layout)(
-                    field(codec_parameters, offset::PAR_CH_LAYOUT),
-                    c_int::from(parameters.channels),
-                );
-                if !parameters.extradata.is_empty() {
-                    let size = parameters.extradata.len();
+                fill(api, codec_parameters);
+                if !extradata.is_empty() {
+                    let size = extradata.len();
                     let data = (api.mallocz)(size + AV_INPUT_BUFFER_PADDING_SIZE).cast::<u8>();
                     ensure!(!data.is_null(), "Out of memory for FFmpeg extradata");
-                    std::ptr::copy_nonoverlapping(parameters.extradata.as_ptr(), data, size);
+                    std::ptr::copy_nonoverlapping(extradata.as_ptr(), data, size);
                     *field::<*mut u8>(codec_parameters, offset::PAR_EXTRADATA) = data;
                     *field::<c_int>(codec_parameters, offset::PAR_EXTRADATA_SIZE) =
                         c_int::try_from(size)?;
@@ -363,12 +448,71 @@ impl Decoder {
             })();
             (api.parameters_free)(&mut codec_parameters);
             filled?;
+            *field::<c_int>(decoder.context, offset::CONTEXT_THREAD_COUNT) = threads;
             check(
                 (api.open)(decoder.context, codec, std::ptr::null_mut()),
                 "open",
             )
-            .with_context(|| format!("Could not open the {} decoder", parameters.decoder))?;
+            .with_context(|| format!("Could not open the {name} decoder"))?;
             Ok(decoder)
+        }
+    }
+
+    /// Drops what the decoder holds, for a seek.
+    pub fn flush(&mut self) {
+        // SAFETY: the context is open and owned by this decoder.
+        unsafe { (self.api.flush_buffers)(self.context) }
+    }
+
+    /// The next decoded picture from a video decoder, or `None` when it
+    /// needs more input (or has drained).
+    pub fn receive_picture(&mut self) -> Result<Option<Picture<'_>>> {
+        // SAFETY: the frame is the decoder's own; the planes borrow it until
+        // the next call through `&mut self`, and FFmpeg's buffers hold
+        // `stride × rows` bytes for each plane.
+        unsafe {
+            (self.api.frame_unref)(self.frame);
+            loop {
+                match (self.api.receive_frame)(self.context, self.frame) {
+                    AVERROR_EAGAIN | AVERROR_EOF => return Ok(None),
+                    AVERROR_INVALIDDATA => continue,
+                    status => check(status, "decode")?,
+                }
+                break;
+            }
+            let frame = self.frame;
+            let width = usize::try_from(*field::<c_int>(frame, offset::FRAME_WIDTH))?;
+            let height = usize::try_from(*field::<c_int>(frame, offset::FRAME_HEIGHT))?;
+            let raw = *field::<c_int>(frame, offset::FRAME_FORMAT);
+            // Full-range (`yuvj`) pictures are shown as video range: rare
+            // in broadcasts, and only their contrast differs.
+            let (format, _full_range) = PixelFormat::from_raw(raw)
+                .with_context(|| format!("Unsupported decoded pixel format {raw}"))?;
+            ensure!(width > 0 && height > 0, "Decoded an empty picture");
+            let flags = *field::<c_int>(frame, offset::FRAME_FLAGS);
+            let pts = *field::<i64>(frame, offset::FRAME_PTS);
+            let data = &*field::<[*const u8; 8]>(frame, offset::FRAME_DATA);
+            let strides = &*field::<[c_int; 8]>(frame, offset::FRAME_LINESIZE);
+            let chroma = format.chroma_rows(height);
+            let plane = |index: usize, rows: usize| {
+                let stride = usize::try_from(strides[index]).context("Negative stride")?;
+                ensure!(
+                    !data[index].is_null() && stride > 0,
+                    "Decoded picture lacks a plane"
+                );
+                Ok((
+                    std::slice::from_raw_parts(data[index], stride * rows),
+                    stride,
+                ))
+            };
+            Ok(Some(Picture {
+                width,
+                height,
+                format,
+                pts: (pts != AV_NOPTS_VALUE).then_some(pts),
+                interlaced: flags & AV_FRAME_FLAG_INTERLACED != 0,
+                planes: [plane(0, height)?, plane(1, chroma)?, plane(2, chroma)?],
+            }))
         }
     }
 
@@ -571,6 +715,10 @@ int main(void) {
     printf("%zu\n", sizeof(AVChannelLayout));
     printf("%d\n%d\n%d\n%d\n", AVERROR(EAGAIN), AVERROR_EOF, AVERROR_INVALIDDATA, AV_INPUT_BUFFER_PADDING_SIZE);
     printf("%d\n%d\n", LIBAVCODEC_VERSION_MAJOR, LIBAVUTIL_VERSION_MAJOR);
+    P(AVFrame, data); P(AVFrame, linesize); P(AVFrame, width); P(AVFrame, height);
+    P(AVFrame, flags); P(AVCodecContext, thread_count);
+    printf("%d\n%d\n", AVMEDIA_TYPE_VIDEO, AV_FRAME_FLAG_INTERLACED);
+    printf("%d\n%d\n%d\n%d\n", AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV422P, AV_PIX_FMT_YUVJ420P, AV_PIX_FMT_YUVJ422P);
     return 0;
 }
 "#,
@@ -629,8 +777,27 @@ int main(void) {
             i64::from(AVCODEC_MAJOR),
             i64::from(AVUTIL_MAJOR),
         ])
+        .chain(
+            [
+                offset::FRAME_DATA,
+                offset::FRAME_LINESIZE,
+                offset::FRAME_WIDTH,
+                offset::FRAME_HEIGHT,
+                offset::FRAME_FLAGS,
+                offset::CONTEXT_THREAD_COUNT,
+            ]
+            .map(|value| value as i64),
+        )
+        .chain([
+            i64::from(AVMEDIA_TYPE_VIDEO),
+            i64::from(AV_FRAME_FLAG_INTERLACED),
+        ])
+        .chain([0, 4, 12, 13])
         .collect::<Vec<_>>();
         assert_eq!(values, expected);
+        for raw in [0, 4, 12, 13] {
+            assert!(PixelFormat::from_raw(raw).is_some(), "{raw}");
+        }
         api().unwrap();
     }
 }

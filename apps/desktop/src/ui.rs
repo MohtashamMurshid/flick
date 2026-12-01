@@ -635,6 +635,9 @@ pub struct Flick {
     /// Whether the playing video is standard dynamic range in BT.601 or
     /// BT.709 color, once libmpv reports it; see `follow_video_color`.
     sdr_video: Option<bool>,
+    /// Whether libmpv decodes the playing video in software, learned with
+    /// its color; see `follow_video_color`.
+    software_decoding: Option<bool>,
     /// The browser and VLC-app remote control, while it is on.
     web_remote: Option<crate::web_remote::WebRemote>,
     /// Why the remote control could not start.
@@ -1044,6 +1047,7 @@ impl Flick {
             native_resume: None,
             gapless_adopting: false,
             sdr_video: None,
+            software_decoding: None,
             web_remote: None,
             web_remote_error: None,
             web_remote_library_dirty: true,
@@ -2387,6 +2391,7 @@ impl Flick {
         self.gapless_next = None;
         self.gapless_adopting = false;
         self.sdr_video = None;
+        self.software_decoding = None;
         self.streaming = start.streaming;
         self.remote_ui.reset_player();
         if !matches!(source, Source::Remote(_)) {
@@ -2886,6 +2891,7 @@ impl Flick {
             // Rounded, so a resize resends it only when the shape changes.
             area_aspect: (f32::from(area.height) > 0.)
                 .then(|| (f32::from(area.width) / f32::from(area.height) * 100.).round() / 100.),
+            software_decoding: self.software_decoding == Some(true),
         };
         let shader_list = self.video_adjust.shaders();
         // libmpv's single-pass renderer draws straight to the screen, with
@@ -2923,8 +2929,9 @@ impl Flick {
     }
 
     /// Learns from libmpv's color facts whether the video is standard
-    /// dynamic range, which lets it draw in one pass; see
-    /// `picture_properties`.
+    /// dynamic range, which lets it draw in one pass, and whether it
+    /// decodes in software, which moves automatic deinterlacing to frames
+    /// in memory; see `picture_properties`.
     fn follow_video_color(&mut self, cx: &mut Context<Self>) {
         if self.sdr_video.is_some() {
             return;
@@ -2932,15 +2939,19 @@ impl Flick {
         let Some(player) = &self.player else {
             return;
         };
-        let Some(sdr) = player
-            .media_rows()
-            .into_iter()
-            .find(|(name, _)| *name == "Color")
-            .map(|(_, color)| standard_range(&color))
-        else {
+        let rows = player.media_rows();
+        let row = |wanted: &str| {
+            rows.iter()
+                .find(|(name, _)| *name == wanted)
+                .map(|(_, value)| value.as_str())
+        };
+        let Some(sdr) = row("Color").map(standard_range) else {
             return;
         };
         self.sdr_video = Some(sdr);
+        // Color facts come with the first decoded frame, by when libmpv has
+        // settled on its decoder.
+        self.software_decoding = row("Decoder").map(|decoder| decoder == "Software");
         self.apply_picture(cx);
     }
 

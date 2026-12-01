@@ -14,6 +14,8 @@ mod audio_transcode;
 #[cfg(target_os = "macos")]
 mod av_deinterlace;
 mod av_engine;
+#[cfg(target_os = "macos")]
+mod av_software_video;
 mod awake;
 mod benchmark;
 mod bluray_nav;

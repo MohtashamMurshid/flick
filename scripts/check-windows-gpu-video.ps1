@@ -82,9 +82,15 @@ $software = 'drawing video in software'
 $shown = 'First video presentation submitted'
 
 # Windows PowerShell's Get-Content -Raw gives $null for an empty file, which
-# Flick's log is until its first line.
+# Flick's log is until its first line, and a cast inside an `if` still let
+# $null through once in CI; interpolating always yields a string. A read
+# that races Flick's first write counts as empty, to be read again.
 function Read-Log {
-    if (Test-Path -LiteralPath $log) { [string](Get-Content -LiteralPath $log -Raw) } else { '' }
+    $text = $null
+    if (Test-Path -LiteralPath $log) {
+        $text = Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue
+    }
+    return "$text"
 }
 
 function Wait-For([scriptblock] $Ready, [string] $Description, [int] $Seconds = 30) {

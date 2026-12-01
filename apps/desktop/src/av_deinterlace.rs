@@ -112,20 +112,20 @@ kernel void xdeint(texture2d<float, access::read> src [[texture(0)]],
 "#;
 
 /// `kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange`.
-const NV12: u32 = u32::from_be_bytes(*b"420v");
+pub(crate) const NV12: u32 = u32::from_be_bytes(*b"420v");
 const R8_UNORM: usize = 10;
 const RG8_UNORM: usize = 30;
 /// Frames kept alive after they are shown, while the compositor may still
 /// read them.
-const KEPT: usize = 3;
+pub(crate) const KEPT: usize = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-struct CMTime {
-    value: i64,
-    timescale: i32,
-    flags: u32,
-    epoch: i64,
+pub(crate) struct CMTime {
+    pub(crate) value: i64,
+    pub(crate) timescale: i32,
+    pub(crate) flags: u32,
+    pub(crate) epoch: i64,
 }
 
 // SAFETY: CoreMedia's CMTime, an anonymous struct of these four fields.
@@ -167,7 +167,7 @@ unsafe impl RefEncode for CvBuffer {
 type PixelBuffer = *mut CvBuffer;
 
 #[repr(C)]
-struct OpaqueTimebase {
+pub(crate) struct OpaqueTimebase {
     _private: [u8; 0],
 }
 
@@ -183,13 +183,14 @@ unsafe extern "C" {
 
 #[link(name = "QuartzCore", kind = "framework")]
 unsafe extern "C" {
-    fn CACurrentMediaTime() -> f64;
+    pub(crate) fn CACurrentMediaTime() -> f64;
 }
 
 #[link(name = "CoreMedia", kind = "framework")]
 unsafe extern "C" {
-    fn CMTimeGetSeconds(time: CMTime) -> f64;
-    fn CMTimebaseGetRate(timebase: *mut OpaqueTimebase) -> f64;
+    pub(crate) fn CMTimeGetSeconds(time: CMTime) -> f64;
+    pub(crate) fn CMTimebaseGetRate(timebase: *mut OpaqueTimebase) -> f64;
+    pub(crate) fn CMTimebaseGetTime(timebase: *mut OpaqueTimebase) -> CMTime;
 }
 
 #[link(name = "CoreVideo", kind = "framework")]
@@ -219,13 +220,13 @@ unsafe extern "C" {
     ) -> i32;
     fn CVMetalTextureGetTexture(texture: *mut c_void) -> *mut AnyObject;
     fn CVMetalTextureCacheFlush(cache: *mut c_void, options: u64);
-    fn CVPixelBufferPoolCreate(
+    pub(crate) fn CVPixelBufferPoolCreate(
         allocator: *const c_void,
         pool_attributes: *const c_void,
         buffer_attributes: *const c_void,
         pool: *mut *mut c_void,
     ) -> i32;
-    fn CVPixelBufferPoolCreatePixelBuffer(
+    pub(crate) fn CVPixelBufferPoolCreatePixelBuffer(
         allocator: *const c_void,
         pool: *mut c_void,
         buffer: *mut *mut c_void,
@@ -235,7 +236,7 @@ unsafe extern "C" {
     fn CVPixelBufferGetWidthOfPlane(image: *const c_void, plane: usize) -> usize;
     fn CVPixelBufferGetHeightOfPlane(image: *const c_void, plane: usize) -> usize;
     fn CVPixelBufferGetPixelFormatType(image: *const c_void) -> u32;
-    fn CVPixelBufferGetIOSurface(image: *const c_void) -> *mut c_void;
+    pub(crate) fn CVPixelBufferGetIOSurface(image: *const c_void) -> *mut c_void;
     fn CVBufferPropagateAttachments(source: *const c_void, destination: *const c_void);
 }
 
@@ -257,7 +258,7 @@ fn number(value: f64) -> *mut AnyObject {
 
 /// Pixel buffer attributes for NV12 frames Metal and Core Animation can
 /// use, optionally of a given size. Autoreleased.
-fn attributes(size: Option<(usize, usize)>) -> *mut AnyObject {
+pub(crate) fn attributes(size: Option<(usize, usize)>) -> *mut AnyObject {
     // SAFETY: Foundation objects made and filled here; the CoreVideo keys
     // are CFStrings, toll-free bridged with NSString.
     unsafe {
@@ -281,14 +282,14 @@ fn attributes(size: Option<(usize, usize)>) -> *mut AnyObject {
 
 /// The player item, which the deinterlacer's owner keeps alive until the
 /// thread has stopped.
-struct Item(*mut AnyObject);
+pub(crate) struct Item(pub(crate) *mut AnyObject);
 
 // SAFETY: only its thread-safe `timebase` is read off the main thread.
 unsafe impl Send for Item {}
 
 /// A retained Objective-C object or CoreFoundation value used on the
 /// deinterlacing thread and released with it.
-struct Owned(*mut c_void);
+pub(crate) struct Owned(pub(crate) *mut c_void);
 
 // SAFETY: the objects held (the video output, layer, Metal objects and
 // CoreVideo caches) are thread-safe for the calls made on them, which
@@ -305,7 +306,7 @@ impl Drop for Owned {
 }
 
 /// The Metal kernel and the buffers it draws into.
-struct Gpu {
+pub(crate) struct Gpu {
     queue: Owned,
     pipeline: Owned,
     cache: Owned,
@@ -313,7 +314,7 @@ struct Gpu {
 }
 
 impl Gpu {
-    fn new() -> anyhow::Result<Self> {
+    pub(crate) fn new() -> anyhow::Result<Self> {
         autoreleasepool(|_| {
             // SAFETY: Metal objects created here; `new…` methods return +1
             // references, which `Owned` releases.
@@ -402,7 +403,7 @@ impl Gpu {
     ///
     /// # Safety
     /// `source` is a live, IOSurface-backed NV12 pixel buffer.
-    unsafe fn run(&mut self, source: *const c_void) -> Option<*mut c_void> {
+    pub(crate) unsafe fn run(&mut self, source: *const c_void) -> Option<*mut c_void> {
         // SAFETY: guaranteed by the caller; Metal and CoreVideo objects are
         // live, and textures stay referenced until the GPU has finished.
         unsafe {
