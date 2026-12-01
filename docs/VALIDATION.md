@@ -6,6 +6,12 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Release 0.1.3 retried after a stale Cargo.lock on 2026-12-02
+
+The first 0.1.3 release run (Actions run 46691470543) failed in both macOS jobs at `cargo build --locked`: "cannot update the lock file". The release pull request had bumped `Cargo.toml` to 0.1.3, but `Cargo.lock` still listed `flick-cast`, `flick-control`, `flick-network`, and `flick-tags` at 0.1.2, because `knope.toml` names only the crates whose lock entries it bumps, and those four were added after it was written. Nothing was tagged or published. The release pull request's own builds would have caught it, but they waited for a maintainer's approval and the pull request was merged without them.
+- **Fix:** the four lock entries are at 0.1.3 and the four crates are in `knope.toml`'s `versioned_files`. `scripts/check-knope-crates.sh` fails when a workspace crate is missing there, and CI's Linux crates job runs it.
+- **Checked on the Mac mini:** the script failed on main before the fix, naming exactly those four crates, and passed after it. `cargo metadata --locked` failed on main and passed after the fix.
+
 ### macOS sidebar shows the desktop through it on 2026-11-30
 
 Requested by the user: the macOS style's sidebar didn't look like Liquid Glass. The approved plan was to show the blurred desktop through the sidebar, as Finder does, and keep everything else opaque.

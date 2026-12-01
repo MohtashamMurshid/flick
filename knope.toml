@@ -9,14 +9,19 @@
 
 [package]
 # The version lives in [workspace.package] in the root Cargo.toml; every
-# member inherits it. Cargo.lock lists each member, so each is named here.
+# member inherits it. Cargo.lock lists each member, so each is named here;
+# scripts/check-knope-crates.sh fails CI when a new crate is missing.
 versioned_files = [
     "Cargo.toml",
     { path = "Cargo.lock", dependency = "flick" },
+    { path = "Cargo.lock", dependency = "flick-cast" },
+    { path = "Cargo.lock", dependency = "flick-control" },
     { path = "Cargo.lock", dependency = "flick-core" },
     { path = "Cargo.lock", dependency = "flick-fetch" },
+    { path = "Cargo.lock", dependency = "flick-network" },
     { path = "Cargo.lock", dependency = "flick-remote" },
     { path = "Cargo.lock", dependency = "flick-serve" },
+    { path = "Cargo.lock", dependency = "flick-tags" },
     { path = "Cargo.lock", dependency = "flick-torrent" },
 ]
 changelog = "CHANGELOG.md"
