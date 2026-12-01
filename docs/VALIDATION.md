@@ -15,6 +15,7 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 - On Fedora 44, `gio launch` opened a local WebM through the installed desktop entry. Flick advertised the `flick` Wayland app ID and submitted its first video frame under headless Weston with Mesa software graphics. Playback on a physical GPU and audible output remain to be checked.
 - On Fedora 44 with GNOME 50, the old PNG in `hicolor/1024x1024/apps` resolved to a generic icon. GTK resolved the installed SVG from `hicolor/scalable/apps` at 24, 32, 64, 96, 128, and 256 pixels. The GNOME search result and dock displayed Flick's icon. The desktop entry's `StartupWMClass` matches the window class on X11.
 - On Ubuntu 26.04, `scripts/package-linux.sh` built the tarball and `.deb`. The packaged tarball and the installed `.deb` played the generated H.264 fixture. The installed desktop entry passed `desktop-file-validate` and used the shared SVG.
+- A release RPM built with the Linux portal fix completed first-time setup from GNOME search at 1280×800. The native file picker opened a generated VP9/Opus clip with a space in its name. Playback sent audio to virtual PipeWire, and keyboard pause, seek, and fullscreen worked. The setup and opened video persisted. The same RPM passed DNF install and removal and both codec smoke tests on Fedora 45 with weak dependencies disabled for installation. [Linux portal fix](https://github.com/MohtashamMurshid/flick/pull/45)
 
 ### README screenshot shows the translucent sidebar on 2026-12-02
 
