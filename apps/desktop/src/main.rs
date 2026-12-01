@@ -246,6 +246,8 @@ fn main() -> anyhow::Result<()> {
                 traffic_light_position: Some(point(px(20.), px(20.))),
             }),
             window_decorations: Some(WindowDecorations::Client),
+            // macOS opens opaque. The first frame switches the macOS style's
+            // library to the blurred sidebar backdrop (`Theme::backdrop`).
             window_background: if cfg!(target_os = "linux") {
                 WindowBackgroundAppearance::Transparent
             } else {

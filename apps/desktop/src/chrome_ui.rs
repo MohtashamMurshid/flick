@@ -74,6 +74,14 @@ pub(super) fn glass(t: &Theme) -> Glass {
     }
 }
 
+/// A card's More button covers its poster's badge corner while it shows:
+/// whenever `group` is hovered, and always while `hidden` (keyboard focus,
+/// or the card's menu is open).
+pub(super) struct BadgeYield {
+    pub group: SharedString,
+    pub hidden: bool,
+}
+
 /// Height of a macOS 27 toolbar glass capsule, including its edge.
 pub(super) const GLASS_HEIGHT: f32 = 38.;
 
@@ -1020,6 +1028,19 @@ impl Flick {
         radius: f32,
         cx: &Context<Self>,
     ) -> Div {
+        self.poster_under(path, title, (width, height, radius), None, cx)
+    }
+
+    /// A poster whose corner badge gives way to a button drawn over it: the
+    /// badge fades out while `yields` says the button shows.
+    pub(super) fn poster_under(
+        &self,
+        path: &std::path::Path,
+        title: &str,
+        (width, height, radius): (f32, f32, f32),
+        yields: Option<BadgeYield>,
+        cx: &Context<Self>,
+    ) -> Div {
         self.library_ui_state.record_visible_poster(path);
         let video = self.store.data.video(path);
         let t = cx.theme();
@@ -1055,19 +1076,22 @@ impl Flick {
                     }),
             )
             .when_some(badge, |d, badge| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top(px(6.))
-                        .right(px(6.))
-                        .px_1p5()
-                        .rounded(px(4.))
-                        .bg(rgba(0x000000b3))
-                        .text_color(rgb(0xffffff))
-                        .text_size(t.font(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(badge),
-                )
+                let badge = div()
+                    .absolute()
+                    .top(px(6.))
+                    .right(px(6.))
+                    .px_1p5()
+                    .rounded(px(4.))
+                    .bg(rgba(0x000000b3))
+                    .text_color(rgb(0xffffff))
+                    .text_size(t.font(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(badge);
+                d.child(match yields {
+                    Some(BadgeYield { hidden: true, .. }) => badge.opacity(0.),
+                    Some(BadgeYield { group, .. }) => badge.group_hover(group, |s| s.opacity(0.)),
+                    None => badge,
+                })
             })
     }
 
@@ -1290,14 +1314,12 @@ impl Flick {
         cx: &Context<Self>,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        self.tinted_icon_button_with_state(
+        self.icon_button_inner(
             id,
             name,
-            tooltip,
-            size,
-            fg,
-            hover,
-            fill,
+            tooltip.into(),
+            true,
+            (size, fg.into(), hover.into(), fill),
             None,
             cx,
             move |this, _, window, cx| on_click(this, window, cx),
@@ -1318,10 +1340,50 @@ impl Flick {
         cx: &Context<Self>,
         on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
+        self.icon_button_inner(
+            id,
+            name,
+            tooltip.into(),
+            true,
+            (size, fg.into(), hover.into(), fill),
+            state,
+            cx,
+            on_click,
+        )
+    }
+
+    /// [`Flick::tinted_icon_button`] whose tooltip can be left out, as a
+    /// button does while its own menu is open below it. Screen readers
+    /// still get `label`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn icon_button_tipped(
+        &self,
+        id: impl Into<ElementId>,
+        name: &'static str,
+        label: SharedString,
+        show_tip: bool,
+        style: (f32, Hsla, Hsla, Option<Hsla>),
+        cx: &Context<Self>,
+        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        self.icon_button_inner(id, name, label, show_tip, style, None, cx, on_click)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn icon_button_inner(
+        &self,
+        id: impl Into<ElementId>,
+        name: &'static str,
+        label: SharedString,
+        show_tip: bool,
+        (size, fg, hover, fill): (f32, Hsla, Hsla, Option<Hsla>),
+        state: Option<bool>,
+        cx: &Context<Self>,
+        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let tooltip = show_tip.then(|| label.clone());
         let t = cx.theme();
         let id = id.into();
-        let tooltip = tooltip.into();
-        let hover = hover.into();
         let radius = match t.style {
             Style::Gnome => 8.,
             // Liquid Glass rounds borderless buttons fully.
@@ -1333,8 +1395,8 @@ impl Flick {
         let hint = tooltip.clone();
         let live = !self.hud_inert.get();
         let node = match state {
-            Some(on) => A11y::new(id.clone(), A11yRole::Toggle, &tooltip).checked(on),
-            None => A11y::button(id.clone(), &tooltip),
+            Some(on) => A11y::new(id.clone(), A11yRole::Toggle, &label).checked(on),
+            None => A11y::button(id.clone(), &label),
         };
         let el = div()
             .id(id.clone())
@@ -1347,7 +1409,9 @@ impl Flick {
             .when(live, |d| {
                 d.group(group.clone())
                     .cursor_pointer()
-                    .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
+                    .when_some(hint, |d, hint| {
+                        d.tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.control_pressed = true),
@@ -1372,7 +1436,7 @@ impl Flick {
                     .when(live, |d| d.group_hover(group, move |s| s.bg(hover)))
                     .child(icon(name, (size * 0.53).round(), fg)),
             );
-        self.focusable(el, &id, Some(tooltip), radius, (0., -pad_y), cx)
+        self.focusable(el, &id, tooltip, radius, (0., -pad_y), cx)
     }
 
     /// A macOS 27 toolbar item on a [`glass_group`]: an icon with a tooltip,

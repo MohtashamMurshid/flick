@@ -375,6 +375,10 @@ impl Appearance {
 pub struct SystemPreferences {
     pub high_contrast: bool,
     pub reduce_motion: bool,
+    /// macOS's Accessibility → Display → Reduce transparency. It is read on
+    /// the main thread, at launch and whenever the window becomes active,
+    /// by [`system_reduce_transparency`].
+    pub reduce_transparency: bool,
 }
 
 impl Global for SystemPreferences {}
@@ -387,12 +391,193 @@ impl SystemPreferences {
             let _ = sender.send(Self {
                 high_contrast: system_high_contrast(),
                 reduce_motion: system_reduce_motion(),
+                // AppKit's setting is read on the main thread instead.
+                reduce_transparency: false,
             });
         });
         receiver
             .recv_timeout(std::time::Duration::from_secs(2))
             .unwrap_or_default()
     }
+}
+
+/// Whether macOS asks apps to replace translucent surfaces with solid ones
+/// (Accessibility → Display → Reduce transparency, which Increase contrast
+/// also turns on). Call it on the main thread. False on other systems.
+pub fn system_reduce_transparency() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        // SAFETY: `+[NSWorkspace sharedWorkspace]` and its
+        // `accessibilityDisplayShouldReduceTransparency` property are public
+        // AppKit API, messaged on the main thread.
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            if workspace.is_null() {
+                return false;
+            }
+            msg_send![workspace, accessibilityDisplayShouldReduceTransparency]
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// AppKit's sidebar material, `NSVisualEffectView.Material.sidebar`, as
+/// macOS 27.2 builds it in an active window. Read from the material's own
+/// layers in a reference AppKit window, in light and dark mode: a backdrop
+/// layer that blurs what is behind the window at a 30 pt radius and
+/// saturates it (2.4× dark, 2.2× light), a translucent `fill`, then a
+/// `tone` layer in a lighten (dark mode) or darken (light mode) blend that
+/// keeps the result from passing the tone, then 5% of the desktop's tint.
+/// An inactive window draws the fill opaque instead.
+///
+/// The window gets the blur from AppKit (`window_ext::set_backdrop`), and
+/// Flick paints [`SidebarMaterial::tint`] over it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarMaterial {
+    pub fill: Rgba,
+    pub tone: Rgba,
+    /// The tone is a lighten blend (dark mode), else a darken blend.
+    pub lighten: bool,
+}
+
+impl SidebarMaterial {
+    /// Dark mode: 80% `#282828`, never darker than `#242424`.
+    pub const DARK: Self = Self {
+        fill: Rgba {
+            r: 0.1569,
+            g: 0.1569,
+            b: 0.1569,
+            a: 0.8,
+        },
+        tone: Rgba {
+            r: 0.14,
+            g: 0.14,
+            b: 0.14,
+            a: 1.,
+        },
+        lighten: true,
+    };
+    /// Light mode: 84% `#f6f6f6`, never lighter than `#e9e9e9`.
+    pub const LIGHT: Self = Self {
+        fill: Rgba {
+            r: 0.9647,
+            g: 0.9647,
+            b: 0.9647,
+            a: 0.84,
+        },
+        tone: Rgba {
+            r: 0.915,
+            g: 0.915,
+            b: 0.915,
+            a: 1.,
+        },
+        lighten: false,
+    };
+
+    pub fn of(dark: bool) -> Self {
+        if dark { Self::DARK } else { Self::LIGHT }
+    }
+
+    /// The material over a flat backdrop, which blurring leaves unchanged
+    /// and saturating leaves gray.
+    pub fn over(&self, backdrop: Rgba) -> Rgba {
+        let filled = composite(self.fill, backdrop);
+        let blend = |c: f32, tone: f32| {
+            if self.lighten {
+                c.max(tone)
+            } else {
+                c.min(tone)
+            }
+        };
+        Rgba {
+            r: blend(filled.r, self.tone.r),
+            g: blend(filled.g, self.tone.g),
+            b: blend(filled.b, self.tone.b),
+            a: 1.,
+        }
+    }
+
+    /// The fill and tone as one translucent color, which is all GPUI can
+    /// paint: the color and opacity that give exactly the material's result
+    /// over a black desktop and over a white one. Between them it stays
+    /// within 1.4% of the dark material and 3.6% of the light one, whose
+    /// darker tone takes over above mid-gray, and it never passes either
+    /// end.
+    pub fn tint(&self) -> Rgba {
+        let black = self.over(Rgba {
+            r: 0.,
+            g: 0.,
+            b: 0.,
+            a: 1.,
+        });
+        let white = self.over(Rgba {
+            r: 1.,
+            g: 1.,
+            b: 1.,
+            a: 1.,
+        });
+        // Over black the tint gives a·c, over white a·c + (1 − a).
+        let alpha = 1. - (white.r - black.r);
+        Rgba {
+            r: black.r / alpha,
+            g: black.g / alpha,
+            b: black.b / alpha,
+            a: alpha,
+        }
+    }
+
+    /// What Flick's sidebar can look like: the tint over the blurred
+    /// desktop, for flat desktops from black to white in 32 steps.
+    pub fn range(&self) -> Vec<Rgba> {
+        let tint = self.tint();
+        (0..=32)
+            .map(|step| {
+                let v = step as f32 / 32.;
+                composite(
+                    tint,
+                    Rgba {
+                        r: v,
+                        g: v,
+                        b: v,
+                        a: 1.,
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
+/// What the window shows behind Flick's drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backdrop {
+    /// Everything Flick draws is opaque.
+    Opaque,
+    /// The window blurs the desktop behind it through the macOS sidebar
+    /// material, and the sidebar lets it show. Everything else stays
+    /// opaque.
+    SidebarGlass,
+}
+
+impl Backdrop {
+    /// Set on the window on macOS only; the tests check it everywhere.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn window_background(self) -> gpui::WindowBackgroundAppearance {
+        match self {
+            Self::Opaque => gpui::WindowBackgroundAppearance::Opaque,
+            Self::SidebarGlass => gpui::WindowBackgroundAppearance::Blurred,
+        }
+    }
+}
+
+/// Sidebar labels, section headings, and icons.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarInk {
+    pub text: Rgba,
+    pub muted: Rgba,
+    pub icon: Rgba,
 }
 
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
@@ -713,12 +898,19 @@ pub struct Theme {
     pub high_contrast: bool,
     /// Show changes without fades or slides.
     pub reduce_motion: bool,
+    /// macOS asks for solid surfaces instead of translucent ones.
+    pub reduce_transparency: bool,
     pub spec: Spec,
     /// Page content background.
     pub window: Rgba,
     /// Title bar and Windows Mica backdrop.
     pub chrome: Rgba,
+    /// The opaque sidebar. The macOS style shows the desktop through its
+    /// sidebar instead, where [`Theme::backdrop`] allows.
     pub sidebar: Rgba,
+    /// Sidebar text and icons that stay readable over the macOS sidebar
+    /// material on any desktop. Other styles use their usual colors.
+    pub glass_ink: SidebarInk,
     /// Cards and grouped lists.
     pub surface: Rgba,
     /// Menus, popovers, and tooltips.
@@ -800,6 +992,9 @@ pub fn apply(cx: &mut App, appearance: &Appearance) {
             .try_global::<SystemPreferences>()
             .is_some_and(|prefs| prefs.reduce_motion),
     };
+    theme.reduce_transparency = cx
+        .try_global::<SystemPreferences>()
+        .is_some_and(|prefs| prefs.reduce_transparency);
     crate::assets::set_icon_set(theme.style.icons());
     cx.set_global(theme);
 }
@@ -825,7 +1020,68 @@ impl Theme {
             theme.accent_text = theme.accent;
         }
         theme.meet_contrast(TEXT_CONTRAST);
+        theme.glass_ink = theme.ink_over_glass();
         theme
+    }
+
+    /// What shows behind the window in `view`: the macOS style on macOS lets
+    /// the blurred desktop through its sidebar, unless high contrast or
+    /// Reduce transparency asks for solid surfaces. The player, onboarding,
+    /// and every other style stay opaque.
+    pub fn backdrop(&self, library: bool) -> Backdrop {
+        self.backdrop_on(cfg!(target_os = "macos"), library)
+    }
+
+    fn backdrop_on(&self, macos: bool, library: bool) -> Backdrop {
+        if macos
+            && library
+            && self.style == Style::Mac
+            && !self.high_contrast
+            && !self.reduce_transparency
+        {
+            Backdrop::SidebarGlass
+        } else {
+            Backdrop::Opaque
+        }
+    }
+
+    /// The sidebar's fill and colors. Over the glass it is the sidebar
+    /// material's tint while the window is active, and solid while it is
+    /// inactive, as Finder's sidebar is. Its text and icons keep their
+    /// glass colors either way, so they don't change on focus.
+    pub fn sidebar_look(&self, backdrop: Backdrop, active: bool) -> (Rgba, SidebarInk) {
+        match backdrop {
+            Backdrop::SidebarGlass if active => {
+                (SidebarMaterial::of(self.dark).tint(), self.glass_ink)
+            }
+            Backdrop::SidebarGlass => (self.sidebar, self.glass_ink),
+            Backdrop::Opaque => (
+                self.sidebar,
+                SidebarInk {
+                    text: self.text,
+                    muted: self.muted,
+                    icon: self.accent,
+                },
+            ),
+        }
+    }
+
+    /// Text, headings, and icons moved just far enough in lightness to meet
+    /// WCAG AA over the sidebar material on every desktop from black to
+    /// white, on plain rows and on the current or hovered row.
+    fn ink_over_glass(&self) -> SidebarInk {
+        let plain = SidebarMaterial::of(self.dark).range();
+        let rows: Vec<Rgba> = plain
+            .iter()
+            .flat_map(|bg| [*bg, composite(self.selection, *bg)])
+            .collect();
+        SidebarInk {
+            text: ensure_contrast(self.text, &rows, TEXT_CONTRAST),
+            // Section headings sit on plain rows; the Downloads count sits
+            // on a row, which can be the current one.
+            muted: ensure_contrast(self.muted, &rows, TEXT_CONTRAST),
+            icon: ensure_contrast(self.accent, &rows, GRAPHIC_CONTRAST),
+        }
     }
 
     fn platform(style: Style, dark: bool) -> Self {
@@ -1259,10 +1515,16 @@ impl Theme {
             text_scale: 1.,
             high_contrast: false,
             reduce_motion: false,
+            reduce_transparency: false,
             spec: Spec::of(style),
             window: rgb(0),
             chrome: rgb(0),
             sidebar: rgb(0),
+            glass_ink: SidebarInk {
+                text: rgb(0),
+                muted: rgb(0),
+                icon: rgb(0),
+            },
             surface: rgb(0),
             popover: rgb(0),
             control: rgb(0),
@@ -1706,6 +1968,140 @@ mod tests {
                         }
                         let label = contrast_ratio(t.on_accent, t.accent);
                         assert!(label >= target, "{case}: accent label {label:.2}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The macOS style on macOS blurs the desktop behind the window and
+    /// lets it show only through the sidebar. Other styles and other
+    /// systems keep the opaque window they had.
+    #[test]
+    fn mac_style_shows_the_desktop_through_its_sidebar() {
+        let fonts = test_fonts();
+        for dark in [false, true] {
+            let mac = Theme::new(Style::Mac, dark, None, &fonts);
+            assert_eq!(mac.backdrop_on(true, true), Backdrop::SidebarGlass);
+            assert_eq!(
+                Backdrop::SidebarGlass.window_background(),
+                gpui::WindowBackgroundAppearance::Blurred
+            );
+            let (fill, ink) = mac.sidebar_look(Backdrop::SidebarGlass, true);
+            assert_eq!(fill, SidebarMaterial::of(dark).tint());
+            assert!(fill.a > 0.75 && fill.a < 0.95, "translucent: {}", fill.a);
+            assert_eq!(ink, mac.glass_ink);
+            // Windows and Linux keep their window background.
+            assert_eq!(mac.backdrop_on(false, true), Backdrop::Opaque);
+            for style in STYLES.into_iter().filter(|style| *style != Style::Mac) {
+                let other = Theme::new(style, dark, None, &fonts);
+                assert_eq!(other.backdrop_on(true, true), Backdrop::Opaque, "{style:?}");
+                assert_eq!(
+                    other.sidebar_look(Backdrop::Opaque, true),
+                    (
+                        other.sidebar,
+                        SidebarInk {
+                            text: other.text,
+                            muted: other.muted,
+                            icon: other.accent,
+                        }
+                    ),
+                    "{style:?}"
+                );
+            }
+        }
+    }
+
+    /// Reduce transparency, high contrast, the player, onboarding, and an
+    /// inactive window all get the opaque sidebar measured on macOS 27.
+    #[test]
+    fn glass_falls_back_to_the_opaque_sidebar() {
+        let fonts = test_fonts();
+        for dark in [false, true] {
+            let mac = Theme::new(Style::Mac, dark, None, &fonts);
+            // The player and onboarding are not the library.
+            assert_eq!(mac.backdrop_on(true, false), Backdrop::Opaque);
+            let mut reduced = mac.clone();
+            reduced.reduce_transparency = true;
+            assert_eq!(reduced.backdrop_on(true, true), Backdrop::Opaque);
+            let mut high = mac.clone();
+            high.raise_contrast();
+            assert_eq!(high.backdrop_on(true, true), Backdrop::Opaque);
+            assert_eq!(
+                Backdrop::Opaque.window_background(),
+                gpui::WindowBackgroundAppearance::Opaque
+            );
+            let opaque = rgb(if dark { 0x282828 } else { 0xf3f3f3 });
+            let (fill, ink) = mac.sidebar_look(Backdrop::Opaque, true);
+            assert_eq!(fill, opaque);
+            assert_eq!(
+                (ink.text, ink.muted, ink.icon),
+                (mac.text, mac.muted, mac.accent)
+            );
+            // An inactive window's glass sidebar is solid, as Finder's is,
+            // and keeps its colors so nothing changes but the fill.
+            let (fill, ink) = mac.sidebar_look(Backdrop::SidebarGlass, false);
+            assert_eq!((fill, ink), (opaque, mac.glass_ink));
+        }
+    }
+
+    /// The material's arithmetic reproduces its measured layers: the fill
+    /// over the desktop, then the tone as a floor (dark) or ceiling (light).
+    /// Flick's one-color tint gives the same result over black and white
+    /// and stays close between them.
+    #[test]
+    fn sidebar_material_follows_its_measured_layers() {
+        let gray = |c: Rgba, v: f32| (c.r - v).abs() < 0.002 && c.r == c.g && c.g == c.b;
+        let (black, white) = (rgb(0x000000), rgb(0xffffff));
+        assert!(gray(SidebarMaterial::DARK.over(black), 0.14));
+        assert!(gray(SidebarMaterial::DARK.over(white), 0.8 * 0.1569 + 0.2));
+        assert!(gray(SidebarMaterial::LIGHT.over(white), 0.915));
+        assert!(gray(SidebarMaterial::LIGHT.over(black), 0.84 * 0.9647));
+        for material in [SidebarMaterial::DARK, SidebarMaterial::LIGHT] {
+            let tint = material.tint();
+            for v in 0..=255 {
+                let desktop = rgb(v * 0x010101);
+                let (ours, apple) = (composite(tint, desktop), material.over(desktop));
+                let limit = if v == 0 || v == 255 { 0.001 } else { 0.037 };
+                assert!((ours.r - apple.r).abs() < limit, "{material:?} {v}");
+            }
+            let range = material.range();
+            assert!(gray(range[0], material.over(black).r));
+            assert!(gray(range[32], material.over(white).r));
+        }
+    }
+
+    /// Sidebar text, section headings, and icons reach WCAG AA (4.5:1 for
+    /// text, 3:1 for icons) over the sidebar's tint on a black desktop, a
+    /// white one, and every gray between, and over the solid sidebar of an
+    /// inactive window, on plain rows and on the current or hovered row,
+    /// for every accent.
+    #[test]
+    fn glass_sidebar_meets_wcag_aa_over_black_and_white_desktops() {
+        let fonts = test_fonts();
+        let accents = std::iter::once(None).chain(accents().into_iter().map(|(_, c)| Some(c)));
+        for dark in [false, true] {
+            for accent in accents.clone() {
+                let t = Theme::new(Style::Mac, dark, accent, &fonts);
+                let (tint, ink) = t.sidebar_look(Backdrop::SidebarGlass, true);
+                let desktops = [rgb(0x000000), rgb(0xffffff)]
+                    .into_iter()
+                    .chain((0..=255).map(|v| rgb(v * 0x010101)));
+                // The last is the solid sidebar of an inactive window.
+                for plain in desktops
+                    .map(|desktop| composite(tint, desktop))
+                    .chain([t.sidebar])
+                {
+                    for (row, bg) in [("plain", plain), ("current", composite(t.selection, plain))]
+                    {
+                        let case =
+                            format!("dark={dark} accent={accent:x?} sidebar={plain:?} {row}");
+                        let text = contrast_ratio(ink.text, bg);
+                        assert!(text >= TEXT_CONTRAST, "{case}: text {text:.2}");
+                        let muted = contrast_ratio(ink.muted, bg);
+                        assert!(muted >= TEXT_CONTRAST, "{case}: heading {muted:.2}");
+                        let icon = contrast_ratio(ink.icon, bg);
+                        assert!(icon >= GRAPHIC_CONTRAST, "{case}: icon {icon:.2}");
                     }
                 }
             }

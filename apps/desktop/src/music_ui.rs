@@ -609,8 +609,10 @@ impl Flick {
                     cx,
                     {
                         let path = path.clone();
+                        let card = id.clone();
                         move |this, window, cx| {
-                            this.open_card_menu(path.clone(), window.mouse_position(), window, cx)
+                            let at = window.mouse_position();
+                            this.open_card_menu(path.clone(), card.clone(), at, window, cx)
                         }
                     },
                 )
@@ -625,7 +627,8 @@ impl Flick {
                     .size_full(),
             )
         });
-        let row = self.with_card_menu(row, path, cx);
+        // Its id is `video_id("music-song", path)`, as the card menu expects.
+        let row = self.with_card_menu(row, "music-song", path, cx);
         self.focusable(row, &id, None, t.radius, (-2., -2.), cx)
     }
 }
