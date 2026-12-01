@@ -1,10 +1,10 @@
 ---
 import Logo from "./Logo.astro";
 import GitHubMark from "./GitHubMark.astro";
-import InstallCommand from "./InstallCommand.astro";
 import StarIcon from "./StarIcon.astro";
 import { GITHUB } from "../consts";
 import { versionOf, type Release } from "../lib/github";
+import { heroAction } from "../lib/download";
 
 interface Props {
   /** The star count, formatted, or null when GitHub didn't answer at build time. */
@@ -12,6 +12,10 @@ interface Props {
   release: Release | null;
 }
 const { stars, release } = Astro.props;
+
+// The build assumes a Mac with Apple silicon; scripts/hero.ts switches the
+// button for other platforms and keeps it current with GitHub.
+const action = heroAction("mac", release);
 
 // "extra" links drop out first when the hero's left column is narrow.
 const nav = [
@@ -43,27 +47,24 @@ const nav = [
     <div class="hero-text">
       <a class="badge" href="#download">
         <span class="badge-chip">New</span>
-        <span class="badge-text" id="hero-badge-text">{release ? `Flick ${versionOf(release)} for Mac is out` : "An early release, free and open source"}</span>
+        <span class="badge-text" id="hero-badge-text">{release ? `Flick ${versionOf(release)} is out` : "An early release, free and open source"}</span>
       </a>
       <h1 class="display">
         <span>Your videos, <span class="nowrap">in order.</span></span>
         <span class="display-quiet">Playing in a flick.</span>
       </h1>
-      <p class="lede">
-        A desktop video player for macOS, Windows, and Linux. Flick keeps your library in order, plays torrents while they download, and saves videos from links.
-      </p>
-      <div class="hero-actions">
-        <a class="button button-primary" href="#download">
-          Get Flick
-          <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 4v11m-4.5-4.5L10 15l4.5-4.5"></path></svg>
-        </a>
-        <p class="hero-meta">
-          Free and open source<span aria-hidden="true"> · </span><br class="sm-only" />MIT license<span aria-hidden="true"> · </span>Built in Rust on libmpv
-        </p>
-      </div>
-      <div class="hero-install">
-        <p class="hero-install-label">Or install on a Mac with Apple silicon, from Terminal:</p>
-        <InstallCommand id="hero-install-command" tone="light" />
+      <p class="lede">A free, open-source video player for your library, torrents, and links.</p>
+      <div class="hero-actions" id="hero-cta" data-kind={action.kind} data-release={release ? JSON.stringify(release) : ""}>
+        <div class="hero-download">
+          <a class="button button-primary" id="hero-download" href={action.href}>
+            <svg class="icon icon-download" viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 3.5v9m-4-4 4 4 4-4M4 16.5h12"></path></svg>
+            <GitHubMark class="icon icon-github" />
+            <span id="hero-download-label">{action.label}</span>
+            <svg class="icon icon-arrow" viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 10h11m-4.5-4.5L15 10l-4.5 4.5"></path></svg>
+          </a>
+          <p class="hero-note" id="hero-download-note">{action.note}</p>
+        </div>
+        <a class="text-link hero-more" href="#download">All platforms <span aria-hidden="true">→</span></a>
       </div>
     </div>
   </div>
@@ -73,12 +74,12 @@ const nav = [
     <div class="glow glow-b" aria-hidden="true"></div>
     <figure class="window window-hero">
       <img
-        src="/images/mac-home-1650.webp"
-        srcset="/images/mac-home-960.webp 960w, /images/mac-home-1650.webp 1650w"
+        src="/images/mac-dark-home-1100.webp"
+        srcset="/images/mac-dark-home-960.webp 960w, /images/mac-dark-home-1100.webp 1100w"
         sizes="(min-width: 1024px) 70vw, 140vw"
-        width="1650"
-        height="1110"
-        alt="Flick's Home page in the macOS style: Continue Watching with Sintel, Tears of Steel, and Cosmos Laundromat, and Recently Added below."
+        width="1100"
+        height="720"
+        alt="Flick's Home page in the macOS style, in dark mode: Continue Watching with Tears of Steel, Sintel, and Big Buck Bunny, and Recently Added below."
         fetchpriority="high"
       />
     </figure>

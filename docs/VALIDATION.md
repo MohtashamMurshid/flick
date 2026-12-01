@@ -6,6 +6,61 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Website offers each platform its own download on 2026-12-02
+
+Release 0.1.3 adds an Intel Mac DMG, a Windows zip, and a Linux `.deb` and tarball, and the site still said there was no Windows installer and no Linux package. Rebased onto main at 0e07bed with the cleanup below.
+- **What changed:** `summarizeRelease` reads `Flick-macOS-x86_64.dmg`, `Flick-Windows-x86_64.zip`, and `Flick-Linux-amd64.deb` from the release when they are there (the Intel build may fail without holding back a release). The hero's button downloads the file for the visitor's platform, and Download shows Windows and Linux buttons and the Intel DMG link. Without a file, each platform keeps its build-from-source text. The badge reads "Flick X.Y.Z is out". The browser cache key moved to v3, so no visitor keeps a cached release without the new files.
+- **Checked:** `npm ci` and `npm run build` in `apps/website` passed. `heroAction` was run under Node (bundled with esbuild) for Mac, Intel Mac, Windows, Linux, and mobile, with a release that has every file, one with only the Apple silicon DMG, and a cached release without the new field: each gave the right file, label, and note, or building from source. `astro check` is not installed, so the types were not checked.
+- **Not done:** the Download section with the new files was not seen in a browser before 0.1.3 existed; it is built from GitHub's latest release at deploy time.
+
+### Website leads to the download on 2026-11-30
+
+Requested by the user, from six notes on the live page and a follow-up asking to cut the copy that tells a visitor nothing. Only `apps/website/` and this entry changed. Nothing here touches the app, so no Rust tests, desktop builds, or playback were run.
+- **Hero:**
+  - The badge is 12.5 px text and 28 px tall, down from 15 px and 36 px.
+  - The headline is 42 px at 1280 px wide, down from 64 px, and 34 px on phones, still in two tones.
+  - One line, "A free, open-source video player for your library, torrents, and links.", replaces the paragraph, the license line, and the `curl` box.
+  - The main button downloads the latest release's DMG, with "vX.Y.Z · Apple silicon · size" under it and an "All platforms" link beside it.
+  - The picture is the 0.1.2 Home capture in the macOS style, dark mode, at 1100×720.
+- **Player:** the 27 chips and 8 shortcut cards are now four groups of four items, with the 0.1.2 player capture (Media information open) beside them.
+- **Download:** it's now the last section. Under the platform cards is one sentence, the `curl` line marked Recommended, and two closed disclosures: the four Open Anyway steps, and the checksum.
+- **Copy cut elsewhere:**
+  - The section paragraphs are gone, and Docs lost its second title line.
+  - Features went from nine cards to six, each a sentence or two, worded from the README.
+  - The facts strip swaps hardware decoding for "Free and open source".
+  - "Star on GitHub" is no longer an orange button, so the download is the only one.
+  - The film credits moved to the footer.
+- **Page length:** 7,140 to 6,153 px at 1280 px wide, and 11,799 to 8,365 px at 390 px.
+
+Tested on branch `t3/website-cleanup` from `774560c`, on the Mac mini, with Node 24.21:
+
+- **Website build:** `npm ci` and `GITHUB_TOKEN=$(gh auth token) npm run build` passed. The token appears nowhere in `dist/`, and the output has no inline scripts or `style` attributes. TypeScript 5.9.3 strict passed on `src/lib/*.ts`, `src/scripts/*.ts`, and `src/consts.ts`.
+- **Release link:** the build saw v0.1.2, published during this work. The hero button's `href` is `https://github.com/MohtashamMurshid/flick/releases/download/v0.1.2/Flick-macOS-arm64.dmg`, which answered 302 and then 200 with 41,824,734 bytes.
+- **Rendering:** Playwright drove Chromium's headless shell (build 1255) at device scale 2 against the local build. It captured 1280×800 and 390×844 in light and dark, before and after, plus a 390-wide window on a Mac. None scrolled sideways, and the screenshots were read by eye.
+- **Hero button by platform:**
+  - The browser's own macOS (Apple silicon) user agent got Download for Mac.
+  - An iPhone user agent got View on GitHub.
+  - A Windows user agent got Build from source, with "No Windows installer yet".
+  - A Mac user agent set by Playwright got the Intel Mac case, because Playwright then reports an x86 CPU in `navigator.userAgentData`. The same browser without the override reports `arm`.
+- **GitHub states, mocked:**
+  - A newer release (v0.2.0) moved the button, its line, and the badge to v0.2.0.
+  - A 404, or a release without the DMG, switched the button to Build from source.
+  - A 403 kept the built v0.1.2 link.
+  - The real API also returned 403 after this Mac used up its hourly quota, and the page kept the built link.
+- **Other states:**
+  - With JavaScript off, the button is still the v0.1.2 DMG link.
+  - With Reduce Motion, no element has a transition or animation, and scrolling isn't smooth.
+  - Tab reaches the hero button, which shows a 2 px outline.
+  - Both disclosures open and read correctly in light, dark, and at phone width.
+  - The 404 page keeps its large headline.
+
+Not done:
+
+- Nothing was checked in Safari, Firefox, on a real phone, or with a screen reader.
+- The DMG wasn't downloaded through a browser from the page.
+- The Intel Mac case was only seen through Playwright's x86 report, not on an Intel Mac.
+- The page was deployed only as a Vercel preview, not to production.
+
 ### MPEG-2 and interlaced H.264 decoded by Flick on AVFoundation, and libmpv's automatic deinterlacing, on 2026-12-01
 
 On the Mac mini (Apple M6, macOS 27.2, screen locked), branch `t3/interlaced-followup` from `main` at `f865d39`, Rust 1.99.0, Homebrew FFmpeg 9.1 for fixtures and the `ffmpeg` comparisons, and the shipping 0.1.2 DMG's libmpv with its FFmpeg 9.0.2 libraries from `/tmp/flick-dmg/fw`. VLC 3.0.24 is the notarized build in `/tmp/vlc-bench`. Nothing was heard: the Mac's output stayed muted, Flick ran with `FLICK_AUDIO=null` and a saved mute, and VLC used its dummy output.

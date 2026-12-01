@@ -24,22 +24,36 @@ The scripts set `ASTRO_TELEMETRY_DISABLED=1`, so Astro sends no usage data.
 | `src/components/` | One component per section (`Hero`, `Facts`, `Features`, `Screenshots`, `Player`, `Download`, `OpenSource`, `Docs`, `Footer`), and `InstallCommand`, the `curl` line with its copy button |
 | `src/consts.ts` | Repository, release, and install-script URLs |
 | `src/lib/github.ts` | Reads stars, forks, commits, and the latest release from GitHub's API, and formats them; used by the build and the browser |
-| `src/scripts/github.ts` | Refreshes those numbers and the download section in the browser |
+| `src/lib/download.ts` | Decides the hero's main button from the platform and the latest release; used by the build and the browser |
+| `src/scripts/github.ts` | Refreshes those numbers, the hero button, and the download section in the browser |
+| `src/scripts/hero.ts` | Detects the visitor's platform and sets the hero button |
 | `src/scripts/tabs.ts`, `copy.ts` | The screenshot tabs and the copy buttons |
 | `src/styles/global.css` | All styles, with light and dark colors as custom properties |
 | `public/fonts/` | Geist and Geist Mono as Latin-subset WOFF2, from `packages/brand/fonts` (SIL OFL) |
-| `public/images/` | Brand SVGs and the app icon, copied from `packages/brand` by `npm run sync-brand`, WebP copies of `docs/screenshots/release`, and the social preview |
+| `public/images/` | Brand SVGs and the app icon, copied from `packages/brand` by `npm run sync-brand`, WebP screenshots, and the social preview |
 | `vercel.json` | Build settings, the `/install.sh` redirect, and security and cache headers |
 
 Copy in the features, player, and download sections comes from the [README](../../README.md), the [user guide](../../docs/USER_GUIDE.md), and [IINA parity](../../docs/IINA_PARITY.md). When those change, change the site to match, and don't claim anything they don't.
 
 ## Numbers from GitHub, and the download section
 
-The build asks GitHub's API for the repository (stars, forks, last push), the commit count, and the latest release, and renders them: the star count on the GitHub button, the "Built in the open" panel, the hero badge, and the download section. In the browser, `src/scripts/github.ts` asks again and updates them, caching the answer in `sessionStorage` for ten minutes, so the page stays current between deploys.
+The build asks GitHub's API for the repository (stars, forks, last push), the commit count, and the latest release, and renders them: the star count on the GitHub button, the "Built in the open" panel, the hero badge and button, and the download section. In the browser, `src/scripts/github.ts` asks again and updates them, caching the answer in `sessionStorage` for ten minutes, so the page stays current between deploys.
 
 - When the latest release has `Flick-macOS-arm64.dmg`, the download section shows that release's version, date, size, and SHA-256 digest. The button and the checksum link point at that release's own files (`releases/download/vX.Y.Z/…`), not `releases/latest`, so a newer release can't swap the file under the version shown.
 - When there is no release (404) or it has no DMG, the section links to building from source instead, so it never shows a dead button.
 - When GitHub doesn't answer (rate limit, network, timeout), the page keeps what the build rendered. A number the build couldn't get shows a dash.
+
+The hero's main button follows the same release, and the visitor's platform, from the user agent:
+
+| Visitor | Button | Line under it |
+| --- | --- | --- |
+| Mac, with a release that has the DMG | Download for Mac, linking to that release's DMG | `vX.Y.Z · Apple silicon · 42 MB` |
+| Mac, with no such release | Build from source | No Mac download right now |
+| Intel Mac | Build from source | The Mac download needs Apple silicon |
+| Windows, Linux | Build from source | No Windows installer yet, or No Linux packages yet |
+| iPhone, iPad, Android | View on GitHub | A desktop app for Mac, Windows, and Linux |
+
+Browsers on Apple silicon still say "Intel Mac OS X", so every Mac counts as Apple silicon unless a Chromium browser reports an x86 CPU through `navigator.userAgentData`. The built page shows the Mac row, so the button works without JavaScript. "All platforms" beside it jumps to the download section.
 
 Unauthenticated requests are limited to 60 an hour per IP address. To make builds immune to that, set `GITHUB_TOKEN` when building, for example `GITHUB_TOKEN=$(gh auth token) npm run build` locally, or a read-only fine-grained token as a Vercel environment variable. The token is used only for the build's requests and never reaches the page.
 
@@ -47,7 +61,7 @@ Unauthenticated requests are limited to 60 an hour per IP address. To make build
 
 ## Images and fonts
 
-Regenerate the WebP screenshots after the release screenshots change:
+The screenshot tabs use WebP copies of `docs/screenshots/release`. Regenerate them after those change:
 
 ```sh
 for n in mac-home windows-player gnome-home; do
@@ -55,6 +69,15 @@ for n in mac-home windows-player gnome-home; do
   cwebp -q 80 -alpha_q 100 -m 6 -resize 960 0 ../../docs/screenshots/release/$n.png -o public/images/$n-960.webp
 done
 ```
+
+The hero (`mac-dark-home`) and the player section (`mac-player`) use 0.1.2 captures in the macOS style, dark mode: Home (`01-home-continue-watching.png`) and the player with Media information open (`09-player-media-information.png`). Both are 1100×720 at 1×, so the large copy keeps that width rather than scaling up to 1650:
+
+```sh
+cwebp -q 82 -alpha_q 100 -m 6 home.png -o public/images/mac-dark-home-1100.webp
+cwebp -q 80 -alpha_q 100 -m 6 -resize 960 0 home.png -o public/images/mac-dark-home-960.webp
+```
+
+Keep each `<img>`'s `srcset` widths, `width`, and `height` in step with the files, and its `alt` text with what the picture shows.
 
 The fonts are subset with fontTools (`pip install fonttools brotli`):
 

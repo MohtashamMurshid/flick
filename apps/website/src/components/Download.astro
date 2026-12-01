@@ -16,6 +16,11 @@ const { release } = Astro.props;
 const version = release ? versionOf(release) : null;
 const date = release?.published ? formatDate(release.published) : "";
 const meta = [DMG, "Apple silicon", ...(release?.size ? [formatSize(release.size)] : [])].join(" · ");
+// The other platforms' files in the latest release, when it has them.
+const intel = release?.others["intel-mac"];
+const windows = release?.others.windows;
+const linux = release?.others.linux;
+const sized = (kind: string, size: number | null | undefined) => [kind, ...(size ? [formatSize(size)] : [])].join(" · ");
 ---
 
 <section class="section download" id="download" aria-labelledby="download-title">
@@ -46,11 +51,15 @@ const meta = [DMG, "Apple silicon", ...(release?.size ? [formatSize(release.size
             <a class="text-link" id="release-notes" data-release-link href={release?.url ?? LATEST_RELEASE}>Release notes <span aria-hidden="true">→</span></a>
           </div>
           <p class="fineprint" id="release-meta">{meta}</p>
-          <p class="fineprint">On an Intel Mac, <a href={GETTING_STARTED}>build from source</a>.</p>
+          {intel ? (
+            <p class="fineprint">On an Intel Mac, <a data-release-file="intel-mac" href={intel.url}>download the Intel DMG</a>.</p>
+          ) : (
+            <p class="fineprint">On an Intel Mac, <a href={GETTING_STARTED}>build from source</a>.</p>
+          )}
         </div>
 
         <div class="state state-none">
-          <p><strong>No prebuilt release yet.</strong> The first macOS download is on its way. Until it lands, build Flick from source: it takes Rust, libmpv, and Xcode.</p>
+          <p><strong>No prebuilt release right now.</strong> Build Flick from source instead.</p>
           <div class="platform-actions">
             <a class="button button-primary" href={GETTING_STARTED}>
               Build from source
@@ -68,11 +77,25 @@ const meta = [DMG, "Apple silicon", ...(release?.size ? [formatSize(release.size
           </span>
           <div>
             <h3>Windows</h3>
-            <p class="platform-sub">Build from source</p>
+            <p class="platform-sub">{windows ? "64-bit" : "Build from source"}</p>
           </div>
         </div>
-        <p>Rust plus an mpv shared-library build for your architecture, placed beside <code>flick.exe</code>. An installer is still to come.</p>
-        <a class="text-link" href={GETTING_STARTED}>Getting started <span aria-hidden="true">→</span></a>
+        {windows ? (
+          <>
+            <div class="platform-actions">
+              <a class="button button-outline" data-release-file="windows" href={windows.url}>
+                <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 3.5v9m-4-4 4 4 4-4M4 16.5h12"></path></svg>
+                Download for Windows
+              </a>
+            </div>
+            <p class="fineprint">{sized("zip, libmpv inside", windows.size)}</p>
+          </>
+        ) : (
+          <>
+            <p>Needs Rust and an mpv DLL. No installer yet.</p>
+            <a class="text-link" href={GETTING_STARTED}>Getting started <span aria-hidden="true">→</span></a>
+          </>
+        )}
       </article>
 
       <article class="platform">
@@ -82,46 +105,56 @@ const meta = [DMG, "Apple silicon", ...(release?.size ? [formatSize(release.size
           </span>
           <div>
             <h3>Linux</h3>
-            <p class="platform-sub">Build from source</p>
+            <p class="platform-sub">{linux ? "x86_64" : "Build from source"}</p>
           </div>
         </div>
-        <p>Rust and libmpv; on Ubuntu 24.04 that's <code>sudo apt-get install libmpv2</code>. Packages are still to come.</p>
-        <a class="text-link" href={GETTING_STARTED}>Getting started <span aria-hidden="true">→</span></a>
+        {linux ? (
+          <>
+            <div class="platform-actions">
+              <a class="button button-outline" data-release-file="linux" href={linux.url}>
+                <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 3.5v9m-4-4 4 4 4-4M4 16.5h12"></path></svg>
+                Download .deb
+              </a>
+              <a class="text-link" data-release-link href={release?.url ?? LATEST_RELEASE}>Tarball <span aria-hidden="true">→</span></a>
+            </div>
+            <p class="fineprint">{sized("Uses the system's libmpv", linux.size)}</p>
+          </>
+        ) : (
+          <>
+            <p>Needs Rust and libmpv. No packages yet.</p>
+            <a class="text-link" href={GETTING_STARTED}>Getting started <span aria-hidden="true">→</span></a>
+          </>
+        )}
       </article>
     </div>
 
     <div class="gatekeeper">
       <div class="gatekeeper-intro">
-        <h3>Opening Flick on a Mac the first time</h3>
-        <p>Flick's Mac app is signed ad hoc and not notarized by Apple, so macOS blocks the first launch of a copy downloaded in a browser. That's expected, and there are two ways in. <a href={onGitHub("docs/PACKAGING.md#distributing-without-a-developer-id")}>Why the warning appears.</a></p>
-        <p class="gatekeeper-pending">These steps apply once the first release is published.</p>
-      </div>
-
-      <div class="ways">
-        <div class="way">
-          <p class="way-label">Option 1 · System Settings</p>
-          <ol class="steps">
-            <li>Open the DMG and drag Flick to Applications.</li>
-            <li>Open Flick, and click <strong>Done</strong> when macOS warns you.</li>
-            <li>Open <strong>System Settings → Privacy &amp; Security</strong> and scroll to the message about Flick.</li>
-            <li>Click <strong>Open Anyway</strong>, then confirm. You do this once per version.</li>
-          </ol>
-        </div>
-        <div class="way">
-          <p class="way-label">Option 2 · Terminal</p>
-          <p>Install without the quarantine flag in one command:</p>
-          <InstallCommand id="install-command" />
-          <p class="fineprint">
-            The script downloads the latest release, checks it against its SHA-256 checksum, and copies Flick to Applications. Files that <code>curl</code> downloads aren't quarantined, so Flick opens without the warning. Set <code>FLICK_VERSION=0.1.0</code> to install a particular release. <a href={INSTALL_SCRIPT}>Read the script first.</a>
-          </p>
-        </div>
-      </div>
-
-      <div class="checksum">
+        <h3>Install from Terminal <span class="tag">Recommended</span></h3>
         <p>
-          <strong>Checksums.</strong> Every release has <a data-release-checksum href={release?.checksumUrl ?? LATEST_CHECKSUM}><code>{DMG}.sha256</code></a> beside the DMG<span id="release-digest-wrap" hidden={!release?.digest}>; this release's SHA-256 is <code class="digest" id="release-digest">{release?.digest}</code></span>. The install script checks it for you. To check a download by hand, put both files in one folder and run:
+          Flick isn't notarized by Apple, and this command skips the warning macOS shows on first launch. <a href={onGitHub("docs/PACKAGING.md#distributing-without-a-developer-id")}>Why the warning appears</a>
         </p>
-        <pre class="verify"><code>shasum -a 256 -c {DMG}.sha256</code></pre>
+      </div>
+      <InstallCommand id="install-command" />
+
+      <div class="disclosures">
+        <details class="disclosure">
+          <summary>Opening the DMG the first time</summary>
+          <ol class="steps">
+            <li>Drag Flick to Applications.</li>
+            <li>Open it, and click <strong>Done</strong> at the warning.</li>
+            <li>Go to <strong>System Settings → Privacy &amp; Security</strong>.</li>
+            <li>Click <strong>Open Anyway</strong>, and confirm. Once per version.</li>
+          </ol>
+        </details>
+        <details class="disclosure">
+          <summary>Checksum</summary>
+          <p>
+            The script checks <a data-release-checksum href={release?.checksumUrl ?? LATEST_CHECKSUM}><code>{DMG}.sha256</code></a> for you<span id="release-digest-wrap" hidden={!release?.digest}>. SHA-256: <code class="digest" id="release-digest">{release?.digest}</code></span>. By hand, with both files in one folder:
+          </p>
+          <pre class="verify"><code>shasum -a 256 -c {DMG}.sha256</code></pre>
+          <p class="fineprint"><a href={INSTALL_SCRIPT}>Read the install script</a></p>
+        </details>
       </div>
     </div>
   </div>

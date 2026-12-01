@@ -29,9 +29,9 @@ if (missing.length) console.warn(`[flick] GitHub didn't answer for: ${missing.jo
     <Features />
     <Screenshots />
     <Player />
-    <Download release={github.release} />
     <OpenSource data={github} />
     <Docs />
+    <Download release={github.release} />
   </main>
   <Footer />
 </Base>
@@ -39,6 +39,8 @@ if (missing.length) console.warn(`[flick] GitHub didn't answer for: ${missing.jo
 <script>
   import { setUpCopyButtons } from "../scripts/copy";
   import { refreshFromGitHub } from "../scripts/github";
+  import { setUpHero } from "../scripts/hero";
+  setUpHero();
   setUpCopyButtons();
   refreshFromGitHub();
 </script>

@@ -1,5 +1,5 @@
 // Refreshes what the build rendered from GitHub: the star, fork, and commit
-// counts, and the latest release in the download section.
+// counts, and the latest release in the hero and the download section.
 //
 // The page works without this script; it then shows the numbers from the
 // last deploy. A part GitHub doesn't answer (rate limit, network, timeout)
@@ -8,8 +8,9 @@
 
 import { DMG, LATEST_CHECKSUM } from "../consts";
 import { fetchGitHub, formatCount, formatDate, formatSize, versionOf, type Fetched, type Release } from "../lib/github";
+import { setHeroRelease } from "./hero";
 
-const CACHE_KEY = "flick-github-v2";
+const CACHE_KEY = "flick-github-v3";
 const CACHE_MS = 10 * 60 * 1000;
 const TIMEOUT_MS = 8000;
 
@@ -53,6 +54,7 @@ function setText(id: string, text: string): void {
 }
 
 function showRelease(section: HTMLElement | null, release: Release | null): void {
+  setHeroRelease(release);
   if (!release) {
     if (section) section.dataset.release = "none";
     setHref("[data-release-checksum]", LATEST_CHECKSUM);
@@ -65,7 +67,7 @@ function showRelease(section: HTMLElement | null, release: Release | null): void
   const date = release.published ? formatDate(release.published) : "";
   setStat("version", version);
   setStat("released", date ? `Released ${date}` : "Latest release");
-  setText("hero-badge-text", `Flick ${version} for Mac is out`);
+  setText("hero-badge-text", `Flick ${version} is out`);
 
   setText("release-name", `Flick ${version}`);
   setText("release-date", date ? `· ${date}` : "");
@@ -75,6 +77,9 @@ function showRelease(section: HTMLElement | null, release: Release | null): void
   setHref("[data-release-link]", release.url);
   setHref("[data-release-dmg]", release.dmgUrl);
   setHref("[data-release-checksum]", release.checksumUrl);
+  for (const [platform, file] of Object.entries(release.others ?? {})) {
+    if (file) setHref(`[data-release-file="${platform}"]`, file.url);
+  }
   const wrap = document.getElementById("release-digest-wrap");
   if (release.digest && wrap) {
     setText("release-digest", release.digest);
