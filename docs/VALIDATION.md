@@ -6,6 +6,13 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Website offers each platform its own download on 2026-12-02
+
+Release 0.1.3 adds an Intel Mac DMG, a Windows zip, and a Linux `.deb` and tarball, and the site still said there was no Windows installer and no Linux package. Rebased onto main at 0e07bed with the cleanup below.
+- **What changed:** `summarizeRelease` reads `Flick-macOS-x86_64.dmg`, `Flick-Windows-x86_64.zip`, and `Flick-Linux-amd64.deb` from the release when they are there (the Intel build may fail without holding back a release). The hero's button downloads the file for the visitor's platform, and Download shows Windows and Linux buttons and the Intel DMG link. Without a file, each platform keeps its build-from-source text. The badge reads "Flick X.Y.Z is out". The browser cache key moved to v3, so no visitor keeps a cached release without the new files.
+- **Checked:** `npm ci` and `npm run build` in `apps/website` passed. `heroAction` was run under Node (bundled with esbuild) for Mac, Intel Mac, Windows, Linux, and mobile, with a release that has every file, one with only the Apple silicon DMG, and a cached release without the new field: each gave the right file, label, and note, or building from source. `astro check` is not installed, so the types were not checked.
+- **Not done:** the Download section with the new files was not seen in a browser before 0.1.3 existed; it is built from GitHub's latest release at deploy time.
+
 ### Website leads to the download on 2026-11-30
 
 Requested by the user, from six notes on the live page and a follow-up asking to cut the copy that tells a visitor nothing. Only `apps/website/` and this entry changed. Nothing here touches the app, so no Rust tests, desktop builds, or playback were run.

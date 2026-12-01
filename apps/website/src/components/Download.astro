@@ -16,6 +16,11 @@ const { release } = Astro.props;
 const version = release ? versionOf(release) : null;
 const date = release?.published ? formatDate(release.published) : "";
 const meta = [DMG, "Apple silicon", ...(release?.size ? [formatSize(release.size)] : [])].join(" · ");
+// The other platforms' files in the latest release, when it has them.
+const intel = release?.others["intel-mac"];
+const windows = release?.others.windows;
+const linux = release?.others.linux;
+const sized = (kind: string, size: number | null | undefined) => [kind, ...(size ? [formatSize(size)] : [])].join(" · ");
 ---
 
 <section class="section download" id="download" aria-labelledby="download-title">
@@ -46,7 +51,11 @@ const meta = [DMG, "Apple silicon", ...(release?.size ? [formatSize(release.size
             <a class="text-link" id="release-notes" data-release-link href={release?.url ?? LATEST_RELEASE}>Release notes <span aria-hidden="true">→</span></a>
           </div>
           <p class="fineprint" id="release-meta">{meta}</p>
-          <p class="fineprint">On an Intel Mac, <a href={GETTING_STARTED}>build from source</a>.</p>
+          {intel ? (
+            <p class="fineprint">On an Intel Mac, <a data-release-file="intel-mac" href={intel.url}>download the Intel DMG</a>.</p>
+          ) : (
+            <p class="fineprint">On an Intel Mac, <a href={GETTING_STARTED}>build from source</a>.</p>
+          )}
         </div>
 
         <div class="state state-none">
@@ -68,11 +77,25 @@ const meta = [DMG, "Apple silicon", ...(release?.size ? [formatSize(release.size
           </span>
           <div>
             <h3>Windows</h3>
-            <p class="platform-sub">Build from source</p>
+            <p class="platform-sub">{windows ? "64-bit" : "Build from source"}</p>
           </div>
         </div>
-        <p>Needs Rust and an mpv DLL. No installer yet.</p>
-        <a class="text-link" href={GETTING_STARTED}>Getting started <span aria-hidden="true">→</span></a>
+        {windows ? (
+          <>
+            <div class="platform-actions">
+              <a class="button button-outline" data-release-file="windows" href={windows.url}>
+                <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 3.5v9m-4-4 4 4 4-4M4 16.5h12"></path></svg>
+                Download for Windows
+              </a>
+            </div>
+            <p class="fineprint">{sized("zip, libmpv inside", windows.size)}</p>
+          </>
+        ) : (
+          <>
+            <p>Needs Rust and an mpv DLL. No installer yet.</p>
+            <a class="text-link" href={GETTING_STARTED}>Getting started <span aria-hidden="true">→</span></a>
+          </>
+        )}
       </article>
 
       <article class="platform">
@@ -82,11 +105,26 @@ const meta = [DMG, "Apple silicon", ...(release?.size ? [formatSize(release.size
           </span>
           <div>
             <h3>Linux</h3>
-            <p class="platform-sub">Build from source</p>
+            <p class="platform-sub">{linux ? "x86_64" : "Build from source"}</p>
           </div>
         </div>
-        <p>Needs Rust and libmpv. No packages yet.</p>
-        <a class="text-link" href={GETTING_STARTED}>Getting started <span aria-hidden="true">→</span></a>
+        {linux ? (
+          <>
+            <div class="platform-actions">
+              <a class="button button-outline" data-release-file="linux" href={linux.url}>
+                <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 3.5v9m-4-4 4 4 4-4M4 16.5h12"></path></svg>
+                Download .deb
+              </a>
+              <a class="text-link" data-release-link href={release?.url ?? LATEST_RELEASE}>Tarball <span aria-hidden="true">→</span></a>
+            </div>
+            <p class="fineprint">{sized("Uses the system's libmpv", linux.size)}</p>
+          </>
+        ) : (
+          <>
+            <p>Needs Rust and libmpv. No packages yet.</p>
+            <a class="text-link" href={GETTING_STARTED}>Getting started <span aria-hidden="true">→</span></a>
+          </>
+        )}
       </article>
     </div>
 

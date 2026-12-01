@@ -2,7 +2,7 @@
 // the latest release. The same code runs at build time (to render the page)
 // and in the browser (to refresh it), so the two always agree.
 
-import { DMG, REPO } from "../consts";
+import { DMG, OTHER_DOWNLOADS, REPO, type OtherPlatform } from "../consts";
 
 const API = `https://api.github.com/repos/${REPO}`;
 
@@ -21,6 +21,13 @@ export interface Release {
   published: string | null;
   size: number | null;
   digest: string | null;
+  /** The release's files for other platforms, where it has them. */
+  others: Partial<Record<OtherPlatform, Download>>;
+}
+
+export interface Download {
+  url: string;
+  size: number | null;
 }
 
 export interface GitHubData {
@@ -57,6 +64,11 @@ export function summarizeRelease(json: unknown): Release | null {
       ? asset.browser_download_url
       : `${downloads}${encodeURIComponent(tag)}/${name}`;
   const checksum = assets.find((asset) => asset.name === `${DMG}.sha256`);
+  const others: Partial<Record<OtherPlatform, Download>> = {};
+  for (const [platform, name] of Object.entries(OTHER_DOWNLOADS) as [OtherPlatform, string][]) {
+    const asset = assets.find((asset) => asset.name === name);
+    if (asset) others[platform] = { url: assetUrl(asset, name), size: count(asset.size) };
+  }
   return {
     tag,
     url,
@@ -67,6 +79,7 @@ export function summarizeRelease(json: unknown): Release | null {
     size: count(dmg.size),
     // GitHub reports each asset's digest as "sha256:<hex>".
     digest: typeof dmg.digest === "string" && /^sha256:[0-9a-f]{64}$/.test(dmg.digest) ? dmg.digest.slice(7) : null,
+    others,
   };
 }
 

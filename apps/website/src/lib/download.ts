@@ -3,7 +3,7 @@
 // browser renders it again for the platform it detects, and both use this
 // code, so they always agree.
 
-import { GETTING_STARTED, GITHUB } from "../consts";
+import { GETTING_STARTED, GITHUB, type OtherPlatform } from "../consts";
 import { formatSize, versionOf, type Release } from "./github";
 
 export type Platform = "mac" | "intel-mac" | "windows" | "linux" | "mobile";
@@ -17,8 +17,15 @@ export interface HeroAction {
 }
 
 /** For example "vX.Y.Z · Apple silicon · 42 MB". */
-export const releaseSummary = (release: Release) =>
-  [`v${versionOf(release)}`, "Apple silicon", ...(release.size ? [formatSize(release.size)] : [])].join(" · ");
+export const releaseSummary = (release: Release, kind = "Apple silicon", size = release.size) =>
+  [`v${versionOf(release)}`, kind, ...(size ? [formatSize(size)] : [])].join(" · ");
+
+/** The hero's button for each platform that has its own file. */
+const otherButtons: Record<OtherPlatform, { label: string; kind: string }> = {
+  "intel-mac": { label: "Download for Mac", kind: "Intel" },
+  windows: { label: "Download for Windows", kind: "64-bit zip" },
+  linux: { label: "Download for Linux", kind: ".deb" },
+};
 
 const buildNotes: Record<Exclude<Platform, "mobile">, string> = {
   mac: "No Mac download right now",
@@ -34,6 +41,11 @@ export function heroAction(platform: Platform, release: Release | null): HeroAct
   }
   if (platform === "mac" && release) {
     return { kind: "download", href: release.dmgUrl, label: "Download for Mac", note: releaseSummary(release) };
+  }
+  const other = platform === "mac" ? undefined : release?.others?.[platform];
+  if (release && other) {
+    const { label, kind } = otherButtons[platform as OtherPlatform];
+    return { kind: "download", href: other.url, label, note: releaseSummary(release, kind, other.size) };
   }
   return { kind: "source", href: GETTING_STARTED, label: "Build from source", note: buildNotes[platform] };
 }
