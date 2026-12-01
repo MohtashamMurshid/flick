@@ -4405,6 +4405,12 @@ impl Flick {
                 section_state
                     .scroll
                     .scroll_to_item(target / section_state.columns, ScrollStrategy::Center);
+                // GPUI applies the scroll while laying out the next frame,
+                // after this view has drawn its scroll edge from the old
+                // offset, so draw once more on the frame after it.
+                cx.on_next_frame(window, |_, window, cx| {
+                    cx.on_next_frame(window, |_, _, cx| cx.notify());
+                });
                 let id = if target_slot != FocusSlot::Primary {
                     section_state
                         .paths

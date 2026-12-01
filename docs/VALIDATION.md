@@ -89,6 +89,7 @@ Tested on branch `t3/macos-glass-sidebar` from `774560c` (release 0.1.2), on the
 
 **Rebased onto main at 0e07bed on 2026-12-02**, after 220 commits, for the 0.1.3 release:
 - Conflicts were joined, not dropped: main's accessibility nodes (the toolbar group, the page and list scroll areas, the More button's label) wrap the PR's toolbar fill and scroll edges, and main's translated strings (`tr("More Actions")`, the episode title's `trf`) replace the PR's English ones. The More button now opens its menu from the accessible click, so screen readers can open it, and its label stays when its tooltip is hidden. The window background keeps main's uncovered native picture in the player and the PR's clear background behind the sidebar. Main's Music song rows pass their own id to the card menu.
+- CodeRabbit's note: after an arrow key scrolls a video list, GPUI applies the scroll while laying out the next frame, after the view drew its scroll edge from the old offset. The key handler now asks for one more render on the frame after, so the edge follows the jump. Not seen on screen.
 - On the Mac mini (`runtime-shaders`): `cargo clippy --locked -p flick --features runtime-shaders --all-targets -- -D warnings` passed; `cargo test --locked -p flick --features runtime-shaders` passed, 650 tests and 66 ignored. Backend and unit tests only: the rebased build was not captured or run interactively.
 
 ### Website offers each platform its own download on 2026-12-02
