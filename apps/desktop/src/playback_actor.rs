@@ -306,6 +306,7 @@ impl Shared {
 
 pub struct PlayerProxy {
     shared: Arc<Shared>,
+    worker: Option<thread::JoinHandle<()>>,
     /// AVFoundation, for videos it plays as they are; see `av_engine`.
     native: crate::av_engine::Native,
 }
@@ -321,7 +322,7 @@ impl PlayerProxy {
         let native = crate::av_engine::Native::new(layer.clone());
         let (ready, frames) = oneshot::channel();
         let worker_shared = shared.clone();
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("flick-player-control".into())
             .spawn(move || {
                 // Unwinding still destroys the native player on this worker and
@@ -336,7 +337,14 @@ impl PlayerProxy {
                 };
                 worker_shared.finish(error);
             })?;
-        Ok((Self { shared, native }, frames))
+        Ok((
+            Self {
+                shared,
+                worker: Some(worker),
+                native,
+            },
+            frames,
+        ))
     }
 
     fn send(&self, work: Work) -> Result<()> {
@@ -671,7 +679,9 @@ impl PlayerProxy {
 impl Drop for PlayerProxy {
     fn drop(&mut self) {
         self.shared.finish(None);
-        // No join: native shutdown and the renderer join stay on their owner.
+        if let Some(worker) = self.worker.take() {
+            crate::services::register_shutdown_worker(worker);
+        }
     }
 }
 
@@ -1470,6 +1480,62 @@ impl Disc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    #[test]
+    fn shutdown_waits_for_a_dropped_player() {
+        // Other tests share the shutdown registry. Exercise it in a process
+        // where this worker is the only one registered.
+        const CHILD: &str = "FLICK_TEST_PLAYBACK_SHUTDOWN_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "playback_actor::tests::shutdown_waits_for_a_dropped_player",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "playback shutdown child failed: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+
+        let (release, gate) = mpsc::channel();
+        let worker_finished = Arc::new(AtomicBool::new(false));
+        let worker_done = worker_finished.clone();
+        let proxy = PlayerProxy {
+            shared: Arc::new(Shared::default()),
+            worker: Some(thread::spawn(move || {
+                gate.recv_timeout(Duration::from_secs(5)).unwrap();
+                worker_done.store(true, Ordering::Relaxed);
+            })),
+            native: crate::av_engine::Native::new(None),
+        };
+        drop(proxy);
+
+        let (started, starting) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        let finalizer = thread::spawn(move || {
+            started.send(()).unwrap();
+            crate::services::finish_shutdown();
+            done.send(worker_finished.load(Ordering::Relaxed)).unwrap();
+        });
+        starting.recv_timeout(Duration::from_secs(2)).unwrap();
+        let before_release = finished.recv_timeout(Duration::from_millis(100));
+        release.send(()).unwrap();
+        assert_eq!(before_release, Err(mpsc::RecvTimeoutError::Timeout));
+        assert!(finished.recv_timeout(Duration::from_secs(2)).unwrap());
+        finalizer.join().unwrap();
+    }
 
     fn job(work: Work) -> Job {
         Job { request: 1, work }
@@ -1661,6 +1727,7 @@ mod tests {
     fn stop_replies_are_ordered_bounded_and_explicit_on_overload_and_drop() {
         let proxy = PlayerProxy {
             shared: Arc::new(Shared::default()),
+            worker: None,
             native: crate::av_engine::Native::new(None),
         };
         proxy.load("one").unwrap();
@@ -1689,6 +1756,7 @@ mod tests {
     fn absolute_seek_defaults_exact_and_preserves_other_native_units() {
         let proxy = PlayerProxy {
             shared: Arc::new(Shared::default()),
+            worker: None,
             native: crate::av_engine::Native::new(None),
         };
         proxy.command(&["seek", "3", "absolute"]).unwrap();
@@ -1718,6 +1786,7 @@ mod tests {
         let shared = Arc::new(Shared::default());
         let proxy = PlayerProxy {
             shared: shared.clone(),
+            worker: None,
             native: crate::av_engine::Native::new(None),
         };
         for n in 0..10_000 {
@@ -1740,6 +1809,7 @@ mod tests {
     fn optional_property_failures_are_quiet_without_suppressing_required_controls() {
         let proxy = PlayerProxy {
             shared: Arc::new(Shared::default()),
+            worker: None,
             native: crate::av_engine::Native::new(None),
         };
         proxy
