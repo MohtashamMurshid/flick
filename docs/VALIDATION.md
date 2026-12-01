@@ -13,6 +13,8 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 - On clean Fedora 44 and 45 x86_64 containers, `dnf install` resolved the system libraries. `rpm -V` passed, the launcher and icon were installed, and `flick --probe-disc-libraries` loaded libdvdnav and libbluray. `flick --smoke-test` decoded and sought in generated VP9 and H.264 clips with software rendering. `dnf remove` removed the executable, launcher, and icon.
 - On Fedora 44 x86_64 with Rust 1.99.0, `cargo fmt --all -- --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed (929 tests passed, 58 ignored). ShellCheck passed for both Linux packaging scripts, and actionlint passed for the changed workflows.
 - On Fedora 44, `gio launch` opened a local WebM through the installed desktop entry. Flick advertised the `flick` Wayland app ID and submitted its first video frame under headless Weston with Mesa software graphics. Playback on a physical GPU and audible output remain to be checked.
+- On Fedora 44 with GNOME 50, the old PNG in `hicolor/1024x1024/apps` resolved to a generic icon. GTK resolved the installed SVG from `hicolor/scalable/apps` at 24, 32, 64, 96, 128, and 256 pixels. The GNOME search result and dock displayed Flick's icon. The desktop entry's `StartupWMClass` matches the window class on X11.
+- On Ubuntu 26.04, `scripts/package-linux.sh` built the tarball and `.deb`. The packaged tarball and the installed `.deb` played the generated H.264 fixture. The installed desktop entry passed `desktop-file-validate` and used the shared SVG.
 
 ### README screenshot shows the translucent sidebar on 2026-12-02
 

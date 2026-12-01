@@ -29,7 +29,7 @@ with a media library, casting, and a phone remote.
 %install
 install -Dm755 "%{flick_binary}" "%{buildroot}%{_bindir}/flick"
 install -Dm644 "%{_sourcedir}/packaging/linux/flick.desktop" "%{buildroot}%{_datadir}/applications/flick.desktop"
-install -Dm644 "%{_sourcedir}/packaging/macos/Flick-icon-1024.png" "%{buildroot}%{_datadir}/icons/hicolor/1024x1024/apps/flick.png"
+install -Dm644 "%{_sourcedir}/packages/brand/flick-app-icon.svg" "%{buildroot}%{_datadir}/icons/hicolor/scalable/apps/flick.svg"
 install -Dm644 "%{_sourcedir}/LICENSE" "%{buildroot}%{_licensedir}/flick/LICENSE"
 install -m644 "%{_sourcedir}/THIRD_PARTY_NOTICES.md" "%{buildroot}%{_licensedir}/flick/"
 install -m644 "%{_sourcedir}/packages/brand/fonts/"*OFL.txt "%{buildroot}%{_licensedir}/flick/"
@@ -42,5 +42,5 @@ desktop-file-validate "%{buildroot}%{_datadir}/applications/flick.desktop"
 %files
 %{_bindir}/flick
 %{_datadir}/applications/flick.desktop
-%{_datadir}/icons/hicolor/1024x1024/apps/flick.png
+%{_datadir}/icons/hicolor/scalable/apps/flick.svg
 %license %{_licensedir}/flick/

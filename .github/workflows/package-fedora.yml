@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths: &rpm_paths
       - 'packaging/linux/**'
-      - 'packaging/macos/Flick-icon-1024.png'
+      - 'packages/brand/flick-app-icon.svg'
       - 'scripts/package-fedora.sh'
       - 'apps/desktop/src/playback.rs'
       - 'apps/desktop/src/dvd_nav.rs'
@@ -61,6 +61,7 @@ jobs:
       - name: Install the RPM and play a generated video
         run: |
           dnf -y install "$RUNNER_TEMP"/flick-rpm/flick-*.x86_64.rpm
+          test -s /usr/share/icons/hicolor/scalable/apps/flick.svg
           flick --probe-disc-libraries
           dnf -y install ffmpeg-free
           # Generate a fixture using Fedora's stock FFmpeg codecs.
