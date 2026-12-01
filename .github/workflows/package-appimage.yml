@@ -1,0 +1,101 @@
+name: Linux AppImage
+
+on:
+  push:
+    branches: [main]
+    paths: &appimage_paths
+      - 'packaging/linux/AppRun'
+      - 'packaging/linux/flick.desktop'
+      - 'packages/brand/flick-app-icon.svg'
+      - 'scripts/package-appimage.sh'
+      - 'scripts/check-appimage-desktop.sh'
+      - 'scripts/make-test-video.sh'
+      - 'apps/desktop/src/playback.rs'
+      - 'apps/desktop/src/dvd_nav.rs'
+      - 'apps/desktop/src/bluray_nav.rs'
+      - 'apps/desktop/src/smoke.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/package-appimage.yml'
+  pull_request:
+    paths: *appimage_paths
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    name: Package / Linux x86_64 AppImage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: ${{ inputs.commit != '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+
+      - name: Install build and packaging dependencies
+        run: |
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential pkg-config clang cmake libfontconfig-dev libwayland-dev \
+            libx11-xcb-dev libxkbcommon-x11-dev libssl-dev libvulkan1 libmpv2 libdvdnav4 \
+            libbluray2 ffmpeg curl file desktop-file-utils squashfs-tools shellcheck
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+
+      - name: Build and verify the release files
+        run: |
+          shellcheck scripts/package-appimage.sh scripts/check-appimage-desktop.sh packaging/linux/AppRun
+          scripts/package-appimage.sh "$RUNNER_TEMP/appimage"
+          cd "$RUNNER_TEMP/appimage"
+          sha256sum -c Flick-x86_64.AppImage.sha256
+
+      - name: Play a generated video in clean Ubuntu and Fedora containers
+        run: |
+          scripts/make-test-video.sh "$RUNNER_TEMP/appimage-test.mp4"
+          mounts=(
+            -v "$RUNNER_TEMP/appimage/Flick-x86_64.AppImage:/flick.AppImage:ro"
+            -v "$RUNNER_TEMP/appimage-test.mp4:/clip.mp4:ro"
+            -e APPIMAGE_EXTRACT_AND_RUN=1 -e FLICK_AUDIO=null
+          )
+          docker run --rm "${mounts[@]}" ubuntu:24.04 bash -ec '
+            apt-get update
+            apt-get install -y --no-install-recommends libxcb1 libxkbcommon-x11-0 libfontconfig1 \
+              libwayland-client0 libwayland-cursor0 libegl1 libgl1 libvulkan1 \
+              libasound2t64 libpipewire-0.3-0t64 libharfbuzz0b libusb-1.0-0 \
+              libva2 libva-drm2 libva-wayland2 libva-x11-2 libvdpau1
+            if dpkg-query --status libmpv2 >/dev/null 2>&1; then exit 1; fi
+            /flick.AppImage --probe-disc-libraries
+            /flick.AppImage --smoke-test /clip.mp4
+          '
+          docker run --rm "${mounts[@]}" \
+            -v "$PWD/scripts/check-appimage-desktop.sh:/check-desktop.sh:ro" fedora:44 bash -ec '
+            dnf -y --setopt=install_weak_deps=False install libxcb libxkbcommon-x11 fontconfig \
+              libwayland-client libwayland-cursor libglvnd-egl libglvnd-glx vulkan-loader \
+              alsa-lib pipewire-libs harfbuzz libusb1 libva libvdpau \
+              weston weston-libs mesa-libEGL mesa-dri-drivers mesa-vulkan-drivers dbus-daemon
+            if rpm -q mpv-libs >/dev/null 2>&1; then exit 1; fi
+            /flick.AppImage --probe-disc-libraries
+            /flick.AppImage --smoke-test /clip.mp4
+            dbus-run-session -- bash /check-desktop.sh /flick.AppImage /clip.mp4
+          '
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.commit != '' && 'release-appimage' || 'flick-appimage' }}
+          path: ${{ runner.temp }}/appimage/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

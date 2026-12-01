@@ -83,6 +83,12 @@ The macOS job first checks that no tag exists for the version in `Cargo.toml` an
 
 **If a release run fails**, nothing is tagged or published, but the new version is already on `main`. To retry a failure that wasn't caused by the code, such as a Homebrew outage, use **Re-run failed jobs** on that run. If the code needs a fix, merge the fix in a normal pull request, then go to **Actions → Release → Run workflow** on `main`. That builds `main` and publishes the version in `Cargo.toml` with its changelog section. A changeset in the fix goes into the next release.
 
+## Linux AppImage
+
+The AppImage job runs `scripts/package-appimage.sh` on Ubuntu 24.04 x86_64. It packages libmpv, FFmpeg, and the DVD and Blu-ray libraries with Flick. It uses the host graphics and audio libraries. The job tests playback on fresh Ubuntu and Fedora containers and opens a window on virtual Wayland before attaching `Flick-x86_64.AppImage`, its `.sha256`, and its `.sources.tar` to the release. The source archive carries the exact Ubuntu source packages for the bundled libraries and the AppImage runtime sources. GitHub also attaches the Flick source for the release tag.
+
+For a local build, add `libmpv2 libdvdnav4 libbluray2 ffmpeg curl file desktop-file-utils squashfs-tools` to the [desktop build prerequisites](VALIDATION.md#native-build-prerequisites). Enable `deb-src` in the Ubuntu APT sources and refresh the package index. Run `scripts/package-appimage.sh` to put the AppImage, source archive, and checksum in `target/package-appimage/`.
+
 ## Signing and notarization
 
 Releases are signed ad hoc, so macOS blocks their first launch. [Distributing without a Developer ID](PACKAGING.md#distributing-without-a-developer-id) explains what users see, the ways around it, and what changes with an Apple Developer account. When the `MACOS_*` secrets in [Packaging](PACKAGING.md#continuous-integration) are set, `release.yml` signs with the Developer ID and notarizes instead, with no other change.

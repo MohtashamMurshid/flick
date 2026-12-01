@@ -403,9 +403,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  appimage:
+    name: Linux AppImage
+    needs: macos
+    if: needs.macos.result == 'success'
+    uses: ./.github/workflows/package-appimage.yml
+    with:
+      commit: ${{ needs.macos.outputs.commit }}
+
   publish:
     name: Tag and publish the GitHub release
-    needs: [macos, windows, linux, android]
+    needs: [macos, windows, linux, android, appimage]
     # The Apple-silicon DMG is required; the other platforms join when built.
     if: always() && needs.macos.result == 'success'
     runs-on: ubuntu-latest

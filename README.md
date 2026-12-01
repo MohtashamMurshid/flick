@@ -42,6 +42,15 @@ Or download the DMG for [Apple silicon](https://github.com/MohtashamMurshid/flic
 
 On Windows, download the [zip](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Windows-x86_64.zip), unzip it, and run `flick.exe`; libmpv is inside. On Debian or Ubuntu, install the [.deb](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Linux-amd64.deb) (`sudo apt install ./Flick-Linux-amd64.deb`); elsewhere, the [tarball](https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-Linux-x86_64.tar.gz) runs with the system's libmpv. Intel, Windows, and Linux builds are published from release 0.2 on; on Windows and on Linux under X11, video is drawn in software, which costs more power than on a Mac. On Wayland, Flick draws it on the GPU, a new path so far checked only in CI.
 
+On Linux x86_64, download `Flick-x86_64.AppImage` from the [latest release](https://github.com/MohtashamMurshid/flick/releases/latest) when available. It is built on Ubuntu 24.04 and includes libmpv and FFmpeg.
+
+```sh
+chmod +x Flick-x86_64.AppImage
+./Flick-x86_64.AppImage
+```
+
+If FUSE is unavailable, run `./Flick-x86_64.AppImage --appimage-extract-and-run`.
+
 ## Build from source
 
 1. Install [Rust](https://rust-lang.org/tools/install/) and libmpv: `brew install mpv` (and full Xcode) on macOS, `sudo apt-get install libmpv2` on Ubuntu, or an mpv DLL beside `flick.exe` on Windows. [Other prerequisites](docs/VALIDATION.md#native-build-prerequisites).
