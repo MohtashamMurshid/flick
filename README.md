@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img alt="Flick's library in the macOS style, dark mode" src="docs/screenshots/release/mac-dark-home.png" width="860">
+  <img alt="Flick's library in the macOS style, dark mode, with the desktop showing through the translucent sidebar" src="docs/screenshots/release/mac-dark-home.png" width="900">
 </p>
 
 ## What it does
