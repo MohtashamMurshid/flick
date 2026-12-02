@@ -39,6 +39,12 @@ The first 0.1.3 release run (Actions run 46691470543) failed in both macOS jobs 
 - **Fix:** the four lock entries are at 0.1.3 and the four crates are in `knope.toml`'s `versioned_files`. `scripts/check-knope-crates.sh` fails when a workspace crate is missing there, and CI's Linux crates job runs it.
 - **Checked on the Mac mini:** the script failed on main before the fix, naming exactly those four crates, and passed after it. `cargo metadata --locked` failed on main and passed after the fix.
 
+### Linux desktop color scheme on 2026-12-01
+
+- On Fedora 44 with the GNOME desktop portal, opening Flick with the system set to dark mode reproduced a `RefCell already borrowed` panic during the first appearance notification. The same backtrace occurred on Wayland in GNOME 50 and in the X11 backend under Xvfb with the same portal session.
+- The rebuilt desktop app opened to first-time setup in both backends. Changing GNOME's `org.gnome.desktop.interface color-scheme` from `prefer-dark` to `prefer-light` updated the window and kept it open. Switching back to dark on Wayland also updated the window. The session used Mesa software graphics.
+- `cargo fmt --all -- --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed on Fedora 44 with Rust 1.99.0 (929 passed, 58 ignored).
+
 ### macOS sidebar shows the desktop through it on 2026-11-30
 
 Requested by the user: the macOS style's sidebar didn't look like Liquid Glass. The approved plan was to show the blurred desktop through the sidebar, as Finder does, and keep everything else opaque.
