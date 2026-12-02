@@ -187,7 +187,8 @@ fun PlayerScreen(
                     .padding(top = 16.dp),
             )
             AnimatedVisibility(
-                visible = controlsVisible || menuOpen || session.error != null,
+                // A hold hides the bar with the controls, even if they were already hidden, for the 2× pill.
+                visible = (controlsVisible || menuOpen || session.error != null) && !session.speedHeld,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter),

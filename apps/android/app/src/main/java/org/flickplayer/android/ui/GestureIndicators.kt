@@ -41,13 +41,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -128,8 +128,8 @@ private fun SeekArc(feedback: SeekFeedback, animate: Boolean) {
                 .clearAndSetSemantics {
                     contentDescription = description
                     liveRegion = LiveRegionMode.Polite
-                }
-                .testTag("seek-indicator"),
+                    testTag = "seek-indicator"
+                },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -205,8 +205,10 @@ fun SpeedHoldPill(visible: Boolean, modifier: Modifier = Modifier) {
             Modifier
                 .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(percent = 50))
                 .padding(horizontal = 14.dp, vertical = 6.dp)
-                .clearAndSetSemantics { contentDescription = description }
-                .testTag("speed-hold"),
+                .clearAndSetSemantics {
+                    contentDescription = description
+                    testTag = "speed-hold"
+                },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
