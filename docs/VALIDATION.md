@@ -81,6 +81,7 @@ All checks ran on the Mac mini: macOS 27.2, Xcode 27.2 (27B52), and the iOS 27.2
   - holds the middle for 6 s while playing (13 s of video), then plays 4 s more (18 s).
   Positions come from AVKit's elapsed time, read from an accessibility snapshot.
 - `testVoiceOverOffersSeekActionsOnTheVideo` turns VoiceOver on with Xcode 27's `XCUIVoiceOverService` and moves to the video. VoiceOver said "Video Double tap to toggle controls Actions available". A temporary probe, since removed, found SwiftUI had put both actions on `AVPlayerView`, and VoiceOver offers them on the Video element inside it.
+- CI's iPhone job uses Xcode 26.6, whose SDK has no `XCUIDevice.voiceOverService`, so the first CI run of this branch failed to build the UI tests. The test is now guarded by `#if compiler(>=6.4)`, and an older Xcode compiles it as a skip. `xcodebuild build-for-testing` of the `FlickPlayback` scheme still passed with Xcode 27.2 on the Mac mini.
 - An earlier version of the gesture test sent the same kinds of taps with the real 1-second window. It passed 6 runs on the iPhone. On the iPad, XCUITest sometimes waited for SpringBoard to go idle before each call, which left about a second between separate tap calls. The third tap of a run then fell outside the window, and that run failed with "20 seconds".
 - With `FLICK_SEEK_RUN_MS=3000`, both new tests passed twice in a row on the iPad and once more in the final iPhone suite.
 

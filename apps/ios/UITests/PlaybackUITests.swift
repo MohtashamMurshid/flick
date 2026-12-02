@@ -240,6 +240,9 @@ final class PlaybackUITests: XCTestCase {
 
     /// VoiceOver offers the side seeks as actions on the video.
     @MainActor func testVoiceOverOffersSeekActionsOnTheVideo() throws {
+        // XCUIDevice.voiceOverService comes with Xcode 27's SDK. CI's older
+        // Xcode compiles this test as a skip instead of failing the build.
+        #if compiler(>=6.4)
         guard #available(iOS 27.0, *) else { throw XCTSkip("XCUIVoiceOverService needs iOS 27") }
         let app = silentApp()
         app.launch()
@@ -262,6 +265,9 @@ final class PlaybackUITests: XCTestCase {
         }
         let video = try XCTUnwrap(spoken.last { $0.hasPrefix("Video") }, "VoiceOver never reached the video: \(spoken)")
         XCTAssertTrue(video.contains("Actions available"), video)
+        #else
+        throw XCTSkip("XCUIVoiceOverService needs Xcode 27's SDK")
+        #endif
     }
 
     /// The app mutes its player under the null audio device, as desktop tests do.
