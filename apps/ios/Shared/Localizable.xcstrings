@@ -1,12 +1,32 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%lld seconds": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld seconds"
+          }
+        }
+      }
+    },
     "1080p High": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "1080p High"
+          }
+        }
+      }
+    },
+    "2×": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2×"
           }
         }
       }
@@ -467,6 +487,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Server subtitles"
+          }
+        }
+      }
+    },
+    "Skip Back 10 Seconds": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip Back 10 Seconds"
+          }
+        }
+      }
+    },
+    "Skip Forward 10 Seconds": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip Forward 10 Seconds"
           }
         }
       }

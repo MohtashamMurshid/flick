@@ -38,6 +38,87 @@ What changed:
   - `settings.json` kept `"speed": 1.25` after every hold.
 - **Not done:** no real keyboard, mouse, or person; the screen was locked, so the window was never active and focus loss could not be triggered (it is covered only by the unit test and code reading). Casting, DVD and Blu-ray menus, the puzzle, an open panel with a held click, double-click fullscreen, a hold at 2× or faster, reduced motion, and VoiceOver were not exercised. The pill's fade-out was not seen, only its shown state in stills. The old build was not run side by side to show presses being lost before the change. Windows and Linux were not built or run.
 
+### Double-tap seeking, hold for 2×, and a delayed opening indicator on iPhone and iPad on 2026-12-02
+
+Requested by the user: YouTube-style touch behaviors in the iPhone and iPad app. Branch `worktree-agent-a09695e8135cf6591`, from `main` at `7bd4667`. tvOS is unchanged.
+
+What changed, in `apps/ios/Flick` only, apart from making `PlaybackSession.duration` readable:
+- **Double-tap a side.** The outer 35% of the player on each side seeks −10 or +10 seconds with an exact seek, clamped to 0 and the duration. Further taps on that side within 1 second of the last one each add 10 seconds. A tap on the other side starts a run that way. The indicator is a soft arc over that side of the video with a ripple from the tap, three chevrons, and "10 seconds", "20 seconds", and so on. It sits under AVKit's controls, with the label below the middle, clear of AVKit's skip buttons. Reduce Motion drops the ripple, the chevron sweep, and the number animation, and keeps the fades.
+- **Hold for 2×.** A long press (0.5 s) on a playing video sets `player.rate` to 2 without touching `defaultRate`, which the system's speed menu owns. A "2×" pill shows at the top center of the video. Release or cancel restores the exact earlier rate, unless something else, such as a pause or the end of the video, changed the rate meanwhile. A paused video ignores the press, which leaves AVKit's Live Text on the paused frame alone.
+- **How it coexists with AVPlayerViewController.** Three recognizers (double tap, a single tap that is active only during a run, and the long press) are added to the view that carries AVKit's own controls tap: the nearest ancestor of `contentOverlayView` with a tap recognizer whose delegate is the controller. They're attached again whenever the overlay moves to a window. Their delegate:
+  - refuses touches on any `UIControl`, so AVKit's buttons and timeline never reach them;
+  - gives the tap recognizers only touches in the side regions;
+  - through `shouldBeRequiredToFailBy`, makes every other non-control tap recognizer in that view wait for them to fail.
+  So a lone tap on a side toggles the controls once the double tap fails, a lone tap in the middle toggles them at once, and the middle's double tap stays with the system.
+- **Picture in Picture.** The delegate's PiP callbacks switch everything off and end any hold or run.
+- **VoiceOver.** The player has **Skip Back 10 Seconds** and **Skip Forward 10 Seconds** accessibility actions that use the same seek.
+- **Opening indicator.** "Opening video…" shows once loading has lasted 300 ms and then stays at least 400 ms, like the desktop's `OPEN_DELAY` and `LOADING_MIN`. `OpeningDelay` follows `motion::Delayed`.
+- **Test hook.** `FLICK_SEEK_RUN_MS` in the launch environment lengthens the run window. Only the gesture UI test sets it, to 3000.
+
+All checks ran on the Mac mini: macOS 27.2, Xcode 27.2 (27B52), and the iOS 27.2 Simulator runtime (24B8117). They used a disposable iPhone 18 Pro simulator and a disposable iPad Pro 11-inch (M5) simulator, both created for this work and deleted afterward.
+
+**Unit tests**
+- `xcodebuild test -scheme Flick` on the iPhone simulator passed 15 tests: the 7 existing tests and 8 new ones in `PlayerGestureTests`. They were run again after the last code change.
+- The new tests cover the 35% side regions, adding up taps from the run's target rather than the player's position, the other side starting a new count, clamping at 0 and at the duration, the hold's exact restore, ignoring a paused video, leaving a rate that changed meanwhile, and the opening indicator's 300 ms delay, 400 ms minimum, and reopening while shown.
+- The test file is `#if os(iOS)`, so `FlickTVTests` compiles without it.
+
+**Builds**
+- From clean DerivedData, `Flick` built for `generic/platform=iOS Simulator` and `FlickTV` built for `generic/platform=tvOS Simulator`, both after the last code change. `FlickTV` `build-for-testing` also compiled `FlickTVTests`.
+- There were no compiler warnings. The only notice was appintentsmetadataprocessor's "no AppIntents.framework dependency".
+- Nothing ran on tvOS, because this Mac has no tvOS Simulator runtime.
+
+**UI tests (XCUITest, synthesized touches on simulators)**
+- `FlickPlayback` passed all 4 tests on a fresh iPhone install after the last code change: the 2 existing tests and 2 new ones.
+- Setup: the generated 24-second testsrc2 film from the README was copied into `Documents/Videos`. flick-serve listened on `127.0.0.1` over the same generated media, without `--allow-downloads`, and FFmpeg chose `h264_videotoolbox`. flick-serve was an APFS clone of a 2026-11-30 debug build from a sibling worktree. That build was made from the split `crates/flick-remote`, and its `crates/flick-remote/src` and `apps/serve/src` match this branch file for file.
+- `testSideTapsSeekAndHoldingPlaysFaster` does the following:
+  - double-taps the left side while playing with the controls hidden;
+  - pauses, then sends a double tap and two more taps on the left ("30 seconds", position 0:00);
+  - double-taps the right ("10 seconds", 0:10, controls still shown);
+  - double-taps the middle (no seek);
+  - single-taps a side twice (the controls hide and show, no seek);
+  - uses AVKit's Skip Forward and Skip Backward, which sit inside the side regions (0:20, then 0:10);
+  - sends a double tap and one more tap on the left ("20 seconds", 0:00);
+  - holds the middle for 6 s while playing (13 s of video), then plays 4 s more (18 s).
+  Positions come from AVKit's elapsed time, read from an accessibility snapshot.
+- `testVoiceOverOffersSeekActionsOnTheVideo` turns VoiceOver on with Xcode 27's `XCUIVoiceOverService` and moves to the video. VoiceOver said "Video Double tap to toggle controls Actions available". A temporary probe, since removed, found SwiftUI had put both actions on `AVPlayerView`, and VoiceOver offers them on the Video element inside it.
+- An earlier version of the gesture test sent the same kinds of taps with the real 1-second window. It passed 6 runs on the iPhone. On the iPad, XCUITest sometimes waited for SpringBoard to go idle before each call, which left about a second between separate tap calls. The third tap of a run then fell outside the window, and that run failed with "20 seconds".
+- With `FLICK_SEEK_RUN_MS=3000`, both new tests passed twice in a row on the iPad and once more in the final iPhone suite.
+
+**Playback in the simulator, measured from captures**
+- During the final iPhone run, `xcrun simctl io screenshot` captured the display about every 0.4 s. Vision read testsrc2's burned-in timestamp from each frame.
+- **Hold:** playback ran at 2.003× from 1.0 s to 5.6 s into the 6-second press (2.733 to 11.933 s of video in 4.59 s). After release it ran at 1.003× (13.000 to 17.533 s in 4.52 s). An earlier run measured 2.011× and 1.008×.
+- **Seeks while paused**, as frame times:
+  - 12.100 to 0.000 after a double tap and two taps on the left;
+  - 10.000 after a double tap on the right;
+  - still 10.000 after the double tap in the middle and the two single side taps;
+  - 20.000 after Skip Forward, and 10.000 after Skip Backward;
+  - 0.000 after a double tap and one tap on the left.
+  In another run, a paused frame at 2.967 became 12.967 after a right double tap, exactly 300 frames later.
+- **Seek while playing:** 17.2 became 7.3 after a left double tap.
+- **Tap timing:** a temporary log on AVKit's controls tap, since removed, showed it firing 0.43 s after touch-down for a single tap on a side and 0.07 to 0.09 s for one in the middle. This shows the middle isn't delayed.
+- **Hold release:** the controls didn't come back when the hold ended.
+- **Inspected captures:**
+  - the indicator over the paused video with AVKit's controls up, on iPhone and iPad, with its label below the skip buttons;
+  - the indicator while playing with the controls hidden ("30 seconds" with the arc, ripple, and chevrons);
+  - the "2×" pill at the top center during the hold, fading out on release;
+  - the SRT sidecar caption, still drawn over the video at Original and 480p;
+  - local resume at 0:11.
+- **Opening indicator:** "Opening video…" appeared in 2 consecutive captures, 0.53 s and 0.91 s after switching to 480p. It wasn't in the capture at 0.16 s and was gone by 1.34 s. It never appeared while the local film opened. The captures are 0.4 s apart, so this agrees with the 300 ms delay and 400 ms minimum but doesn't measure them; the unit test does.
+- **Landscape:** an exploratory run on an earlier build with the same recognizers turned the iPhone to landscape. A left double tap in the inline player went from 0:21 to 0:11.
+
+**Found, not fixed (already on `main`)**
+- AVKit's full-screen button empties the player. Full screen covers `PlayerScreen`, SwiftUI calls its `onDisappear`, and that closes the session, which a temporary log confirmed. So the full-screen player has no item and shows black.
+- The same black screen appeared in an exploration run with `main`'s code before this change. The gestures have therefore not been tried in AVKit's full screen.
+
+**Not run or not verified**
+- No physical iPhone or iPad, and no human touches. Every gesture was synthesized by XCUITest in a simulator.
+- Picture in Picture wasn't started, so the switch-off path is untested.
+- Reduce Motion wasn't turned on.
+- No VoiceOver action was activated, because XCUITest can't pick a custom action.
+- Gestures weren't tried on a remote video (Original or HLS), in iPad landscape, or in AVKit's full screen, which is blocked by the bug above.
+- A long press on a paused video, and restoring a rate other than 1× set from the system's speed menu, are covered by unit tests only.
+- CI hasn't run this branch.
+
 ### README screenshot shows the translucent sidebar on 2026-12-02
 
 Requested by the user: the README's picture should show the new glass look from #38. `docs/screenshots/release/mac-dark-home.png` was captured again from `main` at `c19e4df`.

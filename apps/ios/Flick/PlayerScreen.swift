@@ -5,9 +5,14 @@ struct PlayerScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var session: PlaybackSession
+    @State private var gestures: PlayerGestureModel
+    @State private var opening = OpeningDelay()
+    @State private var showOpening = false
 
     init(request: PlaybackRequest) {
-        _session = State(initialValue: PlaybackSession(request: request))
+        let session = PlaybackSession(request: request)
+        _session = State(initialValue: session)
+        _gestures = State(initialValue: PlayerGestureModel(session: session))
     }
 
     var body: some View {
@@ -63,7 +68,15 @@ struct PlayerScreen: View {
                     .accessibilityIdentifier("close-player")
             }
             .padding()
-            NativePlayer(player: session.player, caption: session.caption)
+            NativePlayer(player: session.player, caption: session.caption, gestures: gestures)
+                // VoiceOver reaches the side seeks through the video's
+                // actions. SwiftUI lists the outer action first.
+                .accessibilityAction(named: Text("Skip Forward 10 Seconds")) {
+                    gestures.seek(.forward, at: nil)
+                }
+                .accessibilityAction(named: Text("Skip Back 10 Seconds")) {
+                    gestures.seek(.backward, at: nil)
+                }
                 .overlay {
                     if let error = session.error {
                         ContentUnavailableView {
@@ -73,7 +86,7 @@ struct PlayerScreen: View {
                         }
                         .background(.black)
                         .accessibilityIdentifier("playback-error")
-                    } else if session.loading {
+                    } else if showOpening {
                         ProgressView("Opening video…")
                             .accessibilityIdentifier("opening-video")
                             .padding()
@@ -86,10 +99,15 @@ struct PlayerScreen: View {
         .background(.black)
         .preferredColorScheme(.dark)
         .task(id: session.quality) { await session.open() }
+        .task(id: session.loading) { await followLoading() }
         .onChange(of: scenePhase) {
             if scenePhase != .active { session.checkpoint(force: true) }
         }
-        .onDisappear { session.close() }
+        .onDisappear {
+            gestures.endHold()
+            gestures.endRun()
+            session.close()
+        }
         .alert("Subtitles unavailable", isPresented: Binding(
             get: { session.subtitleError != nil },
             set: { if !$0 { session.subtitleError = nil } }
@@ -97,6 +115,17 @@ struct PlayerScreen: View {
             Button("OK") { session.subtitleError = nil }
         } message: {
             Text(session.subtitleError ?? "")
+        }
+    }
+
+    /// Shows "Opening video…" only once opening has taken a while, and keeps
+    /// it up long enough to read.
+    private func followLoading() async {
+        let busy = session.loading
+        while !Task.isCancelled {
+            showOpening = opening.update(busy: busy, now: .now)
+            guard let next = opening.nextChange else { return }
+            try? await Task.sleep(until: next, clock: .continuous)
         }
     }
 
@@ -109,11 +138,46 @@ struct PlayerScreen: View {
     }
 }
 
+/// "Opening video…" waits until opening has lasted `showAfter`, so a video
+/// that opens at once never flashes it. Once shown, it stays at least
+/// `minimumShown`, so it doesn't flicker. These match the desktop player's
+/// `OPEN_DELAY` and `LOADING_MIN`.
+struct OpeningDelay: Equatable {
+    static let showAfter: Duration = .milliseconds(300)
+    static let minimumShown: Duration = .milliseconds(400)
+
+    private var started: ContinuousClock.Instant?
+    private var shown: ContinuousClock.Instant?
+
+    /// Feeds the current state and returns whether to show the indicator.
+    mutating func update(busy: Bool, now: ContinuousClock.Instant) -> Bool {
+        if busy {
+            let started = self.started ?? now
+            self.started = started
+            if shown == nil, now - started >= Self.showAfter { shown = now }
+        } else {
+            started = nil
+            if let shown, now - shown >= Self.minimumShown { self.shown = nil }
+        }
+        return shown != nil
+    }
+
+    /// When the answer next changes by time alone: the end of the delay while
+    /// opening runs unseen, or the end of the minimum once it's over but
+    /// still shown.
+    var nextChange: ContinuousClock.Instant? {
+        if let started, shown == nil { return started + Self.showAfter }
+        if let shown, started == nil { return shown + Self.minimumShown }
+        return nil
+    }
+}
+
 private struct NativePlayer: UIViewControllerRepresentable {
     let player: AVPlayer
     let caption: String?
+    let gestures: PlayerGestureModel
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(gestures: gestures) }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
@@ -122,6 +186,15 @@ private struct NativePlayer: UIViewControllerRepresentable {
         controller.canStartPictureInPictureAutomaticallyFromInline = true
         controller.delegate = context.coordinator
         if let overlay = controller.contentOverlayView {
+            let gestureOverlay = PlayerGestureOverlayView(model: gestures)
+            gestureOverlay.frame = overlay.bounds
+            gestureOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            overlay.insertSubview(gestureOverlay, at: 0)
+            let recognizers = context.coordinator.recognizers
+            gestureOverlay.movedToWindow = { [weak controller] view in
+                guard let controller else { return }
+                recognizers.attach(to: controller, overlay: view)
+            }
             let label = context.coordinator.label
             label.translatesAutoresizingMaskIntoConstraints = false
             overlay.addSubview(label)
@@ -150,7 +223,15 @@ private struct NativePlayer: UIViewControllerRepresentable {
     }
 
     final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+        let gestures: PlayerGestureModel
+        let recognizers: PlayerGestureRecognizers
         var videoBounds: NSKeyValueObservation?
+
+        @MainActor init(gestures: PlayerGestureModel) {
+            self.gestures = gestures
+            recognizers = PlayerGestureRecognizers(model: gestures)
+        }
+
         let label: UILabel = {
             let label = UILabel()
             label.numberOfLines = 0
@@ -164,6 +245,21 @@ private struct NativePlayer: UIViewControllerRepresentable {
             label.isHidden = true
             return label
         }()
+
+        func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            MainActor.assumeIsolated { gestures.setPictureInPicture(true) }
+        }
+
+        func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            MainActor.assumeIsolated { gestures.setPictureInPicture(false) }
+        }
+
+        func playerViewController(
+            _ playerViewController: AVPlayerViewController,
+            failedToStartPictureInPictureWithError error: any Error
+        ) {
+            MainActor.assumeIsolated { gestures.setPictureInPicture(false) }
+        }
 
         func playerViewControllerShouldAutomaticallyDismissAtPictureInPictureStart(
             _ playerViewController: AVPlayerViewController
