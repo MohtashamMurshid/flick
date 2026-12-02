@@ -2,6 +2,44 @@
 
 Every release of Flick, newest first. Each section is written from the changesets merged since the release before it; [Releasing](docs/RELEASING.md) explains how.
 
+## 0.1.4 (2026-12-02)
+
+### Features
+
+#### Android: double-tap to seek and touch and hold for 2×, as on YouTube
+
+- Double-tap the left or right side of the video to go back or forward 10 seconds. Keep tapping that side to add 10 seconds per tap. An arc on that side shows the total.
+- Touch and hold the video to play at 2× until you let go. A paused video plays while you hold and pauses again when you let go. Your chosen speed comes back afterwards.
+- A single tap still shows or hides the controls. A tap on either side now waits a moment to check for a second tap.
+- TalkBack users can go back or forward 10 seconds from the video's actions menu.
+- "Opening video…" and the buffering spinner appear only after 300 ms, then stay at least 400 ms, so quick loads no longer flash them.
+- The gestures are off in Picture in Picture. With Remove animations on, the arc, arrows, and 2× label appear and disappear without motion.
+
+#### Hold to play at 2×, volume on every step, and seeks that add up
+
+- Holding Space (or whatever key plays and pauses), or holding the mouse button on the video, plays at 2× until you let go, then goes back to the speed you had. A "2×" badge shows at the top of the video while it lasts. A quick press still pauses, a click still does what it did, and dragging doesn't count as holding. The faster speed is never remembered for next time.
+- ↑ and ↓ now show the volume on every step, not only above 100%, and muting shows "Muted". Screen readers still hear the level once.
+- Pressing ← or → several times in a row now moves by all of the presses, even before the video catches up, and shows the total, such as "+30 s · 12:34".
+
+#### Install Flick on Fedora with DNF
+
+The x86_64 RPM adds Flick to the application menu and uses Fedora's system libraries.
+
+#### Double-tap to skip and hold for 2× on iPhone and iPad
+
+- Double-tap the left or right side of the video to go back or forward 10 seconds. Keep tapping the same side to add 10 seconds each time. A soft arc on that side shows "10 seconds", "20 seconds", and so on.
+- While a video plays, press and hold it to watch at 2×. A "2×" label shows at the top while you hold, and the speed goes back to what it was when you let go.
+- A single tap still shows and hides the controls. The middle of the video and the player's own buttons work as before. None of this applies in Picture in Picture.
+- With VoiceOver, the video offers Skip Back 10 Seconds and Skip Forward 10 Seconds as actions.
+- With Reduce Motion on, the side indicator fades in and out without the ripple or moving arrows.
+- The player's full-screen button no longer leaves a black screen. The video keeps playing in full screen with its speed, captions, and the new gestures, and goes on playing when you leave full screen.
+- "Opening video…" appears only once opening has taken 0.3 seconds, and then stays at least 0.4 seconds, so a video that opens quickly no longer flashes it.
+
+### Fixes
+
+- Keep Flick open when the Linux desktop changes its color scheme
+- Wait for playback cleanup before exiting Flick
+
 ## 0.1.3 (2026-12-01)
 
 ### Features
