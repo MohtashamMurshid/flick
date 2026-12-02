@@ -6,6 +6,38 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Desktop hold for 2×, volume on every step, and seeks that add up on 2026-12-02
+
+Requested by the user, as three items from a YouTube-style player checklist. Desktop only (`apps/desktop`); Android and iOS were done separately.
+
+What changed:
+- **Hold for 2×:** holding the key bound to Play / pause (Space by default) or the primary button on the video plays at 2× after 350 ms (`player_input::HOLD_DELAY`), and letting go puts the exact earlier speed back. While playing, a tap pauses on release; while paused, at 2× or faster, while casting, and for ⌘ or Super combinations it acts on the key press, as before. Key repeats of Play / pause are swallowed, so holding never flickers. A pointer that moves more than 4 px first is a drag, not a hold. Presses on a disc menu, the puzzle, an open panel, or the title bar and control bar while they show never start one, and a double-click's second press doesn't either. Letting go of a pointer hold isn't a click. The hold ends and the speed comes back when the window loses focus, another file opens, playback stops, the library is shown, or casting takes over. Choosing a speed during a hold keeps that speed. Settings never save 2× (`persist` stores the speed from before the hold). A "2× ▷▷" pill shows where the toast goes, at once, and fades out over 120 ms (`NOTICE_OUT`), or at once with reduced motion; the toast moves below it while it shows.
+- **Volume:** ↑, ↓, and scroll-wheel volume show "Volume N%" every time, and "Volume N% · Muted" while muted. Mute shows "Muted", and unmute shows the level. Mute now sets `mute` instead of cycling it, so quick presses see their own result. A TV that keeps its own volume still says "Change the volume on the TV". These toasts are marked quiet, so screen readers hear only the settled level, once, from `announce` (scroll volume used to be spoken twice).
+- **Seeks:** ←, →, the bar's back and forward buttons, the timeline's screen-reader increment and decrement, and the jump keys build on the pending target for 1 s after the last press, and show the run's total and target, such as "+30 s · 0:49". Screen readers hear that toast, except after moving the timeline slider, whose new value they already hear. Any other seek (scrubbing, a percent key, scroll seeking, chapters, frame steps) or a new file starts a new run. The default step (10 s) and every default shortcut are unchanged.
+- No new interface strings: the messages reuse "Volume {0}%", "Muted", and "{0} s", so every catalog still covers the source.
+
+**Backend and unit checks** (Mac mini, macOS 27.2, on the final code, after the timeline slider change):
+- `cargo fmt -p flick -- --check` passed.
+- `cargo clippy -p flick --features runtime-shaders --all-targets -- -D warnings` passed.
+- `cargo test -p flick --features runtime-shaders` passed: 664 desktop unit tests, 66 ignored (real-playback tests that need `--ignored`). 14 are new:
+  - `player_input::tests`: a tap toggles pause and never changes speed; a hold restores the exact speed and saves the earlier one; a stale timer can't engage a newer press; a second press leaves a running hold alone; losing focus ends a hold and the late release does nothing; a drag is not a hold; a quick click stays a click and a held one is swallowed; choosing a speed during a hold keeps it; quick seeks build on the pending target; a pause between seeks starts a new run; a run counts only what it moved at either end; totals read as signed seconds; every volume step and mute has a message.
+  - `announce::tests::a_volume_message_on_screen_is_spoken_once_not_twice`.
+- Other workspace crates were not run; nothing outside `apps/desktop` changed.
+
+**Desktop build:** `cargo build -p flick --features runtime-shaders --bin flick` (debug, runtime shaders, not a shipping build).
+
+**Interactive playback** (real libmpv and AVFoundation, driven by a temporary driver on the locked screen, on the first commit, `3a3c4f1`; the later code change only keeps the timeline slider's seek toast from being spoken):
+- Throwaway profiles in `/private/tmp/flick-hold-acfead`, macOS style, dark scheme, saved speed 1.25× and volume 60, `FLICK_AUDIO=null`, an 1100×740 window at 1×. The clip was `Flick Test 1080p.mp4` (90 s), opened from the command line. libmpv was Homebrew's mpv 0.42.0_1 (`FLICK_ENGINE=mpv`); without it the clip played through AVFoundation, as the log said for each run.
+- A temporary, uncommitted driver in `ui.rs` sent synthesized `keyDown:`/`keyUp:` NSEvents (Space, arrows, M, and `isARepeat` Space repeats) and `mouseDown:`/`mouseDragged:`/`mouseUp:` NSEvents to GPUI's view, so the real key, key-up, mouse, and click handlers ran. It logged the player snapshot and the saved settings after `persist`, and forced frames. It was removed afterwards (`git diff HEAD` has no `SHOT` lines).
+- Seen on both engines:
+  - Space held 600–750 ms, with repeats: speed 2, the pill at the top center, the bar's speed button at "2×", playback not paused, saved speed 1.25. Released: speed 1.25 (on AVFoundation still playing; on libmpv the 2× hold had reached the clip's end, which pauses it).
+  - Space tapped (90 ms) while playing: paused on release, not on press. Tapped while paused: playing already at the press.
+  - Mouse held 650 ms on the video: speed 2 and the pill (on AVFoundation with an earlier "Volume 50%" toast drawn below the pill, not under it). Released: speed 1.25. On AVFoundation, a press dragged 12 px and held 600 ms stayed at 1.25.
+  - On AVFoundation, ↓ twice: "Volume 50%" (from 60). M: "Muted"; M again: "Volume 50%". ← three times 40 ms apart: "−30 s · 0:39", from 69.95 s to 39.95 s.
+  - On libmpv, → three times 30 ms apart: "+30 s · 0:49", from 19.13 s, landing at 50.67 s 1.2 s later while playing at 1.25×, so no press was lost. ↑ during a hold: "Volume 65%" below the pill, and the hold went on. M then ↑: "Volume 65% · Muted".
+  - `settings.json` kept `"speed": 1.25` after every hold.
+- **Not done:** no real keyboard, mouse, or person; the screen was locked, so the window was never active and focus loss could not be triggered (it is covered only by the unit test and code reading). Casting, DVD and Blu-ray menus, the puzzle, an open panel with a held click, double-click fullscreen, a hold at 2× or faster, reduced motion, and VoiceOver were not exercised. The pill's fade-out was not seen, only its shown state in stills. The old build was not run side by side to show presses being lost before the change. Windows and Linux were not built or run.
+
 ### README screenshot shows the translucent sidebar on 2026-12-02
 
 Requested by the user: the README's picture should show the new glass look from #38. `docs/screenshots/release/mac-dark-home.png` was captured again from `main` at `c19e4df`.
