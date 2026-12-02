@@ -791,6 +791,7 @@ impl Flick {
         if self.quitting {
             return;
         }
+        self.persist();
         self.quitting = true;
         self.cast.shutdown();
         self.services.begin_shutdown();
@@ -801,10 +802,8 @@ impl Flick {
         self.up_next = None;
         self.pending_open = None;
         self.open_generation = self.open_generation.wrapping_add(1);
-        if let Some(player) = &self.player {
-            let _ = player.set_property("pause", "yes");
-            player.set_render_target(0, 0);
-        }
+        // Register the playback worker before the quit coordinator waits.
+        drop(self.player.take());
         self.snapshot.paused = true;
         self.awake.set(false);
     }
@@ -1181,9 +1180,7 @@ impl Flick {
             this.start_serving(false);
         }
         cx.on_release(|this, cx| {
-            this.persist();
-            this.services.begin_shutdown();
-            this.serve.shutdown();
+            this.prepare_quit();
             if let Err(error) = this.store.shutdown() {
                 tracing::warn!(%error, "Could not flush viewing preferences on exit");
             }

@@ -206,6 +206,25 @@ Checked on the Mac mini (macOS 27.2) with Homebrew's JDK 17.0.21.1, Gradle 9.9.3
 
 The AVD and the system image were deleted afterwards. The screenshots are in `/tmp/flick-android-gestures-ae8b/shots` on the Mac mini.
 
+### Fedora RPM on 2026-12-01
+
+- On Fedora 44, DNF rejected the published v0.1.3 `.deb`. The tarball failed to start because `libxkbcommon-x11.so.0` was missing.
+- `scripts/package-fedora.sh` built the locked release profile and produced `flick-0.1.3-1.fc44.x86_64.rpm` on Fedora 44. `desktop-file-validate` and the staged RPM's checksum passed.
+- On clean Fedora 44 and 45 x86_64 containers, `dnf install` resolved the system libraries. `rpm -V` passed, the launcher and icon were installed, and `flick --probe-disc-libraries` loaded libdvdnav and libbluray. `flick --smoke-test` decoded and sought in generated VP9 and H.264 clips with software rendering. `dnf remove` removed the executable, launcher, and icon.
+- On Fedora 44 x86_64 with Rust 1.99.0, `cargo fmt --all -- --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed (929 tests passed, 58 ignored). ShellCheck passed for both Linux packaging scripts, and actionlint passed for the changed workflows.
+- On Fedora 44, `gio launch` opened a local WebM through the installed desktop entry. Flick advertised the `flick` Wayland app ID and submitted its first video frame under headless Weston with Mesa software graphics. Playback on a physical GPU and audible output remain to be checked.
+- On Fedora 44 with GNOME 50, the old PNG in `hicolor/1024x1024/apps` resolved to a generic icon. GTK resolved the installed SVG from `hicolor/scalable/apps` at 24, 32, 64, 96, 128, and 256 pixels. The GNOME search result and dock displayed Flick's icon. The desktop entry's `StartupWMClass` matches the window class on X11.
+- On Ubuntu 26.04, `scripts/package-linux.sh` built the tarball and `.deb`. The packaged tarball and the installed `.deb` played the generated H.264 fixture. The installed desktop entry passed `desktop-file-validate` and used the shared SVG.
+- A release RPM built with the Linux portal fix completed first-time setup from GNOME search at 1280×800. The native file picker opened a generated VP9/Opus clip with a space in its name. Playback sent audio to virtual PipeWire, and keyboard pause, seek, and fullscreen worked. The setup and opened video persisted. The same RPM passed DNF install and removal and both codec smoke tests on Fedora 45 with weak dependencies disabled for installation. [Linux portal fix](https://github.com/MohtashamMurshid/flick/pull/45)
+
+### Playback shutdown waits for the renderer
+
+- **Rust checks:** on Fedora 44 x86_64 with Rust 1.99.0, `cargo fmt --all -- --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed. The suite reported 930 passed, 0 failed, and 58 ignored.
+- **Regression check:** the isolated shutdown test returned early with the old behavior, where the player control thread was detached. The test holds that thread open after dropping the proxy and checks that `services::finish_shutdown()` returns only after it finishes.
+- **Desktop build:** `cargo build --locked --bin flick` passed on Fedora 44 x86_64 with the pinned Rust 1.99.0 toolchain.
+- **Wayland playback:** ran that build on Fedora 45 x86_64 with headless Sway, Mesa 26.2.7 software rendering, and libmpv 0.41.0. Flick presented moving frames from a generated MKV through its Wayland/EGL video path. Closing the window or pressing Ctrl+Q during playback saved the resume position and exited with status 0. Closing the main window also closed picture-in-picture. A separate window close while a loopback HTTP server held a response open exited with status 0.
+- **Original machine:** the reporter's equivalent fix passed 930 tests and closed with active playback and with a blocked local HTTP response on KDE Plasma Wayland. A separate simulated HTTP interruption resumed at the interrupted byte. The trigger for the original crash is unconfirmed, and the crash remains unreproduced.
+
 ### README screenshot shows the translucent sidebar on 2026-12-02
 
 Requested by the user: the README's picture should show the new glass look from #38. `docs/screenshots/release/mac-dark-home.png` was captured again from `main` at `c19e4df`.
@@ -3865,6 +3884,16 @@ sudo apt-get install --no-install-recommends -y \
 This enables GPUI's default X11 and Wayland backends. A desktop session, usable Vulkan driver, fonts, an audio device, and a compatible libmpv shared library are additional runtime requirements. On Ubuntu 24.04, `sudo apt-get install libmpv2 ffmpeg` supplies the media runtime and fixture generator; package names may differ on other distributions. The full Zed development package list also includes editor dependencies that this player does not need.
 
 Xvfb can provide a display for a smoke test, but does not by itself supply GPU support. A virtual machine may require Mesa's software Vulkan driver (`mesa-vulkan-drivers`) and installed fonts (`fonts-dejavu-core`). A software-rendered smoke test cannot validate real GPU performance or audible output.
+
+Install the desktop build dependencies and libmpv on Fedora 44 or newer.
+
+```sh
+sudo dnf install gcc gcc-c++ make clang cmake pkgconf-pkg-config \
+  fontconfig-devel wayland-devel libxcb-devel libX11-devel libxkbcommon-x11-devel \
+  openssl-devel mpv-libs
+```
+
+To build the RPM, install `rpm-build` and `desktop-file-utils`, then run `scripts/package-fedora.sh`. The RPM is written to `target/package-fedora/` by default.
 
 ### macOS
 

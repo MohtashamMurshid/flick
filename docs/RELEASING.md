@@ -74,6 +74,8 @@ Merging the release pull request runs `.github/workflows/release.yml`:
 | --- | --- |
 | `Flick-macOS-arm64.dmg` | `Flick.app` for Apple silicon, signed ad hoc, with libmpv and its libraries inside |
 | `Flick-macOS-arm64.dmg.sha256` | Its SHA-256, in `shasum -a 256 -c` format |
+| `Flick-Linux-x86_64.rpm` | Fedora x86_64 package, installed and smoke-tested with Fedora's system libraries before upload |
+| `Flick-Linux-x86_64.rpm.sha256` | The RPM's SHA-256, in `sha256sum -c` format |
 
 The file names carry no version, so `https://github.com/MohtashamMurshid/flick/releases/latest/download/Flick-macOS-arm64.dmg` always points at the newest release. The website and `scripts/install-macos.sh` rely on that. So does the app: `apps/desktop/src/updates.rs` reads the latest release from GitHub's API, compares its tag with its own version, and links to the asset named `Flick-macOS-arm64.dmg`. Keep that name and the `vX.Y.Z` tags, or the update notice can't find a download.
 
@@ -100,6 +102,6 @@ People installing the APK directly must allow installs from that source on their
 ## What is not released yet
 
 - **Intel Macs.** Only `macos-latest` (Apple silicon) builds a DMG. An Intel build would need a second job on an Intel runner.
-- **Windows and Linux installers.** Releases attach a Windows zip with libmpv inside and a Linux tarball and `.deb` on the system's libmpv, each played headless in CI before publishing; there is no Windows installer or Linux repository.
+- **Windows installer and Linux repositories.** Releases attach a Windows zip with libmpv inside and a Linux tarball, `.deb`, and `.rpm` using the system's libmpv. CI tests playback before publishing each package.
 - **Android.** CI builds a debug APK and runs the unit tests. Releases attach a signed APK once the signing key's secrets are set, as in [Android APK](#android-apk); the job has not run with a key yet.
 - **Installing updates from the app.** Flick says when a newer version is out and opens its download, but it doesn't replace itself. Users install the new DMG themselves.
