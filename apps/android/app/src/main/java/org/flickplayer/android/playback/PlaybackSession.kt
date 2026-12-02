@@ -42,6 +42,7 @@ import org.flickplayer.android.remote.RemoteQuality
 import org.flickplayer.android.remote.RemoteVideo
 import org.flickplayer.android.remote.SubtitleCues
 import org.flickplayer.android.remote.SubtitleTrack
+import org.flickplayer.android.ui.SeekSide
 import org.flickplayer.android.ui.describe
 import org.flickplayer.android.ui.describeConnection
 import kotlin.math.abs
@@ -70,7 +71,8 @@ class PlaybackRequest(
  * One video in ExoPlayer. Remote media goes through OkHttp with the token
  * added to that server's requests only, so HLS segments and byte ranges need
  * no relay. Positions are saved every five seconds while playing, and at
- * once on pause, the end, a quality change, and close.
+ * once on pause, the end, a quality change, and close. Touch gestures seek
+ * by [SEEK_STEP_MS] and hold for 2× through [seekStep] and [beginSpeedHold].
  */
 @OptIn(UnstableApi::class)
 class PlaybackSession(
@@ -102,6 +104,14 @@ class PlaybackSession(
     var videoAspect by mutableStateOf<Rational?>(null)
         private set
 
+    /** Stalled for data after the video first showed, while it should be playing. */
+    var buffering by mutableStateOf(false)
+        private set
+
+    /** True while a touch and hold plays at 2×. */
+    var speedHeld by mutableStateOf(false)
+        private set
+
     private var cues: SubtitleCues? = null
     private var subtitleJob: Job? = null
     private var preferredPosition = request.resume
@@ -110,6 +120,17 @@ class PlaybackSession(
     private var lastSavedPosition: Double? = null
     private var lastSavedFinished = false
     private var lastCheckpoint = 0L
+    private val speedHold = SpeedHold()
+    private val holdTarget = object : HoldTarget {
+        override var speed: Float
+            get() = player.playbackParameters.speed
+            set(value) = player.setPlaybackSpeed(value)
+        override var playWhenReady: Boolean
+            get() = player.playWhenReady
+            set(value) {
+                player.playWhenReady = value
+            }
+    }
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -126,6 +147,11 @@ class PlaybackSession(
                 }
                 else -> Unit
             }
+            updateBuffering()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            updateBuffering()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -167,8 +193,8 @@ class PlaybackSession(
                 true,
             )
             .setHandleAudioBecomingNoisy(true)
-            .setSeekBackIncrementMs(10_000)
-            .setSeekForwardIncrementMs(10_000)
+            .setSeekBackIncrementMs(SEEK_STEP_MS)
+            .setSeekForwardIncrementMs(SEEK_STEP_MS)
             .build()
         if (muted) player.volume = 0f
         player.addListener(listener)
@@ -220,6 +246,39 @@ class PlaybackSession(
         if (player.isPlaying) player.pause() else player.play()
     }
 
+    /** Whether a double-tap can seek: the video is open, without an error, and seekable. */
+    val canSeek: Boolean
+        get() = ready && error == null && player.isCurrentMediaItemSeekable
+
+    /** Whether a touch and hold can play at 2×: the video is open, without an error, and not at its end. */
+    val canHoldSpeed: Boolean
+        get() = ready && error == null && !ended && player.playbackState != Player.STATE_ENDED
+
+    /** Seeks [SEEK_STEP_MS] toward [side], kept between the start and the end. */
+    fun seekStep(side: SeekSide) {
+        if (!canSeek) return
+        val delta = if (side == SeekSide.FORWARD) SEEK_STEP_MS else -SEEK_STEP_MS
+        val duration = player.duration.takeIf { it != C.TIME_UNSET }
+        player.seekTo(seekTarget(player.currentPosition, delta, duration))
+    }
+
+    /**
+     * Plays at 2× until [endSpeedHold]. A paused video plays while held and
+     * pauses again after. Nothing is saved: the menu's speed is put back.
+     */
+    fun beginSpeedHold(): Boolean {
+        if (speedHold.active) return true
+        if (!canHoldSpeed) return false
+        speedHold.begin(holdTarget)
+        speedHeld = true
+        return true
+    }
+
+    fun endSpeedHold() {
+        speedHold.end(holdTarget)
+        speedHeld = false
+    }
+
     fun selectSubtitle(track: SubtitleTrack?) {
         clearSubtitle()
         val remote = remote ?: return
@@ -245,6 +304,7 @@ class PlaybackSession(
 
     /** Leaving the app stops playback; Picture in Picture keeps it going. */
     fun pauseForBackground() {
+        endSpeedHold()
         player.pause()
         checkpoint(force = true)
     }
@@ -274,6 +334,7 @@ class PlaybackSession(
         ready = false
         ended = false
         loading = true
+        buffering = false
         error = null
         selectedSubtitle?.let { if (it !in subtitleTracks) selectSubtitle(null) }
         val item = when (val source = request.source) {
@@ -286,6 +347,10 @@ class PlaybackSession(
         player.setMediaItem(item, (start * 1000).toLong())
         player.prepare()
         player.playWhenReady = play
+    }
+
+    private fun updateBuffering() {
+        buffering = ready && player.playbackState == Player.STATE_BUFFERING && player.playWhenReady
     }
 
     private fun clearSubtitle() {
@@ -348,4 +413,9 @@ class PlaybackSession(
     private fun unsupported(): String = context.getString(
         if (request.qualities.size > 1) R.string.error_playback_try_quality else R.string.error_playback_unsupported,
     )
+
+    companion object {
+        /** One double-tap, accessibility action, or Media3 rewind or fast-forward button. */
+        const val SEEK_STEP_MS = 10_000L
+    }
 }
