@@ -119,6 +119,65 @@ All checks ran on the Mac mini: macOS 27.2, Xcode 27.2 (27B52), and the iOS 27.2
 - A long press on a paused video, and restoring a rate other than 1× set from the system's speed menu, are covered by unit tests only.
 - CI hasn't run this branch.
 
+### Android double-tap seeking, hold for 2×, and delayed spinners on 2026-12-02
+
+Requested by the user: YouTube-style touch gestures in the Android app. Built on branch `worktree-agent-ae8bd6b0b29e99280` from `main` at `7bd4667`.
+
+What changed, in `apps/android` only:
+- **Double-tap a side.** Double-tapping the outer 40% on either side seeks back or forward 10 s. An arc over that side shows arrows and the run's total ("20 seconds"), with a ripple from each tap. While the arc is up (750 ms after the last tap), each further tap on that side adds 10 s at once. A tap on the other side starts a run that way, and taps in the middle are ignored. Seeks stop at 0 and at the duration.
+- **Taps.** A single tap still shows or hides the controls. In the middle it does so at once; on a side it waits for the double-tap timeout (300 ms). A double-tap in the middle toggles twice, as before. A touch that moves past the touch slop is a plain tap.
+- **Touch and hold.** After the system long-press timeout, the video plays at 2× until the finger lifts or the touch is cancelled. A "2×" pill shows at the top center, and the controls and the top bar step aside. A paused video plays while held and pauses again on release. The speed before the hold is put back exactly, unless another speed was picked during it. Nothing is saved. Holding does nothing at the end of the video.
+- **How.** `FlickPlayerView` subclasses Media3's `PlayerView`. It sees only the touches that no control takes, so the buttons and time bar work as before. The tap, run, and hold logic is plain Kotlin (`PlayerGestures`), as are the speed restore (`SpeedHold`) and the indicator timing (`DelayedIndicator`).
+- **Accessibility.** Accessibility services still click the player to show the controls. The player also offers "Back 10 seconds" and "Forward 10 seconds" actions. The arc is a polite live region described as, for example, "Forward 20 seconds".
+- **Off cases.** The gestures are off in Picture in Picture and while an error shows. With Remove animations on, the arc, arrows, ripple, and pill appear and go without motion.
+- **Spinners.** "Opening video…" shows only after loading has lasted 300 ms, then stays at least 400 ms, like the desktop's `OPEN_DELAY` and `LOADING_MIN`. Media3's buffering spinner showed at once and Flick only chose its mode. Flick now draws its own spinner in the player's overlay frame, under the controls, with the same timing. It shows only after the video first played, since "Opening video…" covers the first load.
+
+Checked on the Mac mini (macOS 27.2) with Homebrew's JDK 17.0.21.1, Gradle 9.9.3, AGP 9.5.3, Kotlin 2.4.21, Compose BOM 2026.11.01, and Media3 1.11.1. The SDK was reinstalled for this: platform 37.2, build-tools 36.0.0, platform-tools 37.0.3, and emulator 37.3.10.
+
+**Baseline.** On an exported copy of unmodified `main`, `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` passed: 20 unit tests in 4 classes. Lint reported three `NewerVersionAvailable` warnings (Kotlin 2.5.0 is out).
+
+**JVM unit tests.** `:app:testDebugUnitTest` passed 52 tests in 7 classes, 32 of them new:
+- `PlayerGesturesTest` (19): the 40% zones, the middle answering at once, a side waiting 300 ms, and a double-tap seeking without a tap. Also each further tap adding a step, a run ending and starting over, the other side starting a run, middle taps ignored during a run, and different sides being two taps. Holds start at the timeout and end on lift, cancel, reset, or a lost lift. A held tap drops the pending tap and ends a run, and a moved touch is a plain tap. Without gestures every touch is a plain tap, and accessibility seeks join a run.
+- `DelayedIndicatorTest` (6): the 300 ms and 400 ms values, work under 300 ms showing nothing, and the 400 ms minimum. A long wait hides at once when it ends, resumed work keeps the indicator up, and a new wait gets its own delay.
+- `SpeedHoldTest` (7): the exact speed is put back, and a paused video plays while held and pauses after. A speed picked during the hold and a pause during the hold are both kept. A second begin and an end without a begin change nothing. Seeks are clamped.
+
+**Builds and lint.** On the final commit, `./gradlew --rerun-tasks :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest :app:assembleRelease` passed. The debug APK is 17.6 MB and the minified, unsigned release APK 2.6 MB. Lint reports the same three `NewerVersionAvailable` warnings as `main` and nothing else. One new `ClickableViewAccessibility` warning was suppressed: lint can't follow a tap through `PlayerGestures` to `performClick`.
+
+**Instrumented test on an emulator.** The emulator was headless API 37 (AOSP `default` arm64 image), started with `-gpu swiftshader_indirect -feature -HardwareDecoder`. It decoded with `c2.android.avc.decoder`. The video was a generated 120 s `testsrc` H.264/AAC MP4 with the time drawn in each frame, pushed to `/sdcard/Movies`. Playback was muted.
+- The new `GestureTest` passed all 5 tests: twice on the final code and three times on the code just before the top-bar fix (about 15 s per run). It injects touches through UiAutomation with set event times, with the video paused at 30 s, and checks:
+  - A double-tap seeks to exactly 40 s, and further taps reach 50 s and 60 s. The arc's text in the accessibility tree reads "Forward 10/20/30 seconds" and then goes. The controls never toggle, and it stays paused. Back from there lands on 50 s, and the other side then on 60 s.
+  - A double-tap at 4 s lands on 0. One 3 s before the end lands on the end: ExoPlayer reports 119,999 ms of 120,000 ms.
+  - A side tap hides the controls only after the double-tap wait. Middle taps show and hide them, and a middle double-tap doesn't seek.
+  - Holding from a paused 1.25× gives 2×, playing, the pill, and hidden controls. Release gives 1.25×, paused, no pill, and a position past 31 s.
+  - "Forward 10 seconds" and "Back 10 seconds" performed on the player's accessibility node move to 40 s, then 20 s, and the arc reads "Back 20 seconds".
+- Two test-only problems came up while writing it. A Compose test rule drove the app's frame clock, so the player screen never composed between waits; the test doesn't use one. UiAutomation's node cache kept the arc's old text after it changed; the test clears that cache before each search.
+
+**Interactive playback, by hand with `adb`, screenshots inspected:**
+- **Seeking while playing.** A double-tap on the right while playing at 40 s showed the arc with "10 seconds", and a third tap showed "20 seconds" with a fresh ripple. From the end (2:00), a double-tap on the left showed "10 seconds" with left-pointing arrows and the video at 110 s.
+- **Seeking while paused.** With the video paused at 0:27 and the controls up, a double-tap on the right gave 0:37. Three taps on the left then gave "20 seconds" and 0:17. The controls stayed up and the video stayed paused.
+- **Hold while paused.** A 3 s hold from paused 0:17 showed the 2× pill with the controls hidden and the video moving. After release it was paused at 0:21 with the controls back, and Media3's Speed menu read Normal.
+- **Hold from 1.5×.** With 1.5× picked in that menu and the video playing, a hold showed the pill, and the menu read 1.5× afterwards.
+- **Rate.** From the drawn time: 3 s in 3.11 s before a hold, and 7 s in 3.13 s during one.
+- **Remove animations.** With all three animation scales at 0, the arc looked the same in two captures 250 ms apart: three full-white arrows and no ripple. The pill's arrows were static too.
+- **Found by hand: the top bar dimmed the pill.** In that run the pill was dimmed, because the top bar was still up and its gradient covered it. The pill's brightest pixel was 189 of 255. The bar now hides during a hold, and in the recapture it is 255.
+- **Home during a hold.** Pressing Home 1 s into a 6 s hold moved Flick into a pinned window with no pill or arc. It played at 1× there: 32 s to 35 s in 3.4 s.
+- **Landscape.** The arc, ripple, "20 seconds", and pill drew as in portrait.
+- **Spinners over slow HTTP.** A loopback server answered each request after 1.5 s, and the app opened its URL through a `VIEW` intent, with emulator Wi-Fi off and local network access granted.
+  - A double-tap back past the buffered range stalled for about 1.5 s. Flick's buffering spinner appeared between 0.25 s and 0.38 s after the seek, in frames about 130 ms apart. It stayed until the video moved again.
+  - The slow open showed "Opening video…". The launch animation covered the player's first frames, so the 300 ms delay before it was not measured on screen; the unit tests cover that timing.
+
+**Seen on `main`, not changed.** From open, the top bar stays up while Media3's controls are hidden, until the controls are first toggled. `controlsVisible` starts true. Main's own APK showed the bar without controls 6 s after open. Starting a `VIEW` intent while Flick was in Picture in Picture played the new video inside the pinned window with the top bar showing. This was seen once and not investigated.
+
+**Not covered:**
+- TalkBack itself: the AOSP image has none. The custom actions were run through UiAutomation's accessibility tree. Whether TalkBack announces each change to the arc's live region is unverified.
+- Physical phones and tablets, and Android 8 to 11.
+- Remote and HLS playback with the gestures, and a quality switch near a hold.
+- `PlaybackTest`, which needs a flick-serve.
+- The buffering spinner in Picture in Picture.
+- The CI workflow.
+
+The AVD and the system image were deleted afterwards. The screenshots are in `/tmp/flick-android-gestures-ae8b/shots` on the Mac mini.
+
 ### README screenshot shows the translucent sidebar on 2026-12-02
 
 Requested by the user: the README's picture should show the new glass look from #38. `docs/screenshots/release/mac-dark-home.png` was captured again from `main` at `c19e4df`.
