@@ -6,6 +6,14 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Playback shutdown waits for the renderer
+
+- **Rust checks:** on Fedora 44 x86_64 with Rust 1.99.0, `cargo fmt --all -- --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed. The suite reported 930 passed, 0 failed, and 58 ignored.
+- **Regression check:** the isolated shutdown test returned early with the old behavior, where the player control thread was detached. The test holds that thread open after dropping the proxy and checks that `services::finish_shutdown()` returns only after it finishes.
+- **Desktop build:** `cargo build --locked --bin flick` passed on Fedora 44 x86_64 with the pinned Rust 1.99.0 toolchain.
+- **Wayland playback:** ran that build on Fedora 45 x86_64 with headless Sway, Mesa 26.2.7 software rendering, and libmpv 0.41.0. Flick presented moving frames from a generated MKV through its Wayland/EGL video path. Closing the window or pressing Ctrl+Q during playback saved the resume position and exited with status 0. Closing the main window also closed picture-in-picture. A separate window close while a loopback HTTP server held a response open exited with status 0.
+- **Original machine:** the reporter's equivalent fix passed 930 tests and closed with active playback and with a blocked local HTTP response on KDE Plasma Wayland. A separate simulated HTTP interruption resumed at the interrupted byte. The trigger for the original crash is unconfirmed, and the crash remains unreproduced.
+
 ### README screenshot shows the translucent sidebar on 2026-12-02
 
 Requested by the user: the README's picture should show the new glass look from #38. `docs/screenshots/release/mac-dark-home.png` was captured again from `main` at `c19e4df`.
