@@ -23,6 +23,9 @@ pub struct Shown {
     /// Percent, or None while muted.
     pub volume: Option<u32>,
     pub status: Option<String>,
+    /// The status only repeats the volume or mute, which is spoken once it
+    /// settles, so the status itself is not.
+    pub volume_status: bool,
     pub error: Option<String>,
 }
 
@@ -90,6 +93,7 @@ impl Announcer {
             });
         }
         if now.status != last.status
+            && !now.volume_status
             && let Some(status) = &now.status
         {
             said.push(status.clone());
@@ -377,5 +381,39 @@ mod tests {
         announcer.volume_changed = Some(Instant::now() - VOLUME_SETTLE);
         assert_eq!(announcer.changes(quieter.clone()), ["Volume 80%"]);
         assert!(announcer.changes(quieter).is_empty());
+    }
+
+    #[test]
+    fn a_volume_message_on_screen_is_spoken_once_not_twice() {
+        let mut announcer = Announcer::default();
+        announcer.changes(playing("Sintel"));
+        let step = |volume: u32| Shown {
+            volume: Some(volume),
+            status: Some(format!("Volume {volume}%")),
+            volume_status: true,
+            ..playing("Sintel")
+        };
+        // Each step's toast is silent; the settled level is said once.
+        assert!(announcer.changes(step(95)).is_empty());
+        assert!(announcer.changes(step(90)).is_empty());
+        announcer.volume_changed = Some(Instant::now() - VOLUME_SETTLE);
+        assert_eq!(announcer.changes(step(90)), ["Volume 90%"]);
+        assert!(announcer.changes(step(90)).is_empty());
+        // Muting says "Muted" once, from the volume, not from the toast.
+        let muted = Shown {
+            volume: None,
+            status: Some("Muted".into()),
+            volume_status: true,
+            ..playing("Sintel")
+        };
+        assert!(announcer.changes(muted.clone()).is_empty());
+        announcer.volume_changed = Some(Instant::now() - VOLUME_SETTLE);
+        assert_eq!(announcer.changes(muted), ["Muted"]);
+        // Any other message is still spoken as it appears.
+        let seek = Shown {
+            status: Some("+30 s · 2:10".into()),
+            ..playing("Sintel")
+        };
+        assert_eq!(announcer.changes(seek), ["+30 s · 2:10"]);
     }
 }

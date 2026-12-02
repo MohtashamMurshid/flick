@@ -86,6 +86,17 @@ impl Flick {
         self.cast.session.state.target().is_some()
     }
 
+    /// Whether volume and mute changes go nowhere: a TV that keeps its own
+    /// volume, or a cast still starting or ending. It says so instead of a
+    /// volume message; see [`Self::control_cast`].
+    pub(super) fn cast_ignores_volume(&self) -> bool {
+        match &self.cast.session.state {
+            SessionState::Active(target) => !target.device.has_volume(),
+            SessionState::Starting(_) | SessionState::Returning { .. } => true,
+            _ => false,
+        }
+    }
+
     pub(super) fn playback_volume_limit(&self) -> f64 {
         if self.cast_holds_player() {
             100.

@@ -8,13 +8,17 @@ use crate::i18n::{tr, trf};
 use crate::model::file_title;
 use crate::motion;
 use crate::playback::{EndReason, Track};
+use crate::player_input::{HOLD_DELAY, HOLD_SPEED, HoldInput, Release};
 use crate::player_prefs::{
     ControlsChoice, EQ_BANDS, EQ_LIMIT, EQ_PRESETS, EQ_STEP, eq_preset_label,
 };
 use crate::video_adjust::{
     ASPECTS, CROPS, Color, Deinterlace, Effect, Zoom, aspect_label, crop_label,
 };
-use gpui::{AnyElement, FontWeight, Point, Rgba, linear_color_stop, linear_gradient, point};
+use gpui::{
+    AnyElement, DispatchPhase, FontWeight, MouseMoveEvent, MouseUpEvent, Point, Rgba,
+    linear_color_stop, linear_gradient, point,
+};
 
 /// Fraction of the video's duration at `time`, for timeline markers.
 fn timeline_fraction(time: f64, duration: f64) -> f32 {
@@ -593,6 +597,34 @@ pub(super) fn buffering_pill(t: &Theme, id: &'static str, size: f32) -> Div {
         .child(tr("Buffering…"))
 }
 
+/// The "2×" pill's height, which the status toast moves down by while it
+/// shows, so the two never overlap.
+pub(super) const SPEED_HOLD_PILL_HEIGHT: f32 = 32.;
+
+/// "2× ▶▶" on video while a hold plays faster, in the buffering pill's
+/// look.
+fn speed_hold_pill(t: &Theme) -> Div {
+    let label = format!("{HOLD_SPEED}×");
+    let arrow = || icon("play", 11., rgb(ON_VIDEO));
+    h_flex()
+        .h(px(SPEED_HOLD_PILL_HEIGHT))
+        .gap(px(6.))
+        .px(px(14.))
+        .rounded_full()
+        .bg(rgba(0x000000b3))
+        .text_color(rgb(ON_VIDEO))
+        .text_size(t.font(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .a11y(A11y::new("speed-hold", A11yRole::Text, label.clone()))
+        .child(label)
+        // Two play arrows overlapping read as fast forward.
+        .child(
+            h_flex()
+                .child(arrow())
+                .child(div().ml(px(-4.)).child(arrow())),
+        )
+}
+
 /// Height from the window bottom covered by the playback controls.
 pub(super) fn controls_height(style: Style) -> f32 {
     match style {
@@ -749,6 +781,20 @@ impl Flick {
                         .child(buffering_pill(&t, "buffering-spinner", 14.).opacity(buffering)),
                 )
             })
+            // Where the status toast goes; the toast moves below it.
+            .when(self.speed_hold_fade.visible(), |d| {
+                let opacity = self.speed_hold_fade.frame(window);
+                d.child(
+                    h_flex()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(t.titlebar_height.max(44.) + 12.))
+                        .justify_center()
+                        .child(speed_hold_pill(&t).opacity(opacity)),
+                )
+            })
+            .child(self.speed_hold_watch(cx))
             .when_some(self.up_next_card(cx), |d, card| {
                 d.child(
                     div()
@@ -843,6 +889,155 @@ impl Flick {
             }
             cx.notify();
         }
+    }
+
+    /// Whether holding can speed playback up now: a video playing here,
+    /// not on a TV (which can't change speed), and slower than 2×. Paused,
+    /// a press of play/pause plays at once, as it always has; at 2× or
+    /// faster there is nothing to speed up, so it pauses at once too.
+    pub(super) fn speed_hold_allowed(&self) -> bool {
+        self.view == View::Player
+            && self.file_loaded
+            && self.playing()
+            && !self.cast_holds_player()
+            && self.snapshot.speed < HOLD_SPEED - 0.01
+    }
+
+    /// Whether a press of the primary button at `position` on the video
+    /// may become a hold. Not over a disc menu or the puzzle, which take
+    /// the click; not while a panel is open, which the click closes; and
+    /// not on the title bar or the control bar while they show, where a
+    /// press moves the window or is meant for a control.
+    fn pointer_hold_allowed(&self, position: Point<Pixels>, window: &Window, cx: &App) -> bool {
+        let disc_menu = self.dvd_view().is_some_and(|dvd| dvd.info.buttons > 0)
+            || self.bluray_view().is_some_and(|bluray| bluray.info.menu);
+        if !self.speed_hold_allowed()
+            || self.pip.is_some()
+            || self.menu.is_some()
+            || self.control_pressed
+            || self.scrubbing
+            || self.changing_volume
+            || self.dragging_slider.is_some()
+            || self.video_adjust.puzzle.is_some()
+            || disc_menu
+        {
+            return false;
+        }
+        if !self.controls_fade.visible() {
+            return true;
+        }
+        let y = f32::from(position.y);
+        let height = f32::from(window.viewport_size().height);
+        y >= cx.theme().titlebar_height.max(44.)
+            && y <= height - controls_height(self.controls_style(cx))
+    }
+
+    /// A press that may become a hold. After [`HOLD_DELAY`], if it is still
+    /// down, playback goes to 2×. False when another press or hold is
+    /// already under way.
+    pub(super) fn press_speed_hold(&mut self, input: HoldInput, cx: &mut Context<Self>) -> bool {
+        let Some(generation) = self.speed_hold.press(input) else {
+            return false;
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOLD_DELAY).await;
+            let _ = this.update(cx, |this, cx| this.engage_speed_hold(generation, cx));
+        })
+        .detach();
+        true
+    }
+
+    fn engage_speed_hold(&mut self, generation: u64, cx: &mut Context<Self>) {
+        // Paused, sped up, or cast in the meantime: it stays a press, and
+        // a key's release still toggles pause.
+        if !self.speed_hold_allowed() {
+            return;
+        }
+        if self.speed_hold.engage(generation, self.snapshot.speed) {
+            self.property("speed", &HOLD_SPEED.to_string(), cx);
+            // Feedback for something held appears at once (`gpui-motion` §6).
+            self.speed_hold_fade = motion::Fade::at(1.);
+            cx.notify();
+        }
+    }
+
+    /// Acts on a release: a tap of the key toggles pause, and the end of a
+    /// hold puts the speed back.
+    pub(super) fn finish_speed_hold(
+        &mut self,
+        release: Release,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match release {
+            Release::Tap => self.handle(Control::Play, window, cx),
+            Release::Restore(speed) => self.restore_hold_speed(speed, cx),
+            Release::Nothing => {}
+        }
+    }
+
+    /// Ends a hold whose release may never come here; see
+    /// [`crate::player_input::SpeedHold::interrupt`].
+    pub(super) fn interrupt_speed_hold(&mut self, cx: &mut Context<Self>) {
+        if let Release::Restore(speed) = self.speed_hold.interrupt() {
+            self.restore_hold_speed(speed, cx);
+        }
+    }
+
+    fn restore_hold_speed(&mut self, speed: f64, cx: &mut Context<Self>) {
+        self.property("speed", &speed.to_string(), cx);
+        self.hide_speed_hold_pill(cx);
+    }
+
+    /// Another speed was chosen: a hold under way keeps it rather than
+    /// putting the old one back when let go.
+    pub(super) fn speed_chosen(&mut self, cx: &mut Context<Self>) {
+        if self.speed_hold.holding() {
+            self.speed_hold.forget();
+            self.hide_speed_hold_pill(cx);
+        }
+    }
+
+    /// Fades the "2×" pill out, briefly, or at once with reduced motion.
+    fn hide_speed_hold_pill(&mut self, cx: &mut Context<Self>) {
+        let reduce_motion = cx.theme().reduce_motion;
+        self.speed_hold_fade
+            .retarget(0., motion::NOTICE_OUT, reduce_motion);
+        cx.notify();
+    }
+
+    /// Follows the primary button anywhere in the window for a hold on the
+    /// video: moving past the slop makes it a drag, and letting go ends it,
+    /// whatever is under the pointer by then. Window-level listeners see
+    /// every move and release, even over a control that stops them.
+    fn speed_hold_watch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let flick = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moved = flick.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture
+                        && event.pressed_button == Some(MouseButton::Left)
+                    {
+                        let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+                        let _ = moved.update(cx, |this, _| this.speed_hold.pointer_moved(x, y));
+                    }
+                });
+                let released = flick.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let _ = released.update(cx, |this, cx| {
+                            let release = this.speed_hold.release_pointer();
+                            this.finish_speed_hold(release, window, cx);
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+        .into_any_element()
     }
 
     /// Moves the timeline preview along: it fades in over
@@ -941,12 +1136,21 @@ impl Flick {
             .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
                 this.scroll_video(event, cx)
             }))
-            // Dragging a 360° video looks around it, as in VLC.
+            // Dragging a 360° video looks around it, as in VLC. Holding
+            // still plays at 2× until let go.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                     if this.video_adjust.view360.is_some() {
                         this.look_drag = Some(event.position);
+                    }
+                    this.speed_hold.clear_swallowed_click();
+                    // A double-click's second press toggles fullscreen.
+                    if event.click_count == 1
+                        && this.pointer_hold_allowed(event.position, window, cx)
+                    {
+                        let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+                        this.press_speed_hold(HoldInput::Pointer { x, y }, cx);
                     }
                 }),
             )
@@ -976,6 +1180,10 @@ impl Flick {
                 }
             }))
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                // Letting go of a hold isn't a click: an open panel stays.
+                if this.speed_hold.take_swallowed_click() {
+                    return;
+                }
                 this.focus.focus(window);
                 if this.dvd_pointer(event.position(), true)
                     || this.bluray_pointer(event.position(), true)
