@@ -18,6 +18,7 @@ on:
       - 'apps/serve/**'
       - 'crates/**'
       - 'packages/brand/**' # fonts and the app icon are compiled in
+      - 'vendor/**' # GPUI and Blade, patched and built from this folder
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -30,6 +31,7 @@ on:
       - 'apps/serve/**'
       - 'crates/**'
       - 'packages/brand/**' # fonts and the app icon are compiled in
+      - 'vendor/**' # GPUI and Blade, patched and built from this folder
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
