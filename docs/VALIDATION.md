@@ -106,17 +106,45 @@ All checks ran on the Mac mini: macOS 27.2, Xcode 27.2 (27B52), and the iOS 27.2
 - **Opening indicator:** "Opening video…" appeared in 2 consecutive captures, 0.53 s and 0.91 s after switching to 480p. It wasn't in the capture at 0.16 s and was gone by 1.34 s. It never appeared while the local film opened. The captures are 0.4 s apart, so this agrees with the 300 ms delay and 400 ms minimum but doesn't measure them; the unit test does.
 - **Landscape:** an exploratory run on an earlier build with the same recognizers turned the iPhone to landscape. A left double tap in the inline player went from 0:21 to 0:11.
 
-**Found, not fixed (already on `main`)**
-- AVKit's full-screen button empties the player. Full screen covers `PlayerScreen`, SwiftUI calls its `onDisappear`, and that closes the session, which a temporary log confirmed. So the full-screen player has no item and shows black.
-- The same black screen appeared in an exploration run with `main`'s code before this change. The gestures have therefore not been tried in AVKit's full screen.
+**Full screen no longer goes black (bug from `main`, fixed in a follow-up commit)**
+
+The bug: AVKit's full-screen button left a black screen. Full screen covers `PlayerScreen`, SwiftUI called its `onDisappear`, and that closed the session, which a temporary log confirmed. The same black screen appeared with `main`'s code before any of this work.
+
+What changed:
+- The session now closes in `NativePlayer.dismantleUIViewController`, which SwiftUI calls only when the player leaves for good, as on Done. Being covered by full screen doesn't call it.
+- SwiftUI also starts the screen's tasks again when full screen closes, which logs showed. So the player opens a quality only if it isn't already open, instead of reloading the video.
+- AVKit pauses as full screen closes, by Close or by a swipe. The stack showed `-[AVPlayerViewController transitionController:willBeginDismissingViewController:]` calling `pauseForAllCoordinatedPlaybackParticipants`. The coordinator now puts back the rate from when closing began, if the video was playing and isn't at its end.
+- In full screen, captions were drawn below the picture, because `videoBounds` was converted from the controller's view, which AVKit leaves behind. They're now converted from the overlay's superview, which moves with the video.
+- The gesture recognizers were already on the view that AVKit moves into full screen. Logs showed them on the same surface going in and coming out.
+- The checkpoint when the app leaves the foreground is unchanged.
+
+What ran, on a new disposable iPhone 18 Pro simulator (iOS 27.2), deleted afterward:
+- **Unit tests:** `xcodebuild test -scheme Flick` passed 15 of 15.
+- **UI tests:** `FlickPlayback` passed 5 of 5 on a fresh install against loopback flick-serve with the standard generated media. The 5 were the 4 earlier tests and the new `testFullScreenKeepsPlayingWithGestures`, which passed 3 more times on its own. The new test:
+  - pauses at 0:00 and enters full screen, where `playing-title` is no longer visible;
+  - double-taps the right side (10 s, with the indicator showing), then the left (0 s);
+  - plays, and checks that the position advances;
+  - closes full screen with AVKit's Close button;
+  - checks that the position continues from where full screen left it and keeps advancing.
+- **Builds:** `FlickTV` and its tests built for `generic/platform=tvOS Simulator`, and `Flick` built for `generic/platform=iOS Simulator`, from clean DerivedData with no compiler warnings. Nothing ran on tvOS. XcodeGen produced no project diff.
+- **Measured from captures (simulator, synthesized touches):** OCR of the burned-in timestamp gave these results.
+  - **Local video:** playback ran at 0.997× in full screen and 1.001× after Close, with no gap in frame times around the tap.
+  - **Swipe-down exit:** after a swipe down, the video kept playing to its last frame, 23.967 s.
+  - **Remote 60-second episode:** this hand check used a temporary test and its own loopback server. It chose 1.5× in AVKit's speed menu, which for remote video is under More Controls, and turned the SRT sidecar on. Playback measured:
+    - 1.502× inline;
+    - 1.506× in full screen;
+    - about 1.95× while held, in full screen;
+    - 1.502× after release;
+    - 1.492× after leaving full screen.
+  - **Captions:** screenshots showed the sidecar caption on the bottom of the picture in full screen, and in place again after leaving.
 
 **Not run or not verified**
 - No physical iPhone or iPad, and no human touches. Every gesture was synthesized by XCUITest in a simulator.
-- Picture in Picture wasn't started, so the switch-off path is untested.
+- Picture in Picture wasn't started, so the switch-off path is untested. Starting it from full screen is untested too.
 - Reduce Motion wasn't turned on.
 - No VoiceOver action was activated, because XCUITest can't pick a custom action.
-- Gestures weren't tried on a remote video (Original or HLS), in iPad landscape, or in AVKit's full screen, which is blocked by the bug above.
-- A long press on a paused video, and restoring a rate other than 1× set from the system's speed menu, are covered by unit tests only.
+- Double taps weren't tried on a remote video. Nothing was tried in iPad landscape, and full screen wasn't tried on iPad.
+- A long press on a paused video is covered by unit tests only.
 - CI hasn't run this branch.
 
 ### Android double-tap seeking, hold for 2×, and delayed spinners on 2026-12-02

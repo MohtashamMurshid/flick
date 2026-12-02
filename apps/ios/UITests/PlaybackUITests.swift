@@ -166,6 +166,78 @@ final class PlaybackUITests: XCTestCase {
         app.buttons["close-player"].tap()
     }
 
+    /// AVKit's full screen keeps playing the same video, takes the side
+    /// gestures, and gives the same playback back when it closes.
+    @MainActor func testFullScreenKeepsPlayingWithGestures() throws {
+        let app = silentApp()
+        app.launch()
+        let item = app.buttons.matching(identifier: "local-video").firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 10), "Copy the generated fixture into Documents/Videos before running this test.")
+        item.tap()
+        assertPlayer(app)
+        // The video element is the whole player inline and the picture in full screen.
+        let video = app.otherElements["Video"]
+        XCTAssertTrue(video.waitForExistence(timeout: 5))
+        let middle = video.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        let left = video.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.2))
+        let right = video.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.2))
+        let playPause = app.buttons["Play/Pause"]
+        let title = app.staticTexts["playing-title"]
+        let back = app.descendants(matching: .any)["seek-backward"]
+        let forward = app.descendants(matching: .any)["seek-forward"]
+
+        // Pause at the start. Paused, AVKit's controls stay up.
+        _ = playPause.waitForNonExistence(timeout: 8)
+        middle.tap()
+        XCTAssertTrue(playPause.waitForExistence(timeout: 3))
+        if playPause.label == "Pause" { playPause.tap() }
+        XCTAssertTrue(playPause.wait(for: \.label, toEqual: "Play", timeout: 3))
+        for _ in 0..<3 { app.buttons["Skip Backward"].tap() }
+        XCTAssertEqual(position(app, show: middle), 0)
+
+        // Full screen covers the player screen and shows the same video.
+        app.buttons["Fullscreen Button"].tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5), "Full screen covers the player screen")
+        XCTAssertEqual(position(app, show: middle), 0)
+
+        // Double taps on either side seek there too.
+        right.doubleTap()
+        XCTAssertTrue(forward.exists, "The indicator shows at once in full screen")
+        attachScreenshot("full-screen-seek")
+        XCTAssertTrue(forward.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(position(app, show: middle), 10)
+        left.doubleTap()
+        XCTAssertTrue(back.exists, "The indicator shows at once in full screen")
+        XCTAssertTrue(back.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(position(app, show: middle), 0)
+
+        // It plays in full screen.
+        if !playPause.exists { middle.tap() }
+        XCTAssertTrue(playPause.waitForExistence(timeout: 3))
+        playPause.tap()
+        let start = try XCTUnwrap(position(app, show: middle))
+        sleep(2)
+        let later = try XCTUnwrap(position(app, show: middle))
+        XCTAssertGreaterThanOrEqual(later - start, 1, "The video plays in full screen")
+        attachScreenshot("full-screen-playing")
+
+        // Closing full screen returns to the same playback, without reopening it.
+        // While playing, AVKit hides its controls a few seconds after a tap,
+        // so wait for that and bring them back before using them.
+        let close = app.buttons["Close Button"]
+        _ = close.waitForNonExistence(timeout: 8)
+        middle.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 3))
+        close.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5), "Closing full screen shows the player screen again")
+        let after = try XCTUnwrap(position(app, show: middle))
+        XCTAssertGreaterThanOrEqual(after, later, "Playback carries on from full screen")
+        sleep(2)
+        XCTAssertGreaterThan(try XCTUnwrap(position(app, show: middle)), after, "The video keeps playing")
+        attachScreenshot("full-screen-closed")
+        app.buttons["close-player"].tap()
+    }
+
     /// VoiceOver offers the side seeks as actions on the video.
     @MainActor func testVoiceOverOffersSeekActionsOnTheVideo() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("XCUIVoiceOverService needs iOS 27") }

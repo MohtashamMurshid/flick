@@ -8,6 +8,7 @@ struct PlayerScreen: View {
     @State private var gestures: PlayerGestureModel
     @State private var opening = OpeningDelay()
     @State private var showOpening = false
+    @State private var openedQuality: RemoteQuality?
 
     init(request: PlaybackRequest) {
         let session = PlaybackSession(request: request)
@@ -98,15 +99,10 @@ struct PlayerScreen: View {
         .foregroundStyle(.white)
         .background(.black)
         .preferredColorScheme(.dark)
-        .task(id: session.quality) { await session.open() }
+        .task(id: session.quality) { await openIfNeeded() }
         .task(id: session.loading) { await followLoading() }
         .onChange(of: scenePhase) {
             if scenePhase != .active { session.checkpoint(force: true) }
-        }
-        .onDisappear {
-            gestures.endHold()
-            gestures.endRun()
-            session.close()
         }
         .alert("Subtitles unavailable", isPresented: Binding(
             get: { session.subtitleError != nil },
@@ -116,6 +112,16 @@ struct PlayerScreen: View {
         } message: {
             Text(session.subtitleError ?? "")
         }
+    }
+
+    /// Opens the video at the chosen quality. AVKit's full screen covers this
+    /// screen, and SwiftUI starts its tasks again when it shows once more, so
+    /// a quality that's already open isn't opened again.
+    private func openIfNeeded() async {
+        let quality = session.quality
+        guard openedQuality != quality else { return }
+        await session.open()
+        if !Task.isCancelled { openedQuality = quality }
     }
 
     /// Shows "Opening video…" only once opening has taken a while, and keeps
@@ -179,6 +185,15 @@ private struct NativePlayer: UIViewControllerRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(gestures: gestures) }
 
+    /// The session ends only when the player leaves the screen for good, as
+    /// when Done dismisses it. AVKit's full screen only covers the screen, so
+    /// `onDisappear` would close the session under it and leave it black.
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+        coordinator.gestures.endHold()
+        coordinator.gestures.endRun()
+        coordinator.gestures.session.close()
+    }
+
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
         controller.player = player
@@ -207,7 +222,10 @@ private struct NativePlayer: UIViewControllerRepresentable {
             context.coordinator.videoBounds = controller.observe(\.videoBounds, options: [.initial, .new]) { [weak overlay] controller, _ in
                 DispatchQueue.main.async {
                     guard let overlay else { return }
-                    let rect = overlay.convert(controller.videoBounds, from: controller.view)
+                    // videoBounds is in the coordinates of the view that holds the
+                    // video, which AVKit moves into its full screen presentation
+                    // along with the overlay, away from the controller's view.
+                    let rect = overlay.convert(controller.videoBounds, from: overlay.superview ?? controller.view)
                     if !rect.isEmpty {
                         bottom.constant = min(0, rect.maxY - overlay.bounds.maxY) - 12
                     }
@@ -245,6 +263,22 @@ private struct NativePlayer: UIViewControllerRepresentable {
             label.isHidden = true
             return label
         }()
+
+        /// AVKit pauses as its full screen closes, whether by Close or a swipe.
+        /// Leaving full screen should hand playback back as it was, so a video
+        /// that was playing goes on at the same rate.
+        func playerViewController(
+            _ playerViewController: AVPlayerViewController,
+            willEndFullScreenPresentationWithAnimationCoordinator coordinator: any UIViewControllerTransitionCoordinator
+        ) {
+            guard let player = playerViewController.player, player.rate > 0 else { return }
+            let rate = player.rate
+            coordinator.animate(alongsideTransition: nil) { _ in
+                guard player.rate == 0, let item = player.currentItem else { return }
+                let atEnd = item.duration.isNumeric && item.currentTime() >= item.duration
+                if !atEnd { player.rate = rate }
+            }
+        }
 
         func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
             MainActor.assumeIsolated { gestures.setPictureInPicture(true) }
