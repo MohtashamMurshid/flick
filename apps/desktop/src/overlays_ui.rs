@@ -751,8 +751,14 @@ impl Flick {
         .a11y(A11y::new("status", A11yRole::Text, view.text))
         .child(view.text.clone());
         let host = h_flex().absolute().left_0().right_0().justify_center();
+        // Below the "2×" pill of a hold, which sits where the toast would.
+        let below_hold = if self.speed_hold_fade.visible() {
+            player_ui::SPEED_HOLD_PILL_HEIGHT + 8.
+        } else {
+            0.
+        };
         let host = match self.view {
-            View::Player => host.top(px(t.titlebar_height.max(44.) + 12.)),
+            View::Player => host.top(px(t.titlebar_height.max(44.) + 12. + below_hold)),
             // Centered on the page, beside the sidebar.
             View::Library => host.left(px(t.sidebar_width)).bottom(px(24.)),
             View::Onboarding => host.bottom(px(24.)),

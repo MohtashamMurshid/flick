@@ -344,6 +344,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  fedora:
+    name: Fedora RPM
+    needs: macos
+    if: needs.macos.result == 'success'
+    uses: ./.github/workflows/package-fedora.yml
+    with:
+      commit: ${{ needs.macos.outputs.commit }}
+
   android:
     name: Package / Android
     needs: macos
@@ -413,7 +421,7 @@ jobs:
 
   publish:
     name: Tag and publish the GitHub release
-    needs: [macos, windows, linux, android, appimage]
+    needs: [macos, windows, linux, fedora, android, appimage]
     # The Apple-silicon DMG is required; the other platforms join when built.
     if: always() && needs.macos.result == 'success'
     runs-on: ubuntu-latest

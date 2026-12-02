@@ -1,0 +1,84 @@
+name: Fedora RPM
+
+on:
+  push:
+    branches: [main]
+    paths: &rpm_paths
+      - 'packaging/linux/**'
+      - 'packages/brand/flick-app-icon.svg'
+      - 'scripts/package-fedora.sh'
+      - 'apps/desktop/src/playback.rs'
+      - 'apps/desktop/src/dvd_nav.rs'
+      - 'apps/desktop/src/bluray_nav.rs'
+      - 'apps/desktop/src/smoke.rs'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/package-fedora.yml'
+  pull_request:
+    paths: *rpm_paths
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    name: Package / Fedora 44 RPM
+    runs-on: ubuntu-latest
+    container: fedora:44
+    timeout-minutes: 60
+    continue-on-error: ${{ inputs.commit != '' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build and packaging dependencies
+        run: |
+          dnf -y install git tar gzip gcc gcc-c++ make clang cmake pkgconf-pkg-config \
+            fontconfig-devel wayland-devel libxcb-devel libX11-devel libxkbcommon-x11-devel \
+            openssl-devel rpm-build desktop-file-utils ShellCheck
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+
+      - name: Build the RPM
+        run: |
+          shellcheck scripts/package-fedora.sh
+          scripts/package-fedora.sh "$RUNNER_TEMP/flick-rpm"
+
+      - name: Install the RPM and play a generated video
+        run: |
+          dnf -y install "$RUNNER_TEMP"/flick-rpm/flick-*.x86_64.rpm
+          test -s /usr/share/icons/hicolor/scalable/apps/flick.svg
+          flick --probe-disc-libraries
+          dnf -y install ffmpeg-free
+          # Generate a fixture using Fedora's stock FFmpeg codecs.
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 \
+            -t 3 -c:v libvpx-vp9 "$RUNNER_TEMP/flick-test.webm"
+          FLICK_AUDIO=null flick --smoke-test "$RUNNER_TEMP/flick-test.webm"
+
+      - name: Stage the RPM and checksum
+        run: |
+          mkdir -p release-assets
+          cp "$RUNNER_TEMP"/flick-rpm/flick-*.x86_64.rpm release-assets/Flick-Linux-x86_64.rpm
+          cd release-assets
+          sha256sum Flick-Linux-x86_64.rpm > Flick-Linux-x86_64.rpm.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.commit != '' && 'release-fedora' || 'flick-fedora' }}
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
