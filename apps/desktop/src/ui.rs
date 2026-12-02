@@ -579,9 +579,10 @@ pub struct Flick {
     status: Option<(SharedString, Instant)>,
     /// How long [`Self::status`] stays.
     status_for: Duration,
-    /// [`Self::status`] only repeats the volume or mute, which screen
-    /// readers hear once it settles; see `announce`.
-    volume_status: bool,
+    /// [`Self::status`] only repeats what screen readers hear another way:
+    /// the volume or mute, spoken once it settles (see `announce`), or the
+    /// value of the slider they just moved.
+    quiet_status: bool,
     /// Automatic quality for the playing remote video; None for local
     /// files, servers that cannot transcode, or with the server's switch off.
     auto_quality: Option<crate::remote_quality::AutoQuality>,
@@ -1062,7 +1063,7 @@ impl Flick {
             capturing: None,
             status: None,
             status_for: STATUS_TIMEOUT,
-            volume_status: false,
+            quiet_status: false,
             auto_quality: None,
             remote_audio: RemoteAudio::default(),
             shuttle_base: None,
@@ -4600,7 +4601,7 @@ impl Flick {
     fn show_status_for(&mut self, text: impl Into<SharedString>, duration: Duration) {
         self.status = Some((text.into(), Instant::now()));
         self.status_for = duration;
-        self.volume_status = false;
+        self.quiet_status = false;
     }
 
     /// The volume or mute message, shown for every step. Screen readers
@@ -4608,7 +4609,7 @@ impl Flick {
     /// toast isn't spoken as well.
     fn show_volume_status(&mut self, text: String) {
         self.show_status(text);
-        self.volume_status = true;
+        self.quiet_status = true;
     }
 
     /// Speaks what changed on screen, while a screen reader listens. True
@@ -4623,7 +4624,7 @@ impl Flick {
             paused: self.snapshot.paused,
             volume: (!self.snapshot.muted).then(|| self.snapshot.volume.round().max(0.) as u32),
             status: self.status.as_ref().map(|(text, _)| text.to_string()),
-            volume_status: self.volume_status,
+            quiet_status: self.quiet_status,
             error: self.error.clone(),
         };
         let said = self.announcer.changes(shown);

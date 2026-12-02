@@ -23,9 +23,9 @@ pub struct Shown {
     /// Percent, or None while muted.
     pub volume: Option<u32>,
     pub status: Option<String>,
-    /// The status only repeats the volume or mute, which is spoken once it
-    /// settles, so the status itself is not.
-    pub volume_status: bool,
+    /// The status only repeats something heard another way, such as the
+    /// volume or mute, spoken once it settles, so it isn't spoken itself.
+    pub quiet_status: bool,
     pub error: Option<String>,
 }
 
@@ -93,7 +93,7 @@ impl Announcer {
             });
         }
         if now.status != last.status
-            && !now.volume_status
+            && !now.quiet_status
             && let Some(status) = &now.status
         {
             said.push(status.clone());
@@ -390,7 +390,7 @@ mod tests {
         let step = |volume: u32| Shown {
             volume: Some(volume),
             status: Some(format!("Volume {volume}%")),
-            volume_status: true,
+            quiet_status: true,
             ..playing("Sintel")
         };
         // Each step's toast is silent; the settled level is said once.
@@ -403,7 +403,7 @@ mod tests {
         let muted = Shown {
             volume: None,
             status: Some("Muted".into()),
-            volume_status: true,
+            quiet_status: true,
             ..playing("Sintel")
         };
         assert!(announcer.changes(muted.clone()).is_empty());

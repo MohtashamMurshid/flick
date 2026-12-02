@@ -1935,8 +1935,16 @@ impl Flick {
                         .live_value()
                         .adjust(cx.listener(
                             |this, request: &A11yRequest, window, cx| match *request {
-                                A11yRequest::Increment => this.handle(Control::Forward, window, cx),
-                                A11yRequest::Decrement => this.handle(Control::Back, window, cx),
+                                // The slider's new value is read out, so the
+                                // seek's toast isn't spoken as well.
+                                A11yRequest::Increment => {
+                                    this.handle(Control::Forward, window, cx);
+                                    this.quiet_status = true;
+                                }
+                                A11yRequest::Decrement => {
+                                    this.handle(Control::Back, window, cx);
+                                    this.quiet_status = true;
+                                }
                                 A11yRequest::Number(time) => {
                                     let time = time.clamp(0., this.snapshot.duration);
                                     let flags = this.store.data.player.seek_flags();
