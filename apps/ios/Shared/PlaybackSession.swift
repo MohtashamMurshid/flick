@@ -237,7 +237,8 @@ final class PlaybackSession {
         return value.isFinite && value >= 0 ? value : nil
     }
 
-    private var duration: Double? {
+    /// The length in seconds: the item's once it knows, else the server's.
+    var duration: Double? {
         guard let value = player.currentItem?.duration.seconds, value.isFinite && value > 0 else {
             if case .remote(_, let video, _) = request.source, video.duration > 0 { return video.duration }
             return nil

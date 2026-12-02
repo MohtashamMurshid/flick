@@ -54,6 +54,7 @@ mod notify;
 mod now_playing;
 mod playback;
 mod playback_actor;
+mod player_input;
 mod player_prefs;
 mod queue;
 mod remote_client;

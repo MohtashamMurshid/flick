@@ -61,6 +61,22 @@
     <string name="pip_play">Play</string>
     <string name="pip_pause">Pause</string>
 
+    <!-- Player gestures: double-tap a side to seek, touch and hold for 2× -->
+    <plurals name="seek_seconds">
+        <item quantity="one">%d second</item>
+        <item quantity="other">%d seconds</item>
+    </plurals>
+    <plurals name="seek_back_seconds">
+        <item quantity="one">Back %d second</item>
+        <item quantity="other">Back %d seconds</item>
+    </plurals>
+    <plurals name="seek_forward_seconds">
+        <item quantity="one">Forward %d second</item>
+        <item quantity="other">Forward %d seconds</item>
+    </plurals>
+    <string name="speed_hold" translatable="false">2×</string>
+    <string name="speed_hold_description">Playing at double speed</string>
+
     <!-- Errors -->
     <string name="error_invalid_address">Enter a server address, such as flick.local:47117.</string>
     <string name="error_invalid_code">Enter the six-digit code shown on the server.</string>

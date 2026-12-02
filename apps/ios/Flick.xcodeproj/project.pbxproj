@@ -20,6 +20,7 @@
 		23B735D6F39F79A12F67B381 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C06FD4352292034F208D5EA4 /* Assets.xcassets */; };
 		27DC63F230DD68D0A964EDE5 /* Subtitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07729ADDB16D246D6BC0A6FB /* Subtitles.swift */; };
 		2AD4F07F7EC0BA5CB26ECDA7 /* RemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 455388AE56F4267BAEE270CC /* RemoteClient.swift */; };
+		315BA20B01755B4A65947932 /* PlayerGestureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9761887F507378E893C4237 /* PlayerGestureTests.swift */; };
 		3329B1F1C69778A4832A25EB /* RemoteClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05F1FB1CF738865DD0FB3958 /* RemoteClientTests.swift */; };
 		3CD0E63DA62FE5447E503FFE /* PlaybackSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7946DA9DCF2B0E2920992FF7 /* PlaybackSession.swift */; };
 		41B0E2353A7B0CAB4864A688 /* TVPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23753DEBA22DA1C3163FE864 /* TVPlayerView.swift */; };
@@ -30,6 +31,7 @@
 		5DB0361BCE025F7C9361C28C /* RemoteClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05F1FB1CF738865DD0FB3958 /* RemoteClientTests.swift */; };
 		611A9A2973A707EE50B2D60F /* pair-success.json in Resources */ = {isa = PBXBuildFile; fileRef = 153B865AFCCEA1DA7DF687E1 /* pair-success.json */; };
 		72CE4DEAF36642F78D936062 /* TVLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB1F7C663FD152F29359D78C /* TVLibraryView.swift */; };
+		75D4E9A51F88FE68FC09153E /* PlayerGestureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9761887F507378E893C4237 /* PlayerGestureTests.swift */; };
 		76DB5066E2730EE1AFB0F8A4 /* pair-success.json in Resources */ = {isa = PBXBuildFile; fileRef = 153B865AFCCEA1DA7DF687E1 /* pair-success.json */; };
 		8375906408F22754CFF6C4A6 /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19F37C219009A9727B1D2F04 /* LibraryStore.swift */; };
 		9844C7D3E58E9BDEFA84EC55 /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19F37C219009A9727B1D2F04 /* LibraryStore.swift */; };
@@ -45,6 +47,7 @@
 		EFFDEDD291852C7AE36D7442 /* PlaybackSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7946DA9DCF2B0E2920992FF7 /* PlaybackSession.swift */; };
 		F1EB92DA18E52861686B003C /* FlickApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C4AC20F1E06CA374DA0357C /* FlickApp.swift */; };
 		F9EF68F626935E035549348F /* PlaybackUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EC121505B5EE750409D25BC /* PlaybackUITests.swift */; };
+		FCEA9AB01DD7D48198560466 /* PlayerGestures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06A9335796A03A8871070083 /* PlayerGestures.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -80,6 +83,7 @@
 
 /* Begin PBXFileReference section */
 		05F1FB1CF738865DD0FB3958 /* RemoteClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteClientTests.swift; sourceTree = "<group>"; };
+		06A9335796A03A8871070083 /* PlayerGestures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerGestures.swift; sourceTree = "<group>"; };
 		07729ADDB16D246D6BC0A6FB /* Subtitles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Subtitles.swift; sourceTree = "<group>"; };
 		0CD3A17F36456E7351999658 /* FlickTVUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = FlickTVUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		153B865AFCCEA1DA7DF687E1 /* pair-success.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "pair-success.json"; sourceTree = "<group>"; };
@@ -102,6 +106,7 @@
 		8DCF40D0D5DADE12888E9375 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		9CD2CBDECFEF8A92A50BBA0A /* library.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = library.json; sourceTree = "<group>"; };
 		A78B932C5F53055E3BDED6E8 /* FlickTVApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlickTVApp.swift; sourceTree = "<group>"; };
+		A9761887F507378E893C4237 /* PlayerGestureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerGestureTests.swift; sourceTree = "<group>"; };
 		AB1F7C663FD152F29359D78C /* TVLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVLibraryView.swift; sourceTree = "<group>"; };
 		B4337E6BACA9B13FCB228A3F /* FlickTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = FlickTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		C06FD4352292034F208D5EA4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -166,6 +171,7 @@
 			children = (
 				8DCF40D0D5DADE12888E9375 /* Assets.xcassets */,
 				2C4AC20F1E06CA374DA0357C /* FlickApp.swift */,
+				06A9335796A03A8871070083 /* PlayerGestures.swift */,
 				FF409745EBC8B19132AC3EBD /* PlayerScreen.swift */,
 			);
 			path = Flick;
@@ -174,6 +180,7 @@
 		8A085A254BCDEA25FC787A69 /* Tests */ = {
 			isa = PBXGroup;
 			children = (
+				A9761887F507378E893C4237 /* PlayerGestureTests.swift */,
 				05F1FB1CF738865DD0FB3958 /* RemoteClientTests.swift */,
 				2C7975B78604E096E7B0C862 /* Fixtures */,
 			);
@@ -436,6 +443,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				75D4E9A51F88FE68FC09153E /* PlayerGestureTests.swift in Sources */,
 				5DB0361BCE025F7C9361C28C /* RemoteClientTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -456,6 +464,7 @@
 				8375906408F22754CFF6C4A6 /* LibraryStore.swift in Sources */,
 				B7AEF3E65D1034B4E921633A /* PlaybackRelay.swift in Sources */,
 				EFFDEDD291852C7AE36D7442 /* PlaybackSession.swift in Sources */,
+				FCEA9AB01DD7D48198560466 /* PlayerGestures.swift in Sources */,
 				47DB032D11BACDFF32580695 /* PlayerScreen.swift in Sources */,
 				2AD4F07F7EC0BA5CB26ECDA7 /* RemoteClient.swift in Sources */,
 				05B85A96328CC70FAFE4B405 /* Subtitles.swift in Sources */,
@@ -466,6 +475,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				315BA20B01755B4A65947932 /* PlayerGestureTests.swift in Sources */,
 				3329B1F1C69778A4832A25EB /* RemoteClientTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

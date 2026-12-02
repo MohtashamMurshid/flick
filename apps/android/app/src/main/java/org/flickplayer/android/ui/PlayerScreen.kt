@@ -1,6 +1,7 @@
 package org.flickplayer.android.ui
 
 import android.graphics.Rect
+import android.os.SystemClock
 import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
@@ -73,6 +74,9 @@ import org.flickplayer.android.remote.RemoteQuality
  * Media3's PlayerView with its own controls (seek, captions for tracks inside
  * the file, audio tracks, speed) under a bar for server subtitles, transcode
  * audio, and quality. Server subtitles are drawn in the system caption style.
+ * Outside Picture in Picture, double-tapping a side seeks and touch and hold
+ * plays at 2× ([FlickPlayerView]). "Opening video…" and the buffering spinner
+ * wait 300 ms before showing and then stay at least 400 ms.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -85,8 +89,37 @@ fun PlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     // An open menu keeps the bar, and its menu, on screen past the controls' timeout.
     var menuOpen by remember { mutableStateOf(false) }
-    var playerView by remember { mutableStateOf<PlayerView?>(null) }
+    var playerView by remember { mutableStateOf<FlickPlayerView?>(null) }
     var videoRect by remember { mutableStateOf<Rect?>(null) }
+    var seekFeedback by remember(session) { mutableStateOf<SeekFeedback?>(null) }
+    val actions = remember(session) {
+        object : FlickPlayerView.Actions {
+            override fun canSeek() = session.canSeek
+
+            override fun canHold() = session.canHoldSpeed
+
+            override fun seek(side: SeekSide, steps: Int, x: Float?, y: Float?) {
+                if (!session.canSeek) return
+                session.seekStep(side)
+                seekFeedback = SeekFeedback(side, steps, x, y, SystemClock.uptimeMillis())
+            }
+
+            override fun seekEnded() {
+                seekFeedback = null
+            }
+
+            override fun holdStarted(): Boolean {
+                if (!session.beginSpeedHold()) return false
+                // The controls step aside for the 2× pill, as on YouTube.
+                playerView?.hideController()
+                return true
+            }
+
+            override fun holdEnded() = session.endSpeedHold()
+        }
+    }
+    val opening = rememberDelayedVisibility(session.loading && session.error == null, key = session)
+    val buffering = rememberDelayedVisibility(session.buffering && session.error == null, key = session)
     BackHandler(onBack = onClose)
     ImmersiveMode()
     LaunchedEffect(session, session.videoAspect, session.isPlaying, videoRect) {
@@ -96,9 +129,8 @@ fun PlayerScreen(
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
             factory = { context ->
-                PlayerView(context).apply {
+                FlickPlayerView(context).apply {
                     player = session.player
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                     setShowSubtitleButton(true)
                     setShowNextButton(false)
                     setShowPreviousButton(false)
@@ -127,12 +159,18 @@ fun PlayerScreen(
             update = { view ->
                 if (view.player !== session.player) view.player = session.player
                 view.useController = !inPictureInPicture && session.error == null
+                view.actions = actions
+                view.gesturesEnabled = !inPictureInPicture && session.error == null
+                view.bufferingIndicator.visibility = if (buffering) View.VISIBLE else View.GONE
                 view.keepScreenOn = session.isPlaying
                 (view.tag as? SubtitleView)?.setCues(
                     session.caption?.let { listOf(Cue.Builder().setText(it).build()) } ?: emptyList(),
                 )
             },
             onRelease = {
+                // Ends a hold and puts the speed back before the view lets go of the session.
+                it.gesturesEnabled = false
+                it.actions = null
                 it.player = null
                 playerView = null
             },
@@ -140,8 +178,17 @@ fun PlayerScreen(
         )
 
         if (!inPictureInPicture) {
+            SeekIndicator(seekFeedback, Modifier.fillMaxSize())
+            SpeedHoldPill(
+                session.speedHeld,
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(top = 16.dp),
+            )
             AnimatedVisibility(
-                visible = controlsVisible || menuOpen || session.error != null,
+                // A hold hides the bar with the controls, even if they were already hidden, for the 2× pill.
+                visible = (controlsVisible || menuOpen || session.error != null) && !session.speedHeld,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter),
@@ -155,7 +202,7 @@ fun PlayerScreen(
             val error = session.error
             if (error != null) {
                 PlaybackError(error, onRetry = session::retry, onClose = onClose)
-            } else if (session.loading) {
+            } else if (opening) {
                 Row(
                     Modifier
                         .align(Alignment.Center)

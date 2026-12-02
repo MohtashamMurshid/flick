@@ -6,6 +6,207 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Desktop hold for 2×, volume on every step, and seeks that add up on 2026-12-02
+
+Requested by the user, as three items from a YouTube-style player checklist. Desktop only (`apps/desktop`); Android and iOS were done separately.
+
+What changed:
+- **Hold for 2×:** holding the key bound to Play / pause (Space by default) or the primary button on the video plays at 2× after 350 ms (`player_input::HOLD_DELAY`), and letting go puts the exact earlier speed back. While playing, a tap pauses on release; while paused, at 2× or faster, while casting, and for ⌘ or Super combinations it acts on the key press, as before. Key repeats of Play / pause are swallowed, so holding never flickers. A pointer that moves more than 4 px first is a drag, not a hold. Presses on a disc menu, the puzzle, an open panel, or the title bar and control bar while they show never start one, and a double-click's second press doesn't either. Letting go of a pointer hold isn't a click. The hold ends and the speed comes back when the window loses focus, another file opens, playback stops, the library is shown, or casting takes over. Choosing a speed during a hold keeps that speed. Settings never save 2× (`persist` stores the speed from before the hold). A "2× ▷▷" pill shows where the toast goes, at once, and fades out over 120 ms (`NOTICE_OUT`), or at once with reduced motion; the toast moves below it while it shows.
+- **Volume:** ↑, ↓, and scroll-wheel volume show "Volume N%" every time, and "Volume N% · Muted" while muted. Mute shows "Muted", and unmute shows the level. Mute now sets `mute` instead of cycling it, so quick presses see their own result. A TV that keeps its own volume still says "Change the volume on the TV". These toasts are marked quiet, so screen readers hear only the settled level, once, from `announce` (scroll volume used to be spoken twice).
+- **Seeks:** ←, →, the bar's back and forward buttons, the timeline's screen-reader increment and decrement, and the jump keys build on the pending target for 1 s after the last press, and show the run's total and target, such as "+30 s · 0:49". Screen readers hear that toast, except after moving the timeline slider, whose new value they already hear. Any other seek (scrubbing, a percent key, scroll seeking, chapters, frame steps) or a new file starts a new run. The default step (10 s) and every default shortcut are unchanged.
+- No new interface strings: the messages reuse "Volume {0}%", "Muted", and "{0} s", so every catalog still covers the source.
+
+**Backend and unit checks** (Mac mini, macOS 27.2, on the final code, after the timeline slider change):
+- `cargo fmt -p flick -- --check` passed.
+- `cargo clippy -p flick --features runtime-shaders --all-targets -- -D warnings` passed.
+- `cargo test -p flick --features runtime-shaders` passed: 664 desktop unit tests, 66 ignored (real-playback tests that need `--ignored`). 14 are new:
+  - `player_input::tests`: a tap toggles pause and never changes speed; a hold restores the exact speed and saves the earlier one; a stale timer can't engage a newer press; a second press leaves a running hold alone; losing focus ends a hold and the late release does nothing; a drag is not a hold; a quick click stays a click and a held one is swallowed; choosing a speed during a hold keeps it; quick seeks build on the pending target; a pause between seeks starts a new run; a run counts only what it moved at either end; totals read as signed seconds; every volume step and mute has a message.
+  - `announce::tests::a_volume_message_on_screen_is_spoken_once_not_twice`.
+- Other workspace crates were not run; nothing outside `apps/desktop` changed.
+
+**Desktop build:** `cargo build -p flick --features runtime-shaders --bin flick` (debug, runtime shaders, not a shipping build).
+
+**Interactive playback** (real libmpv and AVFoundation, driven by a temporary driver on the locked screen, on the first commit, `3a3c4f1`; the later code change only keeps the timeline slider's seek toast from being spoken):
+- Throwaway profiles in `/private/tmp/flick-hold-acfead`, macOS style, dark scheme, saved speed 1.25× and volume 60, `FLICK_AUDIO=null`, an 1100×740 window at 1×. The clip was `Flick Test 1080p.mp4` (90 s), opened from the command line. libmpv was Homebrew's mpv 0.42.0_1 (`FLICK_ENGINE=mpv`); without it the clip played through AVFoundation, as the log said for each run.
+- A temporary, uncommitted driver in `ui.rs` sent synthesized `keyDown:`/`keyUp:` NSEvents (Space, arrows, M, and `isARepeat` Space repeats) and `mouseDown:`/`mouseDragged:`/`mouseUp:` NSEvents to GPUI's view, so the real key, key-up, mouse, and click handlers ran. It logged the player snapshot and the saved settings after `persist`, and forced frames. It was removed afterwards (`git diff HEAD` has no `SHOT` lines).
+- Seen on both engines:
+  - Space held 600–750 ms, with repeats: speed 2, the pill at the top center, the bar's speed button at "2×", playback not paused, saved speed 1.25. Released: speed 1.25 (on AVFoundation still playing; on libmpv the 2× hold had reached the clip's end, which pauses it).
+  - Space tapped (90 ms) while playing: paused on release, not on press. Tapped while paused: playing already at the press.
+  - Mouse held 650 ms on the video: speed 2 and the pill (on AVFoundation with an earlier "Volume 50%" toast drawn below the pill, not under it). Released: speed 1.25. On AVFoundation, a press dragged 12 px and held 600 ms stayed at 1.25.
+  - On AVFoundation, ↓ twice: "Volume 50%" (from 60). M: "Muted"; M again: "Volume 50%". ← three times 40 ms apart: "−30 s · 0:39", from 69.95 s to 39.95 s.
+  - On libmpv, → three times 30 ms apart: "+30 s · 0:49", from 19.13 s, landing at 50.67 s 1.2 s later while playing at 1.25×, so no press was lost. ↑ during a hold: "Volume 65%" below the pill, and the hold went on. M then ↑: "Volume 65% · Muted".
+  - `settings.json` kept `"speed": 1.25` after every hold.
+- **Not done:** no real keyboard, mouse, or person; the screen was locked, so the window was never active and focus loss could not be triggered (it is covered only by the unit test and code reading). Casting, DVD and Blu-ray menus, the puzzle, an open panel with a held click, double-click fullscreen, a hold at 2× or faster, reduced motion, and VoiceOver were not exercised. The pill's fade-out was not seen, only its shown state in stills. The old build was not run side by side to show presses being lost before the change. Windows and Linux were not built or run.
+
+### Double-tap seeking, hold for 2×, and a delayed opening indicator on iPhone and iPad on 2026-12-02
+
+Requested by the user: YouTube-style touch behaviors in the iPhone and iPad app. Branch `worktree-agent-a09695e8135cf6591`, from `main` at `7bd4667`. tvOS is unchanged.
+
+What changed, in `apps/ios/Flick` only, apart from making `PlaybackSession.duration` readable:
+- **Double-tap a side.** The outer 35% of the player on each side seeks −10 or +10 seconds with an exact seek, clamped to 0 and the duration. Further taps on that side within 1 second of the last one each add 10 seconds. A tap on the other side starts a run that way. The indicator is a soft arc over that side of the video with a ripple from the tap, three chevrons, and "10 seconds", "20 seconds", and so on. It sits under AVKit's controls, with the label below the middle, clear of AVKit's skip buttons. Reduce Motion drops the ripple, the chevron sweep, and the number animation, and keeps the fades.
+- **Hold for 2×.** A long press (0.5 s) on a playing video sets `player.rate` to 2 without touching `defaultRate`, which the system's speed menu owns. A "2×" pill shows at the top center of the video. Release or cancel restores the exact earlier rate, unless something else, such as a pause or the end of the video, changed the rate meanwhile. A paused video ignores the press, which leaves AVKit's Live Text on the paused frame alone.
+- **How it coexists with AVPlayerViewController.** Three recognizers (double tap, a single tap that is active only during a run, and the long press) are added to the view that carries AVKit's own controls tap: the nearest ancestor of `contentOverlayView` with a tap recognizer whose delegate is the controller. They're attached again whenever the overlay moves to a window. Their delegate:
+  - refuses touches on any `UIControl`, so AVKit's buttons and timeline never reach them;
+  - gives the tap recognizers only touches in the side regions;
+  - through `shouldBeRequiredToFailBy`, makes every other non-control tap recognizer in that view wait for them to fail.
+  So a lone tap on a side toggles the controls once the double tap fails, a lone tap in the middle toggles them at once, and the middle's double tap stays with the system.
+- **Picture in Picture.** The delegate's PiP callbacks switch everything off and end any hold or run.
+- **VoiceOver.** The player has **Skip Back 10 Seconds** and **Skip Forward 10 Seconds** accessibility actions that use the same seek.
+- **Opening indicator.** "Opening video…" shows once loading has lasted 300 ms and then stays at least 400 ms, like the desktop's `OPEN_DELAY` and `LOADING_MIN`. `OpeningDelay` follows `motion::Delayed`.
+- **Test hook.** `FLICK_SEEK_RUN_MS` in the launch environment lengthens the run window. Only the gesture UI test sets it, to 3000.
+
+All checks ran on the Mac mini: macOS 27.2, Xcode 27.2 (27B52), and the iOS 27.2 Simulator runtime (24B8117). They used a disposable iPhone 18 Pro simulator and a disposable iPad Pro 11-inch (M5) simulator, both created for this work and deleted afterward.
+
+**Unit tests**
+- `xcodebuild test -scheme Flick` on the iPhone simulator passed 15 tests: the 7 existing tests and 8 new ones in `PlayerGestureTests`. They were run again after the last code change.
+- The new tests cover the 35% side regions, adding up taps from the run's target rather than the player's position, the other side starting a new count, clamping at 0 and at the duration, the hold's exact restore, ignoring a paused video, leaving a rate that changed meanwhile, and the opening indicator's 300 ms delay, 400 ms minimum, and reopening while shown.
+- The test file is `#if os(iOS)`, so `FlickTVTests` compiles without it.
+
+**Builds**
+- From clean DerivedData, `Flick` built for `generic/platform=iOS Simulator` and `FlickTV` built for `generic/platform=tvOS Simulator`, both after the last code change. `FlickTV` `build-for-testing` also compiled `FlickTVTests`.
+- There were no compiler warnings. The only notice was appintentsmetadataprocessor's "no AppIntents.framework dependency".
+- Nothing ran on tvOS, because this Mac has no tvOS Simulator runtime.
+
+**UI tests (XCUITest, synthesized touches on simulators)**
+- `FlickPlayback` passed all 4 tests on a fresh iPhone install after the last code change: the 2 existing tests and 2 new ones.
+- Setup: the generated 24-second testsrc2 film from the README was copied into `Documents/Videos`. flick-serve listened on `127.0.0.1` over the same generated media, without `--allow-downloads`, and FFmpeg chose `h264_videotoolbox`. flick-serve was an APFS clone of a 2026-11-30 debug build from a sibling worktree. That build was made from the split `crates/flick-remote`, and its `crates/flick-remote/src` and `apps/serve/src` match this branch file for file.
+- `testSideTapsSeekAndHoldingPlaysFaster` does the following:
+  - double-taps the left side while playing with the controls hidden;
+  - pauses, then sends a double tap and two more taps on the left ("30 seconds", position 0:00);
+  - double-taps the right ("10 seconds", 0:10, controls still shown);
+  - double-taps the middle (no seek);
+  - single-taps a side twice (the controls hide and show, no seek);
+  - uses AVKit's Skip Forward and Skip Backward, which sit inside the side regions (0:20, then 0:10);
+  - sends a double tap and one more tap on the left ("20 seconds", 0:00);
+  - holds the middle for 6 s while playing (13 s of video), then plays 4 s more (18 s).
+  Positions come from AVKit's elapsed time, read from an accessibility snapshot.
+- `testVoiceOverOffersSeekActionsOnTheVideo` turns VoiceOver on with Xcode 27's `XCUIVoiceOverService` and moves to the video. VoiceOver said "Video Double tap to toggle controls Actions available". A temporary probe, since removed, found SwiftUI had put both actions on `AVPlayerView`, and VoiceOver offers them on the Video element inside it.
+- CI's iPhone job uses Xcode 26.6, whose SDK has no `XCUIDevice.voiceOverService`, so the first CI run of this branch failed to build the UI tests. The test is now guarded by `#if compiler(>=6.4)`, and an older Xcode compiles it as a skip. `xcodebuild build-for-testing` of the `FlickPlayback` scheme still passed with Xcode 27.2 on the Mac mini.
+- An earlier version of the gesture test sent the same kinds of taps with the real 1-second window. It passed 6 runs on the iPhone. On the iPad, XCUITest sometimes waited for SpringBoard to go idle before each call, which left about a second between separate tap calls. The third tap of a run then fell outside the window, and that run failed with "20 seconds".
+- With `FLICK_SEEK_RUN_MS=3000`, both new tests passed twice in a row on the iPad and once more in the final iPhone suite.
+
+**Playback in the simulator, measured from captures**
+- During the final iPhone run, `xcrun simctl io screenshot` captured the display about every 0.4 s. Vision read testsrc2's burned-in timestamp from each frame.
+- **Hold:** playback ran at 2.003× from 1.0 s to 5.6 s into the 6-second press (2.733 to 11.933 s of video in 4.59 s). After release it ran at 1.003× (13.000 to 17.533 s in 4.52 s). An earlier run measured 2.011× and 1.008×.
+- **Seeks while paused**, as frame times:
+  - 12.100 to 0.000 after a double tap and two taps on the left;
+  - 10.000 after a double tap on the right;
+  - still 10.000 after the double tap in the middle and the two single side taps;
+  - 20.000 after Skip Forward, and 10.000 after Skip Backward;
+  - 0.000 after a double tap and one tap on the left.
+  In another run, a paused frame at 2.967 became 12.967 after a right double tap, exactly 300 frames later.
+- **Seek while playing:** 17.2 became 7.3 after a left double tap.
+- **Tap timing:** a temporary log on AVKit's controls tap, since removed, showed it firing 0.43 s after touch-down for a single tap on a side and 0.07 to 0.09 s for one in the middle. This shows the middle isn't delayed.
+- **Hold release:** the controls didn't come back when the hold ended.
+- **Inspected captures:**
+  - the indicator over the paused video with AVKit's controls up, on iPhone and iPad, with its label below the skip buttons;
+  - the indicator while playing with the controls hidden ("30 seconds" with the arc, ripple, and chevrons);
+  - the "2×" pill at the top center during the hold, fading out on release;
+  - the SRT sidecar caption, still drawn over the video at Original and 480p;
+  - local resume at 0:11.
+- **Opening indicator:** "Opening video…" appeared in 2 consecutive captures, 0.53 s and 0.91 s after switching to 480p. It wasn't in the capture at 0.16 s and was gone by 1.34 s. It never appeared while the local film opened. The captures are 0.4 s apart, so this agrees with the 300 ms delay and 400 ms minimum but doesn't measure them; the unit test does.
+- **Landscape:** an exploratory run on an earlier build with the same recognizers turned the iPhone to landscape. A left double tap in the inline player went from 0:21 to 0:11.
+
+**Full screen no longer goes black (bug from `main`, fixed in a follow-up commit)**
+
+The bug: AVKit's full-screen button left a black screen. Full screen covers `PlayerScreen`, SwiftUI called its `onDisappear`, and that closed the session, which a temporary log confirmed. The same black screen appeared with `main`'s code before any of this work.
+
+What changed:
+- The session now closes in `NativePlayer.dismantleUIViewController`, which SwiftUI calls only when the player leaves for good, as on Done. Being covered by full screen doesn't call it.
+- SwiftUI also starts the screen's tasks again when full screen closes, which logs showed. So the player opens a quality only if it isn't already open, instead of reloading the video.
+- AVKit pauses as full screen closes, by Close or by a swipe. The stack showed `-[AVPlayerViewController transitionController:willBeginDismissingViewController:]` calling `pauseForAllCoordinatedPlaybackParticipants`. The coordinator now puts back the rate from when closing began, if the video was playing and isn't at its end.
+- In full screen, captions were drawn below the picture, because `videoBounds` was converted from the controller's view, which AVKit leaves behind. They're now converted from the overlay's superview, which moves with the video.
+- The gesture recognizers were already on the view that AVKit moves into full screen. Logs showed them on the same surface going in and coming out.
+- The checkpoint when the app leaves the foreground is unchanged.
+
+What ran, on a new disposable iPhone 18 Pro simulator (iOS 27.2), deleted afterward:
+- **Unit tests:** `xcodebuild test -scheme Flick` passed 15 of 15.
+- **UI tests:** `FlickPlayback` passed 5 of 5 on a fresh install against loopback flick-serve with the standard generated media. The 5 were the 4 earlier tests and the new `testFullScreenKeepsPlayingWithGestures`, which passed 3 more times on its own. The new test:
+  - pauses at 0:00 and enters full screen, where `playing-title` is no longer visible;
+  - double-taps the right side (10 s, with the indicator showing), then the left (0 s);
+  - plays, and checks that the position advances;
+  - closes full screen with AVKit's Close button;
+  - checks that the position continues from where full screen left it and keeps advancing.
+- **Builds:** `FlickTV` and its tests built for `generic/platform=tvOS Simulator`, and `Flick` built for `generic/platform=iOS Simulator`, from clean DerivedData with no compiler warnings. Nothing ran on tvOS. XcodeGen produced no project diff.
+- **Measured from captures (simulator, synthesized touches):** OCR of the burned-in timestamp gave these results.
+  - **Local video:** playback ran at 0.997× in full screen and 1.001× after Close, with no gap in frame times around the tap.
+  - **Swipe-down exit:** after a swipe down, the video kept playing to its last frame, 23.967 s.
+  - **Remote 60-second episode:** this hand check used a temporary test and its own loopback server. It chose 1.5× in AVKit's speed menu, which for remote video is under More Controls, and turned the SRT sidecar on. Playback measured:
+    - 1.502× inline;
+    - 1.506× in full screen;
+    - about 1.95× while held, in full screen;
+    - 1.502× after release;
+    - 1.492× after leaving full screen.
+  - **Captions:** screenshots showed the sidecar caption on the bottom of the picture in full screen, and in place again after leaving.
+
+**Not run or not verified**
+- No physical iPhone or iPad, and no human touches. Every gesture was synthesized by XCUITest in a simulator.
+- Picture in Picture wasn't started, so the switch-off path is untested. Starting it from full screen is untested too.
+- Reduce Motion wasn't turned on.
+- No VoiceOver action was activated, because XCUITest can't pick a custom action.
+- Double taps weren't tried on a remote video. Nothing was tried in iPad landscape, and full screen wasn't tried on iPad.
+- A long press on a paused video is covered by unit tests only.
+- CI hasn't run this branch.
+
+### Android double-tap seeking, hold for 2×, and delayed spinners on 2026-12-02
+
+Requested by the user: YouTube-style touch gestures in the Android app. Built on branch `worktree-agent-ae8bd6b0b29e99280` from `main` at `7bd4667`.
+
+What changed, in `apps/android` only:
+- **Double-tap a side.** Double-tapping the outer 40% on either side seeks back or forward 10 s. An arc over that side shows arrows and the run's total ("20 seconds"), with a ripple from each tap. While the arc is up (750 ms after the last tap), each further tap on that side adds 10 s at once. A tap on the other side starts a run that way, and taps in the middle are ignored. Seeks stop at 0 and at the duration.
+- **Taps.** A single tap still shows or hides the controls. In the middle it does so at once; on a side it waits for the double-tap timeout (300 ms). A double-tap in the middle toggles twice, as before. A touch that moves past the touch slop is a plain tap.
+- **Touch and hold.** After the system long-press timeout, the video plays at 2× until the finger lifts or the touch is cancelled. A "2×" pill shows at the top center, and the controls and the top bar step aside. A paused video plays while held and pauses again on release. The speed before the hold is put back exactly, unless another speed was picked during it. Nothing is saved. Holding does nothing at the end of the video.
+- **How.** `FlickPlayerView` subclasses Media3's `PlayerView`. It sees only the touches that no control takes, so the buttons and time bar work as before. The tap, run, and hold logic is plain Kotlin (`PlayerGestures`), as are the speed restore (`SpeedHold`) and the indicator timing (`DelayedIndicator`).
+- **Accessibility.** Accessibility services still click the player to show the controls. The player also offers "Back 10 seconds" and "Forward 10 seconds" actions. The arc is a polite live region described as, for example, "Forward 20 seconds".
+- **Off cases.** The gestures are off in Picture in Picture and while an error shows. With Remove animations on, the arc, arrows, ripple, and pill appear and go without motion.
+- **Spinners.** "Opening video…" shows only after loading has lasted 300 ms, then stays at least 400 ms, like the desktop's `OPEN_DELAY` and `LOADING_MIN`. Media3's buffering spinner showed at once and Flick only chose its mode. Flick now draws its own spinner in the player's overlay frame, under the controls, with the same timing. It shows only after the video first played, since "Opening video…" covers the first load.
+
+Checked on the Mac mini (macOS 27.2) with Homebrew's JDK 17.0.21.1, Gradle 9.9.3, AGP 9.5.3, Kotlin 2.4.21, Compose BOM 2026.11.01, and Media3 1.11.1. The SDK was reinstalled for this: platform 37.2, build-tools 36.0.0, platform-tools 37.0.3, and emulator 37.3.10.
+
+**Baseline.** On an exported copy of unmodified `main`, `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` passed: 20 unit tests in 4 classes. Lint reported three `NewerVersionAvailable` warnings (Kotlin 2.5.0 is out).
+
+**JVM unit tests.** `:app:testDebugUnitTest` passed 52 tests in 7 classes, 32 of them new:
+- `PlayerGesturesTest` (19): the 40% zones, the middle answering at once, a side waiting 300 ms, and a double-tap seeking without a tap. Also each further tap adding a step, a run ending and starting over, the other side starting a run, middle taps ignored during a run, and different sides being two taps. Holds start at the timeout and end on lift, cancel, reset, or a lost lift. A held tap drops the pending tap and ends a run, and a moved touch is a plain tap. Without gestures every touch is a plain tap, and accessibility seeks join a run.
+- `DelayedIndicatorTest` (6): the 300 ms and 400 ms values, work under 300 ms showing nothing, and the 400 ms minimum. A long wait hides at once when it ends, resumed work keeps the indicator up, and a new wait gets its own delay.
+- `SpeedHoldTest` (7): the exact speed is put back, and a paused video plays while held and pauses after. A speed picked during the hold and a pause during the hold are both kept. A second begin and an end without a begin change nothing. Seeks are clamped.
+
+**Builds and lint.** On the final commit, `./gradlew --rerun-tasks :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest :app:assembleRelease` passed. The debug APK is 17.6 MB and the minified, unsigned release APK 2.6 MB. Lint reports the same three `NewerVersionAvailable` warnings as `main` and nothing else. One new `ClickableViewAccessibility` warning was suppressed: lint can't follow a tap through `PlayerGestures` to `performClick`.
+
+**Instrumented test on an emulator.** The emulator was headless API 37 (AOSP `default` arm64 image), started with `-gpu swiftshader_indirect -feature -HardwareDecoder`. It decoded with `c2.android.avc.decoder`. The video was a generated 120 s `testsrc` H.264/AAC MP4 with the time drawn in each frame, pushed to `/sdcard/Movies`. Playback was muted.
+- The new `GestureTest` passed all 5 tests: twice on the final code and three times on the code just before the top-bar fix (about 15 s per run). It injects touches through UiAutomation with set event times, with the video paused at 30 s, and checks:
+  - A double-tap seeks to exactly 40 s, and further taps reach 50 s and 60 s. The arc's text in the accessibility tree reads "Forward 10/20/30 seconds" and then goes. The controls never toggle, and it stays paused. Back from there lands on 50 s, and the other side then on 60 s.
+  - A double-tap at 4 s lands on 0. One 3 s before the end lands on the end: ExoPlayer reports 119,999 ms of 120,000 ms.
+  - A side tap hides the controls only after the double-tap wait. Middle taps show and hide them, and a middle double-tap doesn't seek.
+  - Holding from a paused 1.25× gives 2×, playing, the pill, and hidden controls. Release gives 1.25×, paused, no pill, and a position past 31 s.
+  - "Forward 10 seconds" and "Back 10 seconds" performed on the player's accessibility node move to 40 s, then 20 s, and the arc reads "Back 20 seconds".
+- Two test-only problems came up while writing it. A Compose test rule drove the app's frame clock, so the player screen never composed between waits; the test doesn't use one. UiAutomation's node cache kept the arc's old text after it changed; the test clears that cache before each search.
+
+**Interactive playback, by hand with `adb`, screenshots inspected:**
+- **Seeking while playing.** A double-tap on the right while playing at 40 s showed the arc with "10 seconds", and a third tap showed "20 seconds" with a fresh ripple. From the end (2:00), a double-tap on the left showed "10 seconds" with left-pointing arrows and the video at 110 s.
+- **Seeking while paused.** With the video paused at 0:27 and the controls up, a double-tap on the right gave 0:37. Three taps on the left then gave "20 seconds" and 0:17. The controls stayed up and the video stayed paused.
+- **Hold while paused.** A 3 s hold from paused 0:17 showed the 2× pill with the controls hidden and the video moving. After release it was paused at 0:21 with the controls back, and Media3's Speed menu read Normal.
+- **Hold from 1.5×.** With 1.5× picked in that menu and the video playing, a hold showed the pill, and the menu read 1.5× afterwards.
+- **Rate.** From the drawn time: 3 s in 3.11 s before a hold, and 7 s in 3.13 s during one.
+- **Remove animations.** With all three animation scales at 0, the arc looked the same in two captures 250 ms apart: three full-white arrows and no ripple. The pill's arrows were static too.
+- **Found by hand: the top bar dimmed the pill.** In that run the pill was dimmed, because the top bar was still up and its gradient covered it. The pill's brightest pixel was 189 of 255. The bar now hides during a hold, and in the recapture it is 255.
+- **Home during a hold.** Pressing Home 1 s into a 6 s hold moved Flick into a pinned window with no pill or arc. It played at 1× there: 32 s to 35 s in 3.4 s.
+- **Landscape.** The arc, ripple, "20 seconds", and pill drew as in portrait.
+- **Spinners over slow HTTP.** A loopback server answered each request after 1.5 s, and the app opened its URL through a `VIEW` intent, with emulator Wi-Fi off and local network access granted.
+  - A double-tap back past the buffered range stalled for about 1.5 s. Flick's buffering spinner appeared between 0.25 s and 0.38 s after the seek, in frames about 130 ms apart. It stayed until the video moved again.
+  - The slow open showed "Opening video…". The launch animation covered the player's first frames, so the 300 ms delay before it was not measured on screen; the unit tests cover that timing.
+
+**Seen on `main`, not changed.** From open, the top bar stays up while Media3's controls are hidden, until the controls are first toggled. `controlsVisible` starts true. Main's own APK showed the bar without controls 6 s after open. Starting a `VIEW` intent while Flick was in Picture in Picture played the new video inside the pinned window with the top bar showing. This was seen once and not investigated.
+
+**Not covered:**
+- TalkBack itself: the AOSP image has none. The custom actions were run through UiAutomation's accessibility tree. Whether TalkBack announces each change to the arc's live region is unverified.
+- Physical phones and tablets, and Android 8 to 11.
+- Remote and HLS playback with the gestures, and a quality switch near a hold.
+- `PlaybackTest`, which needs a flick-serve.
+- The buffering spinner in Picture in Picture.
+- The CI workflow.
+
+The AVD and the system image were deleted afterwards. The screenshots are in `/tmp/flick-android-gestures-ae8b/shots` on the Mac mini.
+
 ### Fedora RPM on 2026-12-01
 
 - On Fedora 44, DNF rejected the published v0.1.3 `.deb`. The tarball failed to start because `libxkbcommon-x11.so.0` was missing.
