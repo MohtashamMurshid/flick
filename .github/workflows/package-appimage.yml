@@ -42,33 +42,38 @@ jobs:
           ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
-      - name: Install build and packaging dependencies
+      - name: Build and verify the release files in clean Ubuntu
         run: |
-          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            build-essential pkg-config clang cmake libfontconfig-dev libwayland-dev \
-            libx11-xcb-dev libxkbcommon-x11-dev libssl-dev libvulkan1 libmpv2 libdvdnav4 \
-            libbluray2 ffmpeg curl file desktop-file-utils squashfs-tools shellcheck
+          mkdir -p "$RUNNER_TEMP/appimage-build"
+          # Install binary packages and fetch their exact sources from the same APT indexes.
+          docker run --rm --pull always \
+            -v "$GITHUB_WORKSPACE:/src:ro" \
+            -v "$RUNNER_TEMP/appimage-build:/output" \
+            -w /src -e CARGO_TARGET_DIR=/var/tmp/flick-target -e TMPDIR=/var/tmp \
+            ubuntu:24.04 bash -euo pipefail -c '
+              sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/ubuntu.sources
+              apt-get update
+              apt-get install --no-install-recommends -y \
+                build-essential pkg-config clang cmake libfontconfig-dev libwayland-dev \
+                libx11-xcb-dev libxkbcommon-x11-dev libssl-dev libvulkan1 libmpv2 libdvdnav4 \
+                libbluray2 ffmpeg ca-certificates curl file desktop-file-utils squashfs-tools shellcheck
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.99.0
-
-      - name: Build and verify the release files
-        run: |
-          shellcheck scripts/package-appimage.sh scripts/check-appimage-desktop.sh packaging/linux/AppRun
-          scripts/package-appimage.sh "$RUNNER_TEMP/appimage"
-          cd "$RUNNER_TEMP/appimage"
-          sha256sum -c Flick-x86_64.AppImage.sha256
+              curl --proto "=https" --tlsv1.2 -fsSL https://sh.rustup.rs -o /var/tmp/install-rustup.sh
+              sh /var/tmp/install-rustup.sh -y --profile minimal --default-toolchain none
+              export PATH="$HOME/.cargo/bin:$PATH"
+              shellcheck scripts/package-appimage.sh scripts/check-appimage-desktop.sh packaging/linux/AppRun
+              scripts/package-appimage.sh /output/artifacts
+              scripts/make-test-video.sh /output/appimage-test.mp4
+              cd /output/artifacts
+              sha256sum -c Flick-x86_64.AppImage.sha256
+            '
 
       - name: Play a generated video in clean Ubuntu and Fedora containers
         run: |
-          scripts/make-test-video.sh "$RUNNER_TEMP/appimage-test.mp4"
           mounts=(
-            -v "$RUNNER_TEMP/appimage/Flick-x86_64.AppImage:/flick.AppImage:ro"
-            -v "$RUNNER_TEMP/appimage-test.mp4:/clip.mp4:ro"
-            -e APPIMAGE_EXTRACT_AND_RUN=1 -e FLICK_AUDIO=null
+            -v "$RUNNER_TEMP/appimage-build/artifacts/Flick-x86_64.AppImage:/flick.AppImage:ro"
+            -v "$RUNNER_TEMP/appimage-build/appimage-test.mp4:/clip.mp4:ro"
+            -e APPIMAGE_EXTRACT_AND_RUN=1 -e FLICK_AUDIO=null -e TMPDIR=/var/tmp
           )
           docker run --rm "${mounts[@]}" ubuntu:24.04 bash -ec '
             apt-get update
@@ -95,7 +100,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.commit != '' && 'release-appimage' || 'flick-appimage' }}
-          path: ${{ runner.temp }}/appimage/
+          path: ${{ runner.temp }}/appimage-build/artifacts/
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

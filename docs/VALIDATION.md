@@ -3880,6 +3880,12 @@ Release builds, Windows/macOS execution, audible output, successful portal selec
 - The packaged app presented the clip on Weston and Xvfb on Fedora 44 using Mesa software graphics. The build host denied the FUSE mount, so these checks used extract-and-run.
 - `cargo fmt --all -- --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed on Ubuntu 24.04 (929 passed, 58 ignored). ShellCheck and actionlint passed.
 
+### AppImage build in a clean Ubuntu container on 2026-12-02
+
+- GitHub Actions run `46731020413` failed to download the `icu` source for `libicu74` `74.2-1ubuntu3.1`, which was already installed on the runner. Running the revised workflow's build step locally in a fresh `ubuntu:24.04` container built Flick in release mode and bundled `libicu74` `74.2-1ubuntu3.2`. The manifest and source archive contained that exact source version. `sha256sum -c` verified the AppImage and its source archive.
+- The revised workflow's playback step loaded both disc libraries and decoded and sought in a generated H.264 clip in clean Ubuntu 24.04 and Fedora 44 containers without system libmpv. The Fedora check also presented a frame in a Flick window under headless Weston with software graphics. These checks used extract-and-run.
+- ShellCheck passed for the packaging scripts and the workflow's shell steps. `actionlint` passed for `package-appimage.yml` and `release.yml`.
+
 ## Native build prerequisites
 
 Use the Rust 1.99.0 toolchain pinned in `rust-toolchain.toml`, including `rustfmt` and `clippy`. The application pins GPUI 0.2.2 and commits `Cargo.lock`; use `--locked` for repeatable dependency resolution. libmpv is loaded at runtime, so ordinary compilation and unit tests do not require libmpv headers or a linker import library. Transfer-only checks use `--no-default-features` and require no desktop prerequisites.
