@@ -50,9 +50,10 @@ classes, which brings a Java runtime. Then run ./flick. To add it to the
 application menu, copy flick.desktop to ~/.local/share/applications and
 flick.svg to ~/.local/share/icons/hicolor/scalable/apps. Set Exec= in the
 desktop file to the full path to this folder's flick followed by %U. To also
-open CAF audio and .trp or .tp recordings from the file manager, copy
-flick.xml to ~/.local/share/mime/packages and run
-update-mime-database ~/.local/share/mime.
+open CAF audio and .trp or .tp recordings from the file manager, run:
+  mkdir -p ~/.local/share/mime/packages
+  cp flick.xml ~/.local/share/mime/packages/flick.xml
+  update-mime-database ~/.local/share/mime
 EOF
 
 if [ -n "$smoke_video" ]; then
