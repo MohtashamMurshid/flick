@@ -8,4 +8,4 @@ Icon=flick
 Terminal=false
 StartupWMClass=flick
 Categories=AudioVideo;Video;Audio;Player;
-MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;audio/mpeg;audio/flac;audio/mp4;audio/x-wav;application/x-bittorrent;x-scheme-handler/magnet;x-scheme-handler/flick;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/vnd.avi;video/x-msvideo;video/mpeg;video/mp2t;video/x-ms-wmv;video/x-flv;video/ogg;video/3gpp;audio/mpeg;audio/mp4;audio/x-m4b;audio/aac;audio/flac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/vnd.wave;audio/x-wav;audio/x-aiff;audio/x-aifc;audio/x-ms-wma;audio/x-ape;audio/x-wavpack;audio/x-matroska;audio/x-dsf;audio/x-dff;audio/x-musepack;audio/x-tta;audio/x-caf;audio/x-mpegurl;application/vnd.apple.mpegurl;audio/x-scpls;application/xspf+xml;audio/x-ms-asx;application/vnd.ms-wpl;application/x-cue;application/x-bittorrent;x-scheme-handler/magnet;x-scheme-handler/flick;

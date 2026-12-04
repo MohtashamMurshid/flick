@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="audio/x-caf">
+    <comment>Core Audio Format audio</comment>
+    <magic priority="50">
+      <match type="string" value="caff" offset="0"/>
+    </magic>
+    <glob pattern="*.caf"/>
+  </mime-type>
+  <mime-type type="video/mp2t">
+    <glob pattern="*.trp"/>
+    <glob pattern="*.tp"/>
+  </mime-type>
+</mime-info>

@@ -39,6 +39,7 @@ install -m 755 target/release/flick "$stage/flick"
 install -m 644 packages/brand/flick-app-icon.svg "$stage/flick.svg"
 install -m 644 LICENSE "$stage/LICENSE"
 install -m 644 packaging/linux/flick.desktop "$stage/flick.desktop"
+install -m 644 packaging/linux/flick.xml "$stage/flick.xml"
 cat > "$stage/README" <<EOF
 Flick $version for Linux (x86_64)
 
@@ -48,7 +49,10 @@ For Blu-ray BD-J (Java) menus, also install libbluray-bdj, libbluray's Java
 classes, which brings a Java runtime. Then run ./flick. To add it to the
 application menu, copy flick.desktop to ~/.local/share/applications and
 flick.svg to ~/.local/share/icons/hicolor/scalable/apps. Set Exec= in the
-desktop file to the full path to this folder's flick followed by %U.
+desktop file to the full path to this folder's flick followed by %U. To also
+open CAF audio and .trp or .tp recordings from the file manager, copy
+flick.xml to ~/.local/share/mime/packages and run
+update-mime-database ~/.local/share/mime.
 EOF
 
 if [ -n "$smoke_video" ]; then
@@ -65,6 +69,7 @@ deb=$work/deb
 mkdir -p "$deb/DEBIAN" "$deb/usr/bin" "$deb/usr/share/applications" "$deb/usr/share/doc/flick"
 install -m 755 target/release/flick "$deb/usr/bin/flick"
 install -m 644 packaging/linux/flick.desktop "$deb/usr/share/applications/flick.desktop"
+install -Dm644 packaging/linux/flick.xml "$deb/usr/share/mime/packages/flick.xml"
 install -Dm644 packages/brand/flick-app-icon.svg "$deb/usr/share/icons/hicolor/scalable/apps/flick.svg"
 install -m 644 LICENSE "$deb/usr/share/doc/flick/copyright"
 size=$(du -sk "$deb/usr" | cut -f1)

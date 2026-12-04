@@ -6,6 +6,22 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Linux Open With for playlists and every recognized format on 2026-12-04
+
+Requested by the user: on Fedora, Open With on an M3U playlist offered mpv and Elisa but not Flick. Flick opens playlists given as arguments (`playlist_ui::is_playlist`, then `open_playlist`), but `packaging/linux/flick.desktop` declared ten media types plus torrents, and no playlist type.
+
+What changed:
+- `MimeType` covers the extensions that have a MIME type in `flick_core::library::is_video`, `flick_tags::AUDIO_EXTENSIONS`, `teletext::is_recording`, and `flick_core::playlist::EXTENSIONS`, using the canonical shared-mime-info names and keeping the older `video/x-msvideo` and `audio/x-wav` aliases. Archives and ISO images stay out, as on macOS: they aren't only media, and Flick would be offered for every ZIP or installer image.
+- `packaging/linux/flick.xml` defines `audio/x-caf` (`*.caf`, magic `caff`) and adds `*.trp` and `*.tp` to `video/mp2t`; shared-mime-info 2.4 and 2.5.1 know none of them. The RPM and `.deb` install it in `/usr/share/mime/packages`, where their triggers rebuild the database; the tarball carries it with instructions.
+- `.alac` and `.rec` have no MIME type and get none: ALAC lives in `.m4a` and `.caf` files, and `.rec` is used by unrelated formats, which a new glob would relabel system-wide.
+
+**Checked on Ubuntu 26.04.1** (GLib 2.88.0 `gio`, nixpkgs desktop-file-utils 0.28 and shared-mime-info 2.5.1):
+- `desktop-file-validate` passed for the old and new desktop entries, and `xmllint --noout` for `flick.xml`.
+- One generated file per recognized extension (49), with real headers where the content decides the type (transport stream sync bytes, Ogg Vorbis and Opus, `#EXTM3U`, `caff`). Each desktop entry was installed alone in a temporary `XDG_DATA_HOME` with `update-desktop-database`, plus `update-mime-database` for the new MIME package. `gio info` gave each file's type and `gio mime` listed the applications registered for it. Before: Flick was offered for 16 of the 49. After: 47, including `.m3u` and `.m3u8` (`audio/x-mpegurl`), `.caf`, `.trp`, and `.tp`; only `.alac` and `.rec` remain.
+- A `%U` entry launched with `gio launch` received a local file as its path, not a `file://` URI, which `cli::Launch::media_paths` would not convert.
+- `rpmbuild -bb packaging/linux/flick.spec` (nixpkgs rpm 6.1.0) with a placeholder binary passed `desktop-file-validate` and packed `flick.xml` in `share/mime/packages`. ShellCheck passed for `scripts/package-linux.sh` and actionlint for `package-windows-linux.yml`.
+- Not run: the release RPM and `.deb` builds with the real binary (left to `package-fedora.yml` and `package-windows-linux.yml`), and an interactive Open With from a file manager on Fedora.
+
 ### Desktop hold for 2×, volume on every step, and seeks that add up on 2026-12-02
 
 Requested by the user, as three items from a YouTube-style player checklist. Desktop only (`apps/desktop`); Android and iOS were done separately.
