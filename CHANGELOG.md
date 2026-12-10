@@ -2,6 +2,59 @@
 
 Every release of Flick, newest first. Each section is written from the changesets merged since the release before it; [Releasing](docs/RELEASING.md) explains how.
 
+## 0.1.4 (2026-12-10)
+
+### Features
+
+#### Android: double-tap to seek and touch and hold for 2×, as on YouTube
+
+- Double-tap the left or right side of the video to go back or forward 10 seconds. Keep tapping that side to add 10 seconds per tap. An arc on that side shows the total.
+- Touch and hold the video to play at 2× until you let go. A paused video plays while you hold and pauses again when you let go. Your chosen speed comes back afterwards.
+- A single tap still shows or hides the controls. A tap on either side now waits a moment to check for a second tap.
+- TalkBack users can go back or forward 10 seconds from the video's actions menu.
+- "Opening video…" and the buffering spinner appear only after 300 ms, then stay at least 400 ms, so quick loads no longer flash them.
+- The gestures are off in Picture in Picture. With Remove animations on, the arc, arrows, and 2× label appear and disappear without motion.
+
+#### Hold to play at 2×, volume on every step, and seeks that add up
+
+- Holding Space (or whatever key plays and pauses), or holding the mouse button on the video, plays at 2× until you let go, then goes back to the speed you had. A "2×" badge shows at the top of the video while it lasts. A quick press still pauses, a click still does what it did, and dragging doesn't count as holding. The faster speed is never remembered for next time.
+- ↑ and ↓ now show the volume on every step, not only above 100%, and muting shows "Muted". Screen readers still hear the level once.
+- Pressing ← or → several times in a row now moves by all of the presses, even before the video catches up, and shows the total, such as "+30 s · 12:34".
+
+#### Install Flick on Fedora with DNF
+
+The x86_64 RPM adds Flick to the application menu and uses Fedora's system libraries.
+
+#### Double-tap to skip and hold for 2× on iPhone and iPad
+
+- Double-tap the left or right side of the video to go back or forward 10 seconds. Keep tapping the same side to add 10 seconds each time. A soft arc on that side shows "10 seconds", "20 seconds", and so on.
+- While a video plays, press and hold it to watch at 2×. A "2×" label shows at the top while you hold, and the speed goes back to what it was when you let go.
+- A single tap still shows and hides the controls. The middle of the video and the player's own buttons work as before. None of this applies in Picture in Picture.
+- With VoiceOver, the video offers Skip Back 10 Seconds and Skip Forward 10 Seconds as actions.
+- With Reduce Motion on, the side indicator fades in and out without the ripple or moving arrows.
+- The player's full-screen button no longer leaves a black screen. The video keeps playing in full screen with its speed, captions, and the new gestures, and goes on playing when you leave full screen.
+- "Opening video…" appears only once opening has taken 0.3 seconds, and then stays at least 0.4 seconds, so a video that opens quickly no longer flashes it.
+
+#### Watch a streamed video in any browser
+
+- Open a **Stream on this network** link in a browser on a phone, tablet, or computer to get a player page. VLC, TVs, and other Flicks still get the video itself from the same link.
+- The page plays the file as it is when the browser can. Otherwise Flick converts it to H.264 and AAC as the browser plays, from wherever you seek, so AVI, MKV with DTS or TrueHD sound, HEVC, and other formats play in Chrome, Firefox, and Safari. The macOS app includes the FFmpeg this needs; elsewhere Flick uses an installed one.
+- **Stream Converted** links open in a browser too, starting where streaming started, with a timeline that grows as Flick converts more.
+- The page has the controls of Flick's own player: skips, the timeline, volume, speed, picture in picture, AirPlay in Safari, full screen, keyboard shortcuts, and double taps on a phone.
+- When Flick stops streaming, an open page says so instead of spinning.
+
+#### Watch your library from any browser
+
+- [flick.mohtasham.dev/watch](https://flick.mohtasham.dev/watch) lists a shared library and plays it in a browser on any device in your tailnet, laid out like Flick's own library with Continue Watching, Shows, and Films. The videos come straight from your computer over Tailscale; nothing is uploaded.
+- Turn on **Allow browsers** under **Share my library on Tailscale** in **Settings → Remote Libraries**, or start `flick-serve` with `--web`. The browser pairs with the same six-digit code another Flick uses, and remembers it until **Sign Out**.
+- Videos the browser can't play as they are play at a converted quality. The player switches qualities, audio tracks in a conversion, and subtitles, and Continue Watching follows you between browsers and Flicks.
+- Browsers need HTTPS, so the library server also speaks HTTPS on its port with your computer's Tailscale certificate. Other Flicks keep using plain HTTP.
+
+### Fixes
+
+- Keep Flick open when the Linux desktop changes its color scheme
+- Wait for playback cleanup before exiting Flick
+
 ## 0.1.3 (2026-12-01)
 
 ### Features
