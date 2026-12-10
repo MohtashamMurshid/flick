@@ -26,6 +26,12 @@ pub struct RemoteSettings {
     /// write route answers 403 while it is off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub allow_downloads: bool,
+    /// "Allow browsers": the shared library also answers
+    /// flick.mohtasham.dev/watch, over HTTPS with this machine's Tailscale
+    /// certificate. Off by default, because the certificate puts the
+    /// machine's Tailscale name in public certificate logs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub allow_browsers: bool,
     /// Where remote-started downloads go; None uses the app's download folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_dir: Option<std::path::PathBuf>,
@@ -60,6 +66,7 @@ impl Default for RemoteSettings {
             serve: false,
             serve_name: String::new(),
             allow_downloads: false,
+            allow_browsers: false,
             download_dir: None,
             share_roots: Vec::new(),
             default_destination: String::new(),

@@ -203,18 +203,61 @@ impl Flick {
         }
     }
 
+    /// What a browser that opens the stream's link shows: the video's
+    /// title, and the codecs that decide whether it can play the file as it
+    /// is. Browsers play a file's first audio track, so that one counts.
+    pub(super) fn browser_page(&self) -> flick_cast::BrowserPage {
+        let codec = |kind: &str| {
+            self.snapshot
+                .tracks
+                .iter()
+                .find(|track| {
+                    track.kind == kind && !track.albumart && track.external_path.is_none()
+                })
+                .map(|track| track.codec.clone().unwrap_or_default())
+        };
+        let source = self.source();
+        let title = source
+            .and_then(Source::local_path)
+            .and_then(|path| self.store.data.video(path))
+            .map(|video| video.title.clone())
+            .or_else(|| source.map(Source::title))
+            .unwrap_or_default();
+        flick_cast::BrowserPage {
+            title,
+            video_codec: codec("video"),
+            audio_codec: codec("audio"),
+            converted: None,
+        }
+    }
+
+    /// Streams the playing file as it is.
+    pub(super) fn start_stream(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        match crate::stream_out::StreamOut::start(path, self.browser_page()) {
+            Ok(stream) => {
+                self.stream_out = Some(stream);
+                self.show_status(tr("Streaming; copy the link to another device"));
+            }
+            Err(error) => self.error = Some(format!("{error:#}")),
+        }
+        cx.notify();
+    }
+
     /// Streams `input` converted, from the current moment, once its first
     /// segment is ready.
     pub(super) fn start_converted_stream(&mut self, input: String, cx: &mut Context<Self>) {
         let from = self.snapshot.position;
+        let title = self.browser_page().title;
         self.stream_out = None;
         self.show_status(tr("Starting the converted stream"));
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let started = cx
-                .background_executor()
-                .spawn(async move { crate::stream_out::StreamOut::start_converted(&input, from) })
-                .await;
+            let started =
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::stream_out::StreamOut::start_converted(&input, from, title)
+                    })
+                    .await;
             let _ = this.update(cx, |this, cx| {
                 match started {
                     Ok(stream) => {
@@ -498,18 +541,7 @@ impl Flick {
                         tr("Start Streaming"),
                         false,
                         cx,
-                        move |this, _, cx| {
-                            match crate::stream_out::StreamOut::start(&path) {
-                                Ok(stream) => {
-                                    this.stream_out = Some(stream);
-                                    this.show_status(tr(
-                                        "Streaming; copy the link to another device",
-                                    ));
-                                }
-                                Err(error) => this.error = Some(format!("{error:#}")),
-                            }
-                            cx.notify();
-                        },
+                        move |this, _, cx| this.start_stream(&path, cx),
                     ));
                 }
                 buttons = buttons.child(self.button(

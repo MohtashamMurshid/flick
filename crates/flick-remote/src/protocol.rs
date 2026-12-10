@@ -56,6 +56,10 @@ pub struct Hello {
     pub server_name: String,
     /// A pairing code is currently valid on the server's screen or log.
     pub pairing_open: bool,
+    /// `https://<name>.<tailnet>.ts.net:<port>` when the server also speaks
+    /// HTTPS with its Tailscale certificate, so pages on the allowed web
+    /// origins can reach it; None otherwise.
+    pub web: Option<String>,
 }
 
 /// `POST /v1/pair`, no token: a six-digit code the owner showed. The server
@@ -73,6 +77,17 @@ pub struct PairReply {
     pub pairing: String,
 }
 
+/// `POST /v1/watch`: a ticket that stands in for the token in the path of
+/// media, poster, HLS, and subtitle requests from a browser, as
+/// `/v1/w/<ticket>/media/<id>`, until it expires.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WatchTicket {
+    pub ticket: String,
+    /// Seconds from now.
+    pub expires_in: u64,
+}
+
 /// An audio stream inside the file, selectable for transcode tiers with
 /// `?audio=<track>` on the HLS playlist.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -82,6 +97,8 @@ pub struct AudioTrack {
     pub language: Option<String>,
     pub title: Option<String>,
     pub channels: u32,
+    /// FFmpeg's codec name, such as `aac` or `dts`, when known.
+    pub codec: Option<String>,
 }
 
 /// What a server lets paired Flicks do, beyond browsing and playing.
@@ -119,6 +136,9 @@ pub struct Video {
     pub width: u32,
     pub height: u32,
     pub mime: String,
+    /// FFmpeg's name for the video codec, such as `h264` or `hevc`, once
+    /// the server has inspected the file; None before that.
+    pub video_codec: Option<String>,
     pub episode: Option<Episode>,
     /// False while a torrent download is still verifying this file; the
     /// media route answers 409 until it is complete.

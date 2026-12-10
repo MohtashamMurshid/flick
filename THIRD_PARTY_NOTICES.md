@@ -44,6 +44,10 @@ Distributing such a bundle distributes GPL binaries. Flick's own source is under
 
 Four agent skills in `.claude/skills/` adapt material from Emil Kowalski's skills (<https://github.com/emilkowalski/skills>): `gpui-motion`, `gpui-review-motion`, `gpui-states`, and `flick-break-ui`. A fifth, `learn-taste`, is copied unchanged apart from a note at its end. They are development guidance for agents; none of it is compiled into Flick. Copyright (c) 2026 Emil Kowalski, under the MIT License. The full text is in [.claude/skills/LICENSE-emilkowalski.md](.claude/skills/LICENSE-emilkowalski.md).
 
+## hls.js
+
+`crates/flick-cast/src/web/hls-1.7.4.light.min.js` is the unmodified light build of [hls.js](https://github.com/video-dev/hls.js) 1.7.4 from npm (`sha512-3GlxGdPvT2YHvQYOt+yOzT/DEior/qJVNIylHA77kgeoBTdQQqi70GwefNEUmHQeNGyjC8U62+bruqW/Tpm+tg==`). Flick compiles it in and serves it to browsers that open a streamed link. Copyright (c) 2017 Dailymotion, with parts derived from the HLS library for video.js, Copyright (c) 2013-2015 Brightcove, under the Apache License 2.0; the full text is below, under GPUI's text input example. Its notice is in `crates/flick-cast/src/web/hls.js-LICENSE`. The website's watch page (`apps/website`) bundles the same version from npm, with the same integrity hash in its `package-lock.json`, and loads it only in browsers without their own HLS.
+
 ## GPUI, vendored with changes
 
 `vendor/gpui` is GPUI 0.2.2 from crates.io, Copyright 2022 - 2025 Zed Industries, Inc., under the Apache License 2.0 (its `LICENSE-APACHE`). Flick changed how it wraps lines, so words in scripts beyond Latin and Cyrillic stay whole and right-to-left paragraphs wrap in reading order; `vendor/gpui/FLICK_PATCH.md` lists the changes, and each is marked `Flick:` in the source.

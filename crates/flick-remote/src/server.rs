@@ -130,6 +130,12 @@ pub struct ServerConfig {
     /// List this machine's MAC and LAN IPv4 addresses in the listing's
     /// `hardware`, for Wake-on-LAN. Normally true.
     pub advertise_hardware: bool,
+    /// Web origins whose pages may use the server from a browser; None
+    /// answers no browser at all. See [`crate::web`].
+    pub web: Option<crate::web::WebAccess>,
+    /// Also speak HTTPS on the same port, with this certificate, for pages
+    /// served over HTTPS. None speaks plain HTTP only. See [`crate::tls`].
+    pub https: Option<crate::tls::Certificate>,
 }
 
 /// The token is left out, so a logged configuration never reveals it.
@@ -150,6 +156,8 @@ impl std::fmt::Debug for ServerConfig {
             )
             .field("pairing", &self.pairing)
             .field("advertise_hardware", &self.advertise_hardware)
+            .field("web", &self.web)
+            .field("https", &self.https)
             .finish()
     }
 }
@@ -157,6 +165,8 @@ impl std::fmt::Debug for ServerConfig {
 /// A running server. Dropping it does not stop it; call [`Server::shutdown`].
 pub struct Server {
     addr: SocketAddr,
+    /// `https://<name>:<port>` once HTTPS is up, or why it is not.
+    web: Option<std::result::Result<String, String>>,
     hls: Arc<HlsState>,
     pairing: Option<PairingCodes>,
     /// [`LISTEN_FILE`] in the state folder, removed on shutdown.
@@ -249,6 +259,7 @@ impl Server {
             advertise_hardware: config.advertise_hardware,
             limiter: RateLimiter::new(UNAUTHENTICATED_PER_MINUTE, Duration::from_secs(60)),
             listen: OnceLock::new(),
+            web: OnceLock::new(),
             stopped,
         });
         // A source that cannot be read at all is a configuration mistake;
@@ -262,12 +273,48 @@ impl Server {
             .with_context(|| format!("Listen on {}", config.bind))?;
         let addr = listener.local_addr()?;
         let _ = state.listen.set(addr);
+        // Without a certificate the server still serves Flick's own
+        // clients; the reason is kept for the owner.
+        let https = match &config.https {
+            Some(source) => Some(crate::tls::prepare(source, &state.state_dir).await.map_err(
+                |problem| {
+                    tracing::warn!("Browsers cannot use this server over HTTPS: {problem:#}");
+                    format!("{problem:#}")
+                },
+            )),
+            None => None,
+        };
+        let web = https.as_ref().map(|https| {
+            https
+                .as_ref()
+                .map(|https| format!("https://{}:{}", https.name, addr.port()))
+                .map_err(Clone::clone)
+        });
+        let _ = state.web.set(web.clone().and_then(Result::ok));
         let close_connections = tokio_util::sync::CancellationToken::new();
         let listener = ClosingListener {
-            inner: listener,
+            incoming: match https {
+                Some(Ok(https)) => {
+                    let (receive, task) = crate::tls::sniff(listener, https.acceptor.clone());
+                    Incoming::Sniffed {
+                        receive,
+                        local: addr,
+                        _task: task,
+                        _https: https,
+                    }
+                }
+                _ => Incoming::Plain(listener),
+            },
             close: close_connections.clone(),
         };
-        let app = router(state.clone()).into_make_service_with_connect_info::<Client>();
+        let gate = Arc::new(crate::web::Gate::new(
+            state.token.clone(),
+            config.web.as_ref(),
+        ));
+        let app = Router::new()
+            .fallback_service(router(state.clone()))
+            .layer(middleware::from_fn_with_state(gate, crate::web::gate))
+            .into_make_service_with_connect_info::<Client>();
         let mut stopped = state.stopped.clone();
         let task = tokio::spawn(async move {
             let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
@@ -279,12 +326,17 @@ impl Server {
         });
         tracing::info!(%addr, videos = state.current().order.len(), "Remote library server listening");
         let listen_file = state.state_dir.join(LISTEN_FILE);
-        let listen = serde_json::json!({ "listen": addr.to_string(), "pid": std::process::id() });
+        let listen = serde_json::json!({
+            "listen": addr.to_string(),
+            "pid": std::process::id(),
+            "web": web.clone().and_then(Result::ok),
+        });
         if let Err(problem) = std::fs::write(&listen_file, listen.to_string()) {
             tracing::warn!("Could not record the listening address: {problem:#}");
         }
         Ok(Server {
             addr,
+            web,
             hls,
             pairing: config.pairing,
             listen_file,
@@ -298,6 +350,15 @@ impl Server {
     /// The bound address, with the real port when 0 was requested.
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Where browsers reach the server, `https://<name>:<port>`, once
+    /// HTTPS is up; `Err` says why it is not; None when it was not asked
+    /// for.
+    pub fn web(&self) -> Option<std::result::Result<&str, &str>> {
+        self.web
+            .as_ref()
+            .map(|web| web.as_ref().map(String::as_str).map_err(String::as_str))
     }
 
     /// The pairing codes `POST /v1/pair` accepts, as given in
@@ -348,12 +409,24 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Clos
     }
 }
 
-/// Accepts TCP connections whose reads and writes fail once `close` is
+/// Accepts connections whose reads and writes fail once `close` is
 /// cancelled, so shutdown can end a connection that hyper would otherwise
 /// keep waiting on.
 struct ClosingListener {
-    inner: tokio::net::TcpListener,
+    incoming: Incoming,
     close: tokio_util::sync::CancellationToken,
+}
+
+/// Plain TCP, or connections sorted into HTTP and HTTPS by
+/// [`crate::tls::sniff`].
+enum Incoming {
+    Plain(tokio::net::TcpListener),
+    Sniffed {
+        receive: tokio::sync::mpsc::Receiver<(crate::tls::Conn, SocketAddr)>,
+        local: SocketAddr,
+        _task: crate::tls::AbortOnDrop,
+        _https: crate::tls::Https,
+    },
 }
 
 impl axum::serve::Listener for ClosingListener {
@@ -361,18 +434,31 @@ impl axum::serve::Listener for ClosingListener {
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (ClosingStream, SocketAddr) {
-        let (inner, addr) = axum::serve::Listener::accept(&mut self.inner).await;
+        let (inner, addr) = match &mut self.incoming {
+            Incoming::Plain(listener) => {
+                let (stream, addr) = axum::serve::Listener::accept(listener).await;
+                (crate::tls::Conn::Plain(stream), addr)
+            }
+            Incoming::Sniffed { receive, .. } => match receive.recv().await {
+                Some(accepted) => accepted,
+                // The accepting task only ends with the listener.
+                None => std::future::pending().await,
+            },
+        };
         let closed = Box::pin(self.close.clone().cancelled_owned());
         (ClosingStream { inner, closed }, addr)
     }
 
     fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        self.inner.local_addr()
+        match &self.incoming {
+            Incoming::Plain(listener) => listener.local_addr(),
+            Incoming::Sniffed { local, .. } => Ok(*local),
+        }
     }
 }
 
 struct ClosingStream {
-    inner: tokio::net::TcpStream,
+    inner: crate::tls::Conn,
     closed: std::pin::Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
 }
 
@@ -507,6 +593,9 @@ struct AppState {
     limiter: RateLimiter,
     /// The bound address, set once the listener exists.
     listen: OnceLock<SocketAddr>,
+    /// Where browsers reach the server over HTTPS, for `hello`; set once
+    /// the listener exists, to None without HTTPS.
+    web: OnceLock<Option<String>>,
     stopped: watch::Receiver<bool>,
 }
 
@@ -741,6 +830,7 @@ fn router(state: Arc<AppState>) -> Router {
         )
         .route("/v1/hash/{id}", get(hash))
         .route("/v1/progress/{id}", get(get_progress).put(put_progress))
+        .route("/v1/watch", post(watch_ticket))
         .route(LOCAL_PAIR_CODE_PATH, post(open_pair_code))
         .with_state(state.clone())
         .merge(crate::hls::router(state.hls.clone()))
@@ -794,6 +884,7 @@ async fn hello(State(state): State<Arc<AppState>>) -> Response {
         protocol: protocol::VERSION,
         server_name: state.name.clone(),
         pairing_open: state.pairing.as_ref().is_some_and(PairingCodes::is_open),
+        web: state.web.get().cloned().flatten(),
     })
     .into_response()
 }
@@ -888,11 +979,25 @@ async fn open_pair_code(State(state): State<Arc<AppState>>, request: Request) ->
     Json(serde_json::json!({ "pair_code": code, "expires_in": expires_in })).into_response()
 }
 
+/// `POST /v1/watch`: a ticket for reading media, posters, HLS, and
+/// subtitles from a browser; see [`crate::web`].
+async fn watch_ticket(State(state): State<Arc<AppState>>) -> Response {
+    Json(protocol::WatchTicket {
+        ticket: crate::web::issue(&state.token, crate::web::now()),
+        expires_in: crate::web::TICKET_LIFETIME.as_secs(),
+    })
+    .into_response()
+}
+
 async fn require_token(
     State(state): State<Arc<AppState>>,
     request: Request,
     next: Next,
 ) -> Response {
+    // The gate already checked the ticket and that the route only reads.
+    if request.extensions().get::<crate::web::Ticketed>().is_some() {
+        return next.run(request).await;
+    }
     let presented = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -1025,6 +1130,10 @@ fn describe(id: &str, entry: &Entry, media: &MediaCache, resume: Option<Progress
         width: or_probed_u32(entry.width, |info| info.width),
         height: or_probed_u32(entry.height, |info| info.height),
         mime: library::video_mime(&entry.path).to_owned(),
+        video_codec: info
+            .as_ref()
+            .map(|info| info.video_codec.clone())
+            .filter(|codec| !codec.is_empty()),
         episode: flick_core::library::parse_episode(&entry.path).map(|episode| protocol::Episode {
             show: episode.show,
             season: episode.season,

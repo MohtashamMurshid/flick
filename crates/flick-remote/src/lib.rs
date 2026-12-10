@@ -12,6 +12,8 @@
 //! - `pairing` holds six-digit pairing codes and the rate limit of the
 //!   routes without a token; `hardware` reads this machine's Wake-on-LAN
 //!   addresses; `cache` caps what the state folder keeps.
+//! - `web` lets pages on allowed origins use the server from a browser
+//!   (CORS and watch tickets); `tls` adds HTTPS on the same port for them.
 
 pub mod auth;
 pub mod bind;
@@ -23,5 +25,7 @@ pub mod library;
 pub mod pairing;
 pub mod protocol;
 pub mod server;
+pub mod tls;
 pub mod transcode;
 pub mod transfers;
+pub mod web;

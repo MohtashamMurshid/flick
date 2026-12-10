@@ -26,12 +26,16 @@ use tokio::{
 };
 use tokio_util::io::ReaderStream;
 
+use crate::browser::{self, BrowserPage};
+
 type Resources = Arc<RwLock<HashMap<String, Resource>>>;
 
 #[derive(Clone)]
 struct Resource {
     content_type: HeaderValue,
     source: Source,
+    /// What a browser's player page shows; see [`MediaServer::set_page`].
+    page: Option<Arc<BrowserPage>>,
 }
 
 #[derive(Clone)]
@@ -81,6 +85,10 @@ pub struct ServedMedia {
 
 /// An HTTP server for registered Cast media. Dropping it shuts down the server
 /// after any in-flight responses finish.
+///
+/// A browser that opens a registered file's or HLS playlist's URL as a page
+/// gets a player page for it instead (see [`BrowserPage`]); everything else,
+/// including the page's own `<video>` element, gets the media.
 pub struct MediaServer {
     port: u16,
     resources: Resources,
@@ -93,8 +101,21 @@ impl MediaServer {
         Self::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)).await
     }
 
+    /// Listens on all IPv4 interfaces and also answers `routes`, such as a
+    /// conversion a [`BrowserPage`] names. They must not use the `/media`
+    /// and `/web` paths, which the server answers itself.
+    pub async fn start_with(port: u16, routes: Router) -> Result<Self> {
+        Self::bind_with(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port), routes).await
+    }
+
     /// Listens on a specific IPv4 interface and port.
     pub async fn bind(address: SocketAddrV4) -> Result<Self> {
+        Self::bind_with(address, Router::new()).await
+    }
+
+    /// Listens on a specific IPv4 interface and port, and also answers
+    /// `routes`; see [`MediaServer::start_with`].
+    pub async fn bind_with(address: SocketAddrV4, routes: Router) -> Result<Self> {
         let listener = TcpListener::bind(address)
             .await
             .with_context(|| format!("bind Cast media server to {address}"))?;
@@ -103,7 +124,9 @@ impl MediaServer {
         let router = Router::new()
             .route("/media/{token}", get(media).options(preflight))
             .route("/media/{token}/{name}", get(folder_file).options(preflight))
-            .with_state(resources.clone());
+            .with_state(resources.clone())
+            .route("/web/{name}", get(browser::asset))
+            .merge(routes);
         let (shutdown, signal) = oneshot::channel();
         tokio::spawn(async move {
             let _ = axum::serve(listener, router)
@@ -178,6 +201,21 @@ impl MediaServer {
         self.resources.write().await.remove(token).is_some()
     }
 
+    /// Sets what the player page shows for a registered file or folder: its
+    /// title, the codecs that decide whether a browser can play it as it
+    /// is, and a conversion for browsers that can't. Without one, the page
+    /// shows the file's name and asks the browser about its container
+    /// alone. Returns whether the token was registered.
+    pub async fn set_page(&self, token: &str, page: BrowserPage) -> bool {
+        match self.resources.write().await.get_mut(token) {
+            Some(resource) => {
+                resource.page = Some(Arc::new(page));
+                true
+            }
+            None => false,
+        }
+    }
+
     async fn register(
         &self,
         source: Source,
@@ -200,6 +238,7 @@ impl MediaServer {
                 entry.insert(Resource {
                     source,
                     content_type,
+                    page: None,
                 });
                 return Ok(served);
             }
@@ -323,19 +362,61 @@ async fn folder_file(
     if !plain {
         return response(StatusCode::NOT_FOUND, Body::empty());
     }
+    let playlist = name.ends_with(".m3u8");
+    if playlist && method == Method::GET && browser::wants_page(&headers) {
+        let page = resources
+            .read()
+            .await
+            .get(&token)
+            .and_then(|resource| resource.page.clone());
+        let stream = format!("/media/{token}/{name}");
+        return browser::page(&browser::Config::Stream {
+            title: page.as_ref().map_or("", |page| page.title.as_str()),
+            stream: &stream,
+            hlsjs: browser::HLS_JS_PATH,
+        });
+    }
+    let path = folder.join(&name);
+    let source = if playlist {
+        match tokio::fs::read_to_string(&path).await {
+            Ok(text) => Source::Bytes(start_at_beginning(text).into()),
+            Err(_) => return response(StatusCode::NOT_FOUND, Body::empty()),
+        }
+    } else {
+        Source::File(path)
+    };
     let resource = Resource {
         content_type: HeaderValue::from_static(content_type(&name)),
-        source: Source::File(folder.join(&name)),
+        source,
+        page: None,
     };
-    let playlist = name.ends_with(".m3u8");
     let mut served = serve(resource, method, headers).await;
     if playlist {
+        let headers = served.headers_mut();
         // A live playlist grows; players must ask again.
-        served
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        headers.insert(header::VARY, HeaderValue::from_static(browser::VARY));
     }
     served
+}
+
+/// An event playlist, one an encoder is still adding to, made to start at
+/// its beginning. Players otherwise start one near its end, as for live
+/// television, but a file converts faster than it plays, so its end is
+/// far ahead of the moment streaming started.
+fn start_at_beginning(playlist: String) -> String {
+    let event = playlist
+        .lines()
+        .any(|line| line.trim() == "#EXT-X-PLAYLIST-TYPE:EVENT");
+    if !event || playlist.contains("#EXT-X-START:") {
+        return playlist;
+    }
+    match playlist.split_once('\n') {
+        Some((first, rest)) if first.trim() == "#EXTM3U" => {
+            format!("{first}\n#EXT-X-START:TIME-OFFSET=0\n{rest}")
+        }
+        _ => playlist,
+    }
 }
 
 async fn media(
@@ -348,7 +429,65 @@ async fn media(
     let Some(resource) = resource else {
         return response(StatusCode::NOT_FOUND, Body::empty());
     };
-    serve(resource, method, headers).await
+    let playable = match (&resource.source, resource.content_type.to_str()) {
+        (Source::File(path), Ok(mime))
+            if mime.starts_with("video/") || mime.starts_with("audio/") =>
+        {
+            Some(path.clone())
+        }
+        _ => None,
+    };
+    let Some(path) = playable else {
+        return serve(resource, method, headers).await;
+    };
+    if method == Method::GET && browser::wants_page(&headers) {
+        return file_page(&token, &path, &resource);
+    }
+    let mut served = serve(resource, method, headers).await;
+    served
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static(browser::VARY));
+    served
+}
+
+/// The player page for a served file.
+fn file_page(token: &str, path: &Path, resource: &Resource) -> Response {
+    let page = resource.page.as_deref();
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (video, audio, video_known) = match page {
+        Some(page) => (
+            page.video_codec.as_deref(),
+            page.audio_codec.as_deref(),
+            true,
+        ),
+        None => (None, None, false),
+    };
+    let format = browser::format(path, video, audio);
+    let has_video = if video_known {
+        video.is_some()
+    } else {
+        resource
+            .content_type
+            .to_str()
+            .is_ok_and(|mime| mime.starts_with("video/"))
+    };
+    let src = format!("/media/{token}");
+    browser::page(&browser::Config::File {
+        title: page
+            .map(|page| page.title.as_str())
+            .filter(|title| !title.is_empty())
+            .unwrap_or(&name),
+        src: &src,
+        mime: format.mime,
+        codecs: format.codecs.as_deref(),
+        unplayable: format.unplayable,
+        video: has_video,
+        converted: page.and_then(|page| page.converted.as_deref()),
+        hlsjs: browser::HLS_JS_PATH,
+    })
 }
 
 async fn serve(resource: Resource, method: Method, headers: HeaderMap) -> Response {
@@ -460,6 +599,25 @@ fn parse_offset(value: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_playlists_start_at_their_beginning() {
+        let event =
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4,\nstream0.ts\n";
+        assert_eq!(
+            start_at_beginning(event.into()),
+            "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4,\nstream0.ts\n"
+        );
+        // Finished, live, and already-marked playlists are left as they are.
+        for playlist in [
+            "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n",
+            "#EXTM3U\n#EXTINF:4,\nstream0.ts\n",
+            "#EXTM3U\n#EXT-X-START:TIME-OFFSET=-12\n#EXT-X-PLAYLIST-TYPE:EVENT\n",
+            "",
+        ] {
+            assert_eq!(start_at_beginning(playlist.into()), playlist);
+        }
+    }
 
     #[test]
     fn selects_the_most_specific_subnet() {

@@ -43,6 +43,8 @@ pub(super) struct RemoteUiState {
     awaiting_hash: Option<(String, String, u64)>,
     /// When the pairing string was last copied, for the button's label.
     pub(super) copied: Option<Instant>,
+    /// When the watch link for browsers was last copied.
+    pub(super) web_copied: Option<Instant>,
     /// A transcode tier waiting for the server's answer before it loads.
     pub(super) checking: Option<PendingPlayback>,
     /// Save to pickers, sheets for other machines, and remote deletions.
@@ -2279,7 +2281,19 @@ impl Flick {
             bind: None,
             ffmpeg: None,
             before_start: Some(Box::new(move || barrier.wait())),
+            browsers: self.store.data.remote.allow_browsers,
         });
+    }
+
+    /// "Allow browsers": restarts a running server with HTTPS on or off.
+    fn set_browsers(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.store.data.remote.allow_browsers = on;
+        if self.store.data.remote.serve {
+            self.start_serving(false);
+        } else {
+            self.persist();
+        }
+        cx.notify();
     }
 
     pub(super) fn set_serving(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -2328,7 +2342,11 @@ impl Flick {
             ServeStatus::Failed(message) => Some(message.clone()),
             _ => None,
         };
-        if let ServeStatus::Running { pairing, listen } = status {
+        if let ServeStatus::Running {
+            pairing, listen, ..
+        } = &status
+        {
+            let (pairing, listen) = (pairing.clone(), *listen);
             let shown = match pairing.split_once("/#") {
                 Some((address, token)) => {
                     format!("{address}/#{}…", &token[..token.len().min(8)])
@@ -2379,7 +2397,87 @@ impl Flick {
                 .into_any_element(),
             );
         }
+        if on {
+            rows.push(self.browser_row(&status, cx));
+        }
         (rows, error)
+    }
+
+    /// "Allow browsers": the switch, and once HTTPS is up, the watch link.
+    fn browser_row(
+        &self,
+        status: &crate::remote_serve::ServeStatus,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        use crate::remote_serve::ServeStatus;
+        let t = cx.theme().clone();
+        let allowed = self.store.data.remote.allow_browsers;
+        let page = flick_remote::web::WATCH_PAGE.trim_start_matches("https://");
+        let web = match status {
+            ServeStatus::Running { web: Some(web), .. } if allowed => Some(web.clone()),
+            _ => None,
+        };
+        let detail = match (&web, allowed) {
+            (Some(Ok(_)), _) => trf(
+                "Open {0} on a device in your tailnet, then pair it with a code",
+                &[&page],
+            ),
+            (Some(Err(problem)), _) => problem.clone(),
+            (None, true) => tr("Starting…").to_owned(),
+            (None, false) => trf(
+                "Watch this library in a browser at {0}, on devices in your tailnet. Its HTTPS certificate puts this computer's Tailscale name in public logs",
+                &[&page],
+            ),
+        };
+        let switch = self.switch(
+            "remote-allow-browsers",
+            tr("Allow browsers"),
+            allowed,
+            cx,
+            move |this, _, cx| this.set_browsers(!allowed, cx),
+        );
+        let actions = match web {
+            Some(Ok(origin)) => {
+                let link = format!(
+                    "{}#server={}",
+                    flick_remote::web::WATCH_PAGE,
+                    origin.trim_start_matches("https://")
+                );
+                let copied = self
+                    .remote_ui
+                    .web_copied
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+                h_flex()
+                    .gap_2()
+                    .child(self.button(
+                        "remote-browsers-copy",
+                        Some("copy"),
+                        if copied {
+                            tr("Copied")
+                        } else {
+                            tr("Copy Link")
+                        },
+                        false,
+                        cx,
+                        move |this, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                            this.remote_ui.web_copied = Some(Instant::now());
+                            cx.notify();
+                        },
+                    ))
+                    .child(switch)
+                    .into_any_element()
+            }
+            _ => switch.into_any_element(),
+        };
+        row(
+            &t,
+            Some("monitor"),
+            tr("Allow browsers"),
+            Some(detail.into()),
+            actions,
+        )
+        .into_any_element()
     }
 }
 
@@ -3979,6 +4077,7 @@ mod tests {
                 protocol: 1,
                 server_name: name.into(),
                 pairing_open: open,
+                web: None,
             },
         }
     }

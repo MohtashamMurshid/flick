@@ -53,46 +53,47 @@ const TAILSCALE_COMMANDS: [&str; 3] = [
 /// command on `PATH`, then the Mac app's bundled CLI, then
 /// `/usr/local/bin/tailscale`. The answer must lie in `100.64.0.0/10`.
 pub async fn tailscale_ipv4() -> anyhow::Result<Ipv4Addr> {
+    let output = run_tailscale(&["ip", "-4"], std::time::Duration::from_secs(10))
+        .await
+        .map_err(|problem| {
+            anyhow::anyhow!(
+                "Could not find this machine's Tailscale address. Start Tailscale, or pass --bind with the address. ({problem})"
+            )
+        })?;
+    parse_tailscale_ipv4(&output).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Could not find this machine's Tailscale address. Start Tailscale, or pass --bind with the address. (no Tailscale IPv4 address in its output)"
+        )
+    })
+}
+
+/// Runs the Tailscale command line with `args`, trying each of
+/// [`TAILSCALE_COMMANDS`] until one succeeds, and returns its output.
+pub async fn run_tailscale(args: &[&str], wait: std::time::Duration) -> anyhow::Result<String> {
     let mut problems = Vec::new();
     for command in TAILSCALE_COMMANDS {
         let output = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
+            wait,
             tokio::process::Command::new(command)
-                .args(["ip", "-4"])
+                .args(args)
                 .stdin(std::process::Stdio::null())
                 .kill_on_drop(true)
                 .output(),
         )
         .await;
-        let output = match output {
-            Ok(Ok(output)) => output,
-            Ok(Err(error)) => {
-                problems.push(format!("{command}: {error}"));
-                continue;
+        match output {
+            Ok(Ok(output)) if output.status.success() => {
+                return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
             }
-            Err(_) => {
-                problems.push(format!("{command}: timed out"));
-                continue;
-            }
-        };
-        if !output.status.success() {
-            problems.push(format!(
+            Ok(Ok(output)) => problems.push(format!(
                 "{command}: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
-            ));
-            continue;
-        }
-        match parse_tailscale_ipv4(&String::from_utf8_lossy(&output.stdout)) {
-            Some(ip) => return Ok(ip),
-            None => problems.push(format!(
-                "{command}: no Tailscale IPv4 address in its output"
             )),
+            Ok(Err(error)) => problems.push(format!("{command}: {error}")),
+            Err(_) => problems.push(format!("{command}: timed out")),
         }
     }
-    anyhow::bail!(
-        "Could not find this machine's Tailscale address. Start Tailscale, or pass --bind with the address. ({})",
-        problems.join("; ")
-    )
+    anyhow::bail!("{}", problems.join("; "))
 }
 
 /// The first line of `tailscale ip -4` output that is a Tailscale address.
