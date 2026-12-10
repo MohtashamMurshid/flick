@@ -54,6 +54,8 @@ flick-remote.workspace = true
 flick-tags.workspace = true
 flick-torrent.workspace = true
 anyhow.workspace = true
+# Serves Stream on this network's player page and conversions.
+axum.workspace = true
 chrono.workspace = true
 directories.workspace = true
 fs2.workspace = true
@@ -89,7 +91,6 @@ trash = { version = "=5.2.9", optional = true }
 proc-macro2 = "1"
 syn = { version = "2", default-features = false, features = ["parsing"] }
 # Exercise the portable remuxer on every desktop target.
-axum.workspace = true
 matroska-demuxer = "0.8.1"
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
@@ -99,7 +100,6 @@ accesskit = { version = "0.25.2", optional = true }
 accesskit = "0.25.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-axum.workspace = true
 matroska-demuxer = "0.8.1"
 # Float on Top, and media keys and Now Playing through MediaPlayer.framework.
 objc2 = { version = "0.6", optional = true }
