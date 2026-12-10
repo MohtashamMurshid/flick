@@ -101,7 +101,7 @@ People installing the APK directly must allow installs from that source on their
 
 ## What is not released yet
 
-- **Intel Macs.** Only `macos-latest` (Apple silicon) builds a DMG. An Intel build would need a second job on an Intel runner.
+- **Intel Macs, reliably.** `macos-15-intel` builds `Flick-macOS-x86_64.dmg` beside the Apple-silicon one, but a failure there doesn't hold back the release. Since December 2026 Homebrew has no Intel bottles for some of mpv's dependencies (OpenSSL, Python, and Deno with LLVM through yt-dlp), so it compiles them; the install step's 30-minute limit then fails the Intel build, and the release goes out without the Intel DMG. Intel Macs still get the update notice for such a release, but with no Intel file it opens the release page instead of a download. Shipping Intel again needs libmpv from somewhere other than Homebrew's bottles.
 - **Windows installer and Linux repositories.** Releases attach a Windows zip with libmpv inside and a Linux tarball, `.deb`, and `.rpm` using the system's libmpv. CI tests playback before publishing each package.
 - **Android.** CI builds a debug APK and runs the unit tests. Releases attach a signed APK once the signing key's secrets are set, as in [Android APK](#android-apk); the job has not run with a key yet.
 - **Installing updates from the app.** Flick says when a newer version is out and opens its download, but it doesn't replace itself. Users install the new DMG themselves.

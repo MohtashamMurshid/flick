@@ -43,6 +43,10 @@ jobs:
           - runner: macos-15-intel
             arch: x86_64
     continue-on-error: ${{ matrix.arch != 'arm64' }}
+    # A backstop only. When the job itself times out, GitHub cancels it, and
+    # continue-on-error doesn't apply to a cancelled job, so the release would
+    # stop. The two slow steps below have their own limits, which fail the job
+    # instead, well inside this one.
     timeout-minutes: 75
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -76,7 +80,11 @@ jobs:
           xcrun --find metal
           xcrun --find metallib
 
+      # A minute or two from bottles. Homebrew has no Intel bottles for some
+      # of mpv's dependencies (OpenSSL, Python, Deno and LLVM through yt-dlp),
+      # so on Intel it compiles them and this limit ends the Intel build.
       - name: Install mpv, libdvdnav, and FFmpeg
+        timeout-minutes: 30
         run: brew install mpv libdvdnav ffmpeg
 
       - uses: dtolnay/rust-toolchain@stable
@@ -117,6 +125,7 @@ jobs:
 
       # No build cache: a release is built from scratch.
       - name: Build and package Flick.app and the DMG
+        timeout-minutes: 35
         env:
           FLICK_CODESIGN_IDENTITY: ${{ env.HAS_DEVELOPER_ID == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
           FLICK_NOTARY_APPLE_ID: ${{ env.HAS_DEVELOPER_ID == 'true' && secrets.MACOS_NOTARY_APPLE_ID || '' }}
