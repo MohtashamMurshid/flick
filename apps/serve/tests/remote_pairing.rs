@@ -53,6 +53,8 @@ impl Fixture {
             transfers: None,
             pairing,
             advertise_hardware: true,
+            web: None,
+            https: None,
         })
         .await?;
         Ok(Running {
@@ -126,6 +128,7 @@ async fn hello_needs_no_token_and_says_nothing_else() -> Result<()> {
                     protocol: protocol::VERSION,
                     server_name: "Pairing Mini".into(),
                     pairing_open: false,
+                    web: None,
                 },
             "{hello:?}"
         );

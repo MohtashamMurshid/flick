@@ -72,6 +72,8 @@ memchr = "2"
 tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+# Hands a browser's conversion requests to the remote library's HLS routes.
+tower = { version = "0.5", default-features = false, features = ["util"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-segmentation.workspace = true

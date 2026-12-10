@@ -6,3 +6,8 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+// hls.js names no types for its light build; it has the same API.
+declare module "hls.js/light" {
+  export { default } from "hls.js";
+}

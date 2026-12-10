@@ -298,3 +298,246 @@ async fn serves_a_folders_files_as_they_appear_and_nothing_outside_it() {
         StatusCode::NOT_FOUND
     );
 }
+
+/// The page's configuration, from its JSON script block.
+fn page_config(html: &str) -> serde_json::Value {
+    let config = html
+        .split_once(r#"<script type="application/json" id="flick-config">"#)
+        .expect("configuration block")
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    serde_json::from_str(config).unwrap()
+}
+
+#[tokio::test]
+async fn a_browser_opening_a_link_gets_a_player_page_and_players_get_the_media() {
+    let (server, client) = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Night Train.mkv");
+    tokio::fs::write(&file, b"0123456789").await.unwrap();
+    let media = server.serve_file(&file, LOCAL).await.unwrap();
+    let path = format!("/media/{}", media.token);
+
+    let page = client
+        .get(&media.url)
+        .header("sec-fetch-dest", "document")
+        .header("accept", "text/html,*/*;q=0.8")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(page.headers()[CONTENT_TYPE], "text/html; charset=utf-8");
+    assert_eq!(page.headers()["cache-control"], "no-store");
+    assert_eq!(page.headers()["referrer-policy"], "no-referrer");
+    assert!(
+        page.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("script-src 'self'")
+    );
+    let config = page_config(&page.text().await.unwrap());
+    // Without the application's details: the file's name and container.
+    assert_eq!(config["title"], "Night Train.mkv");
+    assert_eq!(config["src"], path);
+    assert_eq!(config["mime"], "video/x-matroska");
+    assert_eq!(config["codecs"], serde_json::Value::Null);
+    assert_eq!(config["video"], true);
+    assert_eq!(config["converted"], serde_json::Value::Null);
+    assert!(config["hlsjs"].as_str().unwrap().starts_with("/web/hls-"));
+
+    // The page's <video> element, VLC, and TVs get the file.
+    for destination in [Some("video"), Some("empty"), None] {
+        let mut request = client.get(&media.url).header("accept", "*/*");
+        if let Some(destination) = destination {
+            request = request.header("sec-fetch-dest", destination);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.headers()[CONTENT_TYPE], "video/x-matroska");
+        assert_eq!(response.headers()["vary"], "Sec-Fetch-Dest, Accept");
+        assert_eq!(response.bytes().await.unwrap(), "0123456789");
+    }
+
+    assert!(
+        server
+            .set_page(
+                &media.token,
+                flick_cast::BrowserPage {
+                    title: "Night Train".into(),
+                    video_codec: Some("h264".into()),
+                    audio_codec: Some("dts".into()),
+                    converted: Some("/convert/index.m3u8".into()),
+                },
+            )
+            .await
+    );
+    let page = client
+        .get(&media.url)
+        .header("sec-fetch-dest", "document")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let config = page_config(&page);
+    assert_eq!(config["title"], "Night Train");
+    assert_eq!(config["unplayable"], true);
+    assert_eq!(config["converted"], "/convert/index.m3u8");
+    assert!(!server.set_page("missing", Default::default()).await);
+}
+
+#[tokio::test]
+async fn a_browser_opening_a_converted_streams_playlist_gets_a_player_page() {
+    let (server, client) = start().await;
+    let folder = tempfile::tempdir().unwrap();
+    tokio::fs::write(folder.path().join("stream.m3u8"), b"#EXTM3U\n")
+        .await
+        .unwrap();
+    let media = server.serve_folder(folder.path(), LOCAL).await.unwrap();
+    server
+        .set_page(
+            &media.token,
+            flick_cast::BrowserPage {
+                title: "Live".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let url = format!("{}/stream.m3u8", media.url);
+    let page = client
+        .get(&url)
+        .header("sec-fetch-dest", "document")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let config = page_config(&page);
+    assert_eq!(config["title"], "Live");
+    assert_eq!(
+        config["stream"],
+        format!("/media/{}/stream.m3u8", media.token)
+    );
+
+    // hls.js and Safari fetch the playlist itself.
+    let playlist = client
+        .get(&url)
+        .header("sec-fetch-dest", "empty")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(playlist.headers()["vary"], "Sec-Fetch-Dest, Accept");
+    assert_eq!(playlist.bytes().await.unwrap(), "#EXTM3U\n");
+}
+
+#[tokio::test]
+async fn subtitles_and_images_are_never_pages() {
+    let (server, client) = start().await;
+    let subtitle = server
+        .serve_bytes("WEBVTT\n", "text/vtt", LOCAL)
+        .await
+        .unwrap();
+    let response = client
+        .get(&subtitle.url)
+        .header("sec-fetch-dest", "document")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.headers()[CONTENT_TYPE], "text/vtt");
+    assert_eq!(response.bytes().await.unwrap(), "WEBVTT\n");
+}
+
+#[tokio::test]
+async fn serves_the_pages_scripts_and_the_applications_routes() {
+    let routes =
+        axum::Router::new().route("/convert/ping", axum::routing::get(|| async { "pong" }));
+    let server = MediaServer::bind_with(SocketAddrV4::new(LOCAL, 0), routes)
+        .await
+        .unwrap();
+    let base = format!("http://{LOCAL}:{}", server.port());
+    let client = Client::builder().no_proxy().build().unwrap();
+
+    let player = client
+        .get(format!("{base}/web/player.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(player.status(), StatusCode::OK);
+    assert_eq!(
+        player.headers()[CONTENT_TYPE],
+        "text/javascript; charset=utf-8"
+    );
+    assert!(player.text().await.unwrap().contains("flick-config"));
+    // The controls are Flick's shared browser player.
+    for (path, kind, needle) in [
+        (
+            "/web/flick-player.js",
+            "text/javascript; charset=utf-8",
+            "class FlickPlayer",
+        ),
+        (
+            "/web/flick-player.css",
+            "text/css; charset=utf-8",
+            ".fp-bar",
+        ),
+    ] {
+        let response = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()[CONTENT_TYPE], kind, "{path}");
+        assert!(response.text().await.unwrap().contains(needle), "{path}");
+    }
+
+    let page = client
+        .get(format!("{base}/media/missing"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::NOT_FOUND);
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("clip.mp4");
+    tokio::fs::write(&file, b"x").await.unwrap();
+    let media = server.serve_file(&file, LOCAL).await.unwrap();
+    let html = client
+        .get(&media.url)
+        .header("sec-fetch-dest", "document")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let hls = page_config(&html)["hlsjs"].as_str().unwrap().to_owned();
+    let script = client.get(format!("{base}{hls}")).send().await.unwrap();
+    assert_eq!(script.status(), StatusCode::OK);
+    assert!(
+        script.headers()["cache-control"]
+            .to_str()
+            .unwrap()
+            .contains("immutable")
+    );
+    assert!(script.text().await.unwrap().contains("isSupported"));
+    assert_eq!(
+        client
+            .get(format!("{base}/web/other.js"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/convert/ping"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "pong"
+    );
+}

@@ -98,6 +98,8 @@ On macOS, **Video → Video wall** splits the picture across a grid of windows, 
 
 **File → Convert / Save…** converts the playing video or stream to H.264, HEVC, VP9, or ProRes video, or to AAC, MP3, or FLAC sound, and saves it where you choose. On macOS the video formats use the hardware encoder, many times faster than playback. It runs while you watch and can be cancelled. **Stream on this network**, in the same panel, serves the playing file at a link that VLC, a browser, a TV, or another Flick on the network can open, with seeking, until **Stop** or another video. **Stream Converted** converts it to H.264 and AAC as it streams, from the current moment, for devices that can't play the original; it works for network streams too.
 
+Open either link in a browser on a phone, tablet, or another computer to watch there. The page has the same controls as Flick's own player: play and pause, 10-second skips, the timeline, volume, speed, picture in picture, AirPlay in Safari, and full screen. The keyboard works as in Flick, and on a phone a double tap on either side skips 10 seconds. The page plays the file as it is when that browser can. Otherwise Flick converts it for the browser to H.264 and AAC at 1080p as it plays, so AVI, MKV with DTS or TrueHD sound, HEVC in browsers without it, and other formats play too, and seeking anywhere starts the conversion there. This conversion uses FFmpeg: the macOS app includes it, and elsewhere Flick finds an FFmpeg you've installed. Without one, the page says the browser can't play the file; choose **Stream Converted** and open its link instead. A Stream Converted link starts at the moment you started it, and you can seek back and forth in what's been converted so far. Browsers usually block sound from starting on its own, so press play if the video waits. The link has no password, so share it only on a network you trust.
+
 ### Discs, archives, and capture devices
 
 **File → Open Disc…** opens a DVD's `VIDEO_TS` folder, its parent folder, or a DVD ISO image. Use the arrow keys and Enter to operate DVD menu buttons, or move the pointer over a button and click it. On macOS, **Playback → DVD Title Menu** and **DVD Root Menu** call the disc's authored menus, and the Playback menu lists the available titles and chapters. These commands are also searchable in the command center. The current title's chapters also appear under **Queue and Chapters**.
@@ -221,6 +223,18 @@ Choose **Pair** beside a Flick, type the six-digit code shown on it, and choose 
 To show a code on the machine that shares, turn on **Share my library on Tailscale** in **Settings → Remote Libraries** and choose **Show Pairing Code**. The code appears in large digits with its time left, **Copy**, and **New Code**, which replaces it. With `flick-serve`, run `flick-serve pair-code` while it runs, or start it with `--pair-code`; see [pairing](REMOTE.md#pairing).
 
 Pasting the full pairing string still works, and is the way to pair a server on another port or one that discovery does not find.
+
+### Watching in a browser
+
+[flick.mohtasham.dev/watch](https://flick.mohtasham.dev/watch) shows a shared library in any browser, laid out like Flick's library, with Continue Watching, Shows, and Films, and plays its videos with Flick's player controls. The page comes from the website, but the list and the videos come straight from the computer that shares them, over Tailscale. Nothing is uploaded, and the browser's device must be on the same tailnet.
+
+1. On the computer with the videos, open **Settings → Remote Libraries**, turn on **Share my library on Tailscale**, then **Allow browsers**. With `flick-serve`, start it with `--web`; see [browsers](REMOTE.md#browsers).
+2. Once the row says so, choose **Copy Link** and open the link on the other device; it fills in the computer's name. You can also open flick.mohtasham.dev/watch and type the computer's full Tailscale name, such as `mac-mini.tail1234.ts.net`.
+3. Choose **Show Pairing Code** and type the code on the page.
+
+The browser remembers the pairing until **Sign Out**. **New Token** signs out every browser along with every paired Flick. Where you stop, a paired Flick continues, and the other way round. A video the browser can't play as it is plays at a converted quality, chosen to fit the picture; the quality button in the player switches between them, and between audio tracks in a conversion. Subtitle files next to a video (SubRip or WebVTT) and text subtitles inside it show under the subtitles button.
+
+**Allow browsers** is off until you turn it on, because browsers need HTTPS: Flick asks Tailscale for a certificate for this computer's Tailscale name, and every such certificate is listed in public Certificate Transparency logs, so the name, such as `mac-mini.tail1234.ts.net`, becomes public. The tailnet must have HTTPS certificates turned on, in the DNS page of Tailscale's admin console; if it doesn't, the row says so. Other Flicks keep using plain HTTP on the same port. Chrome may ask whether flick.mohtasham.dev may look for devices on your local network the first time; allow it.
 
 ### Quality
 

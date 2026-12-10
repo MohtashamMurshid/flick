@@ -9,12 +9,15 @@
     "build": "ASTRO_TELEMETRY_DISABLED=1 astro build",
     "preview": "ASTRO_TELEMETRY_DISABLED=1 astro preview",
     "sync-brand": "node scripts/sync-brand.mjs",
-    "check-brand": "node scripts/sync-brand.mjs --check"
+    "check-brand": "node scripts/sync-brand.mjs --check",
+    "sync-player": "node scripts/sync-player.mjs",
+    "check-player": "node scripts/sync-player.mjs --check"
   },
   "engines": {
     "node": "24.x"
   },
   "dependencies": {
-    "astro": "7.4.12"
+    "astro": "7.4.12",
+    "hls.js": "1.7.4"
   }
 }

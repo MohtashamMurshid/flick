@@ -150,6 +150,8 @@ impl Headless {
             transfers: Some(TransferBackend::new(capabilities, sender)),
             pairing: None,
             advertise_hardware: true,
+            web: None,
+            https: None,
         })
         .await?;
         Ok(Self {
@@ -320,6 +322,8 @@ async fn stub_server(root: &Path, transfers: Option<TransferBackend>) -> Result<
         transfers,
         pairing: None,
         advertise_hardware: true,
+        web: None,
+        https: None,
     })
     .await?;
     Ok((server, token))

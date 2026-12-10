@@ -166,6 +166,7 @@ exit 0
                             language: Some(["eng", "jpn"][track as usize].into()),
                             title: None,
                             channels: 2,
+                            codec: None,
                         })
                         .collect(),
                     ..Default::default()

@@ -1,0 +1,38 @@
+---
+// The library of a Flick on your tailnet, in the browser. Everything is drawn
+// by src/scripts/watch/main.ts; the video comes straight from that computer.
+import "../player/flick-player.css";
+import "../styles/watch.css";
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Watch – Flick</title>
+    <meta name="description" content="Watch the videos on your computer from any browser, straight from Flick over Tailscale." />
+    <meta name="robots" content="noindex" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#232323" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="/images/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/images/apple-touch-icon.png" />
+  </head>
+  <body class="watch">
+    <div id="watch" class="w-root">
+      <noscript>
+        <main class="w-connect">
+          <div class="w-connect-card">
+            <h1>Watch your Flick library</h1>
+            <p class="w-lede">This page needs JavaScript to list and play your videos.</p>
+          </div>
+        </main>
+      </noscript>
+    </div>
+    <script>
+      import "../scripts/watch/main.ts";
+    </script>
+  </body>
+</html>

@@ -9,7 +9,7 @@
 - It listens **only on this machine's Tailscale address**. It refuses `0.0.0.0`, LAN addresses, and public addresses; `127.0.0.1` is allowed for local checks. Nothing is reachable from the Internet or from your LAN.
 - Every request needs the **pairing token** (`Authorization: Bearer …`), except two: `GET /v1/hello`, which only says that a Flick is here, its name, and whether a pairing code is open, and `POST /v1/pair`, which trades a six-digit code the owner opened for the pairing string. Both are limited to 30 requests a minute from each address. A tailnet can include machines shared in by other people, so a Tailscale address on its own is not enough. Tokens and codes are compared in constant time.
 - By default it serves files read-only: it never writes to your library or your settings, and writes only in its own state folder (see [Files it keeps](#files-it-keeps)). With `--allow-downloads` it also writes downloads into its download folder, deletes downloaded files when a paired Flick confirms the exact list, and keeps `remote-downloads.json` in its state folder; see [Accepting downloads from other Flicks](#accepting-downloads-from-other-flicks). It never writes to the desktop's `settings.json`.
-- It speaks plain HTTP. Tailscale's WireGuard link already encrypts the traffic between the two machines.
+- It speaks plain HTTP. Tailscale's WireGuard link already encrypts the traffic between the two machines. With `--web` it also speaks HTTPS on the same port, for browsers; see [Browsers](#browsers).
 
 ## Build
 
@@ -69,6 +69,8 @@ Logs go to stderr. Set `RUST_LOG=flick=debug` for more detail. The token and pai
 | `--new-token` | | Replace the saved token. Every paired Flick must pair again. |
 | `--pair-code` | | Open a six-digit pairing code at startup, valid for ten minutes, and print it in the startup line. Not with `--print-pairing`. |
 | `--no-wake-info` | wake info on | Leave this machine's MAC and LAN IPv4 addresses out of the listing's `hardware`, so paired Flicks cannot offer to wake it with Wake-on-LAN. |
+| `--web` | off | Let browsers list and play the library at [flick.mohtasham.dev/watch](https://flick.mohtasham.dev/watch); see [Browsers](#browsers). |
+| `--web-origin ORIGIN` | | Another web origin whose pages may use the server, such as `http://localhost:4321` while working on the page; repeat for several. Needs `--web`. |
 | `--ffmpeg PATH`, `--max-transcodes N` | found on `PATH` (then `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`), `2` | The FFmpeg used for the quality tiers below Original, and how many transcodes may run at once. Without a working FFmpeg only Original is offered. `FLICK_FFMPEG` also names it. |
 
 The library is re-read on every listing request, so a video added on the desktop appears the next time the other Flick refreshes, without restarting the server.
@@ -122,6 +124,22 @@ What paired Flicks may do is advertised in the listing's `capabilities` (`downlo
 Completed downloads join the listing: with `--folder`, the download folder is scanned with the other folders; with `--library`, the server keeps the paths it downloaded in `remote-downloads.json` in its state folder and lists them beside the desktop's library, whose `settings.json` stays read-only. A video still downloading is listed with `complete: false` and its verified `progress`; `GET /v1/media/{id}` serves its ranges from verified pieces only, waits up to 30 seconds for a missing piece, then answers `504` so the player can retry. Quality tiers below Original are not offered for an unfinished file.
 
 The transfer state is kept in `transfers` inside the state folder. Stopping the server cancels running link downloads (their partial files are removed) and stops the transfers; they are restored, after verifying what is on disk, the next time it starts.
+
+## Browsers
+
+With `--web` (or **Allow browsers** in the desktop app), [flick.mohtasham.dev/watch](https://flick.mohtasham.dev/watch) can list and play the library from a browser on any device in the tailnet. The page is static and comes from the website; the browser talks to the server directly, so the videos never pass through the web host. The user guide's [Watching in a browser](USER_GUIDE.md#watching-in-a-browser) covers using it. Three things make it work:
+
+- **HTTPS on the same port.** A page served over HTTPS may only call HTTPS servers, so the server also speaks TLS on its one port. Each connection's first byte decides: a TLS handshake starts with `0x16`, which no HTTP request does, so paired Flicks keep using plain HTTP and nothing about pairing changes. The certificate is this machine's Tailscale one, for `<machine>.<tailnet>.ts.net`, from `tailscale cert`. It is kept in `tls/` in the state folder and fetched again daily; `tailscale cert` renews it as it nears expiry. This needs HTTPS Certificates turned on in the DNS page of the Tailscale admin console, and, as with any certificate from Let's Encrypt, it lists the machine's Tailscale name in the public Certificate Transparency logs. Without a certificate the server still serves Flick's own clients and reports why browsers can't connect.
+- **CORS** for `https://flick.mohtasham.dev` and each `--web-origin`, and for no other site. Preflights from those origins are answered before the token check, and Chrome's Private Network Access preflight is allowed.
+- **Watch tickets.** A `<video>` or `<img>` element, and Safari's own HLS player, cannot send the bearer token. `POST /v1/watch`, with the token, answers `{"ticket": "…", "expires_in": 43200}`. The ticket stands in for the token as a path prefix for twelve hours: `/v1/w/<ticket>/media/<id>` reads `/v1/media/<id>`, and the same for `poster/`, `hls/`, and `subtitles/`. An HLS playlist's segment names are relative, so they stay under the prefix. A ticket only reads: any other method or route under `/v1/w/` answers 404. It is its expiry and an HMAC-SHA256 of the expiry keyed with the token, so the server keeps no state for it, and `--new-token` ends every ticket at once.
+
+The page pairs like another Flick, with a six-digit code and `POST /v1/pair`, and keeps the token in the browser's local storage until **Sign Out**. It reads the listing's `video_codec` and each audio track's `codec` to decide whether the browser can play the original, and falls back to a transcode tier if it can't. It saves progress with `PUT /v1/progress/{id}`, so Continue Watching follows the person between browsers and Flicks.
+
+With `--web`, the startup line has `web`, where browsers reach the server, and `watch`, the page with this server's address in its fragment, which the browser never sends to the web host; `status` has both too. If HTTPS could not start, the startup line has `web_problem` instead.
+
+```json
+{"listen":"100.98.200.69:47117","pairing":"flick-remote://…","web":"https://mac-mini.tail1234.ts.net:47117","watch":"https://flick.mohtasham.dev/watch#server=mac-mini.tail1234.ts.net:47117"}
+```
 
 ## Pairing
 

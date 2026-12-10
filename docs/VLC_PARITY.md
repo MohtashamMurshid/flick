@@ -178,7 +178,7 @@ What changed to get here: Flick used to copy every decoded frame back to memory,
 | VLC | Flick | Notes |
 | --- | --- | --- |
 | Convert / Save | Better | H.264, HEVC, VP9, ProRes, AAC, MP3, FLAC, with VideoToolbox: 10× faster than VLC's default above. |
-| Stream output | Have | The playing file over HTTP as it is, with seeking, or converted to H.264 and AAC in HLS from the current moment, with the hardware encoder; files and network streams alike. VLC also sends RTP and UDP, which Flick doesn't. |
+| Stream output | Have | The playing file over HTTP as it is, with seeking, or converted to H.264 and AAC in HLS from the current moment, with the hardware encoder; files and network streams alike. Opened in a browser, the link is a player page that plays the file, or a conversion made as the browser seeks, when the browser can't. VLC also sends RTP and UDP, which Flick doesn't. |
 | Chromecast | Have | Plus DLNA TVs, which VLC 3 can't send to. |
 | Web interface | Better | A phone remote, and VLC's own HTTP API, so VLC remote apps work too. |
 | RC interface | Have | mpv's JSON IPC socket, in Settings › Advanced. |

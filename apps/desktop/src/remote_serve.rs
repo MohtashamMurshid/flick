@@ -86,6 +86,9 @@ pub enum ServeStatus {
         listen: SocketAddr,
         /// `flick-remote://host:port/#token`, for the other Flick to paste.
         pairing: String,
+        /// With "Allow browsers": where browsers reach the server,
+        /// `https://<name>:<port>`, or why HTTPS is not up.
+        web: Option<Result<String, String>>,
     },
     Failed(String),
 }
@@ -127,6 +130,9 @@ pub struct ServeOptions {
     pub ffmpeg: Option<PathBuf>,
     /// For example, waiting for queued settings saves to reach the disk.
     pub before_start: Option<BeforeStart>,
+    /// "Allow browsers": HTTPS with the Tailscale certificate, and CORS
+    /// for flick.mohtasham.dev.
+    pub browsers: bool,
 }
 
 /// The owner's choices for paired Flicks' downloads, from
@@ -178,6 +184,7 @@ struct RestartOptions {
     name: String,
     bind: Option<SocketAddr>,
     ffmpeg: Option<PathBuf>,
+    browsers: bool,
 }
 
 /// The in-app server's state. One per window; `start` replaces a running
@@ -338,6 +345,7 @@ impl RemoteServe {
                 bind: options.bind,
                 ffmpeg: options.ffmpeg,
                 before_start: None,
+                browsers: options.browsers,
             });
         }
     }
@@ -355,6 +363,7 @@ impl RemoteServe {
             name: options.name.clone(),
             bind: options.bind,
             ffmpeg: options.ffmpeg.clone(),
+            browsers: options.browsers,
         });
         let transfers = self
             .host
@@ -550,6 +559,14 @@ async fn serve(
         transfers: backend.clone(),
         pairing: Some(extras.pairing),
         advertise_hardware: true,
+        web: options
+            .browsers
+            .then(|| flick_remote::web::WebAccess::with_origins([]))
+            .transpose()
+            .unwrap_or_default(),
+        https: options
+            .browsers
+            .then_some(flick_remote::tls::Certificate::Tailscale),
     };
     let server = match Server::start(config).await {
         Ok(server) => server,
@@ -584,8 +601,12 @@ async fn serve(
         _ => None,
     };
     let listen = server.addr();
+    let web = server
+        .web()
+        .map(|web| web.map(str::to_owned).map_err(str::to_owned));
     send(ServeStatus::Running {
         listen,
+        web,
         pairing: Pairing {
             host: listen.ip().to_string(),
             port: listen.port(),
@@ -1211,6 +1232,7 @@ mod tests {
             // Not an executable: transcoding stays off without searching PATH.
             ffmpeg: Some(dir.join("no-ffmpeg")),
             before_start: None,
+            browsers: false,
         }
     }
 
@@ -1235,8 +1257,9 @@ mod tests {
         }));
         serve.start(before);
         assert!(serve.running.is_some());
-        let ServeStatus::Running { listen, pairing } =
-            wait_for(&mut serve, |s| !matches!(s, ServeStatus::Starting))
+        let ServeStatus::Running {
+            listen, pairing, ..
+        } = wait_for(&mut serve, |s| !matches!(s, ServeStatus::Starting))
         else {
             panic!("did not start: {:?}", serve.status());
         };
@@ -1263,6 +1286,7 @@ mod tests {
         let ServeStatus::Running {
             listen: second,
             pairing: renewed,
+            ..
         } = wait_for(&mut serve, |s| !matches!(s, ServeStatus::Starting))
         else {
             panic!("did not restart: {:?}", serve.status());
@@ -1323,8 +1347,9 @@ mod tests {
         assert!(serve.open_pairing_code().is_err(), "not running yet");
         assert_eq!(serve.pairing_code(), None);
         serve.start(options(dir.path(), false));
-        let ServeStatus::Running { listen, pairing } =
-            wait_for(&mut serve, |s| !matches!(s, ServeStatus::Starting))
+        let ServeStatus::Running {
+            listen, pairing, ..
+        } = wait_for(&mut serve, |s| !matches!(s, ServeStatus::Starting))
         else {
             panic!("did not start: {:?}", serve.status());
         };

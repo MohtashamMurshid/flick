@@ -1010,6 +1010,7 @@ mod tests {
                 protocol: 1,
                 server_name: "Mac mini".into(),
                 pairing_open: true,
+                web: None,
             })
         );
         let other = loopback_server(|_, _, _, _| (200, r#"{"hello":"world"}"#.into()));

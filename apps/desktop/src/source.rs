@@ -226,6 +226,7 @@ mod tests {
                 language: language.map(Into::into),
                 title: title.map(Into::into),
                 channels,
+                codec: None,
             };
         let tracks = [
             track(0, Some("eng"), None, 6),

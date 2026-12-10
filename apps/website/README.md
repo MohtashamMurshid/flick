@@ -1,6 +1,6 @@
 # Flick website
 
-The site at [flick.mohtasham.dev](https://flick.mohtasham.dev): one landing page and a 404 page, built with [Astro](https://astro.build) into static HTML, CSS, and a little JavaScript. Nothing outside this folder depends on it.
+The site at [flick.mohtasham.dev](https://flick.mohtasham.dev): one landing page, the [watch page](#the-watch-page), and a 404 page, built with [Astro](https://astro.build) into static HTML, CSS, and a little JavaScript. Nothing outside this folder depends on it.
 
 ## Develop
 
@@ -21,6 +21,8 @@ The scripts set `ASTRO_TELEMETRY_DISABLED=1`, so Astro sends no usage data.
 | Path | What it is |
 | --- | --- |
 | `src/pages/index.astro` | The landing page, assembled from the components |
+| `src/pages/watch.astro`, `src/scripts/watch/`, `src/styles/watch.css` | [/watch](https://flick.mohtasham.dev/watch): pairs with a Flick on the visitor's tailnet and lists and plays its library, talking to that computer directly. See [Browsers](../../docs/REMOTE.md#browsers) |
+| `src/player/` | Flick's browser player, copied from `packages/player` by `npm run sync-player`; `npm run check-player` (and `cargo test -p flick-cast`) fail when the copy is stale |
 | `src/components/` | One component per section (`Hero`, `Facts`, `Features`, `Screenshots`, `Player`, `Download`, `OpenSource`, `Docs`, `Footer`), and `InstallCommand`, the `curl` line with its copy button |
 | `src/consts.ts` | Repository, release, and install-script URLs |
 | `src/lib/github.ts` | Reads stars, forks, commits, and the latest release from GitHub's API, and formats them; used by the build and the browser |
@@ -103,3 +105,10 @@ vercel deploy --prod --scope mohtashams-projects
 ```
 
 To deploy on every push to `main` instead, connect the repository in the project's settings and set its Root Directory to `apps/website`.
+
+## The watch page
+
+`/watch` is an app rather than a page of copy: it pairs with a Flick's library server over Tailscale, using a six-digit code, and lists and plays its videos from the browser. Nothing goes through Vercel but the page itself. It has its own Content-Security-Policy in `vercel.json`: like the rest of the site it allows scripts and styles only from the site, and it also lets the page fetch, show, and play from `https://*.ts.net`, the names Tailscale's certificates are for. hls.js comes from npm and loads only in browsers without their own HLS.
+
+To work on it, run `flick-serve --web --web-origin http://localhost:4321` on a machine in your tailnet (see [Browsers](../../docs/REMOTE.md#browsers)), then `npm run dev` and open `http://localhost:4321/watch`.
+

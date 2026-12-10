@@ -57,6 +57,8 @@ pub struct MediaInfo {
     pub hdr: bool,
     /// ffprobe's `color_transfer` for the video stream, empty when unknown.
     pub color_transfer: String,
+    /// FFmpeg's codec name for that video stream, empty when unknown.
+    pub video_codec: String,
     /// Subtitle streams in file order; `track` is the index among them.
     pub subtitles: Vec<EmbeddedSubtitle>,
     /// Audio streams in file order; `track` is the index among them, as
@@ -404,6 +406,7 @@ pub fn parse_probe(json: &str) -> Result<MediaInfo> {
             .find_map(|key| text(video, key).and_then(|rate| parse_rate(&rate)))
             .unwrap_or(0.0);
         info.color_transfer = text(video, "color_transfer").unwrap_or_default();
+        info.video_codec = text(video, "codec_name").unwrap_or_default();
         let primaries = text(video, "color_primaries").unwrap_or_default();
         info.hdr = matches!(
             info.color_transfer.as_str(),
@@ -447,6 +450,7 @@ pub fn parse_probe(json: &str) -> Result<MediaInfo> {
                 .and_then(Value::as_u64)
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(0),
+            codec: text(stream, "codec_name"),
         })
         .collect();
     Ok(info)
@@ -931,6 +935,7 @@ mod tests {
         assert!((info.duration - 5423.125).abs() < 1e-9);
         assert!(info.hdr);
         assert_eq!(info.color_transfer, "smpte2084");
+        assert_eq!(info.video_codec, "hevc", "cover art is not the video");
         assert_eq!(
             info.subtitles,
             [
@@ -962,19 +967,22 @@ mod tests {
                     track: 0,
                     language: Some("eng".into()),
                     title: Some("Surround".into()),
-                    channels: 6
+                    channels: 6,
+                    codec: Some("eac3".into()),
                 },
                 AudioTrack {
                     track: 1,
                     language: Some("jpn".into()),
                     title: None,
-                    channels: 2
+                    channels: 2,
+                    codec: Some("aac".into()),
                 },
                 AudioTrack {
                     track: 2,
                     language: None,
                     title: None,
-                    channels: 0
+                    channels: 0,
+                    codec: Some("opus".into()),
                 },
             ]
         );

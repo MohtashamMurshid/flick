@@ -79,6 +79,8 @@ impl Fixture {
             transfers: None,
             pairing: None,
             advertise_hardware: true,
+            web: None,
+            https: None,
         }
     }
 
@@ -1446,7 +1448,7 @@ done
         script(
             "ffprobe",
             r#"#!/bin/sh
-echo '{"format":{"duration":"100"},"streams":[{"codec_type":"video","width":64,"height":64},{"codec_type":"audio","channels":6,"tags":{"language":"eng","title":"Surround"}},{"codec_type":"audio","channels":2,"tags":{"language":"jpn"}}]}'
+echo '{"format":{"duration":"100"},"streams":[{"codec_type":"video","codec_name":"hevc","width":64,"height":64},{"codec_type":"audio","codec_name":"eac3","channels":6,"tags":{"language":"eng","title":"Surround"}},{"codec_type":"audio","channels":2,"tags":{"language":"jpn"}}]}'
 "#
             .into(),
         )?;
@@ -1486,17 +1488,24 @@ echo '{"format":{"duration":"100"},"streams":[{"codec_type":"video","width":64,"
                         track: 0,
                         language: Some("eng".into()),
                         title: Some("Surround".into()),
-                        channels: 6
+                        channels: 6,
+                        codec: Some("eac3".into()),
                     },
                     AudioTrack {
                         track: 1,
                         language: Some("jpn".into()),
                         title: None,
-                        channels: 2
+                        channels: 2,
+                        codec: None,
                     }
                 ],
             "{:?}",
             film.audio_tracks
+        );
+        ensure!(
+            film.video_codec.as_deref() == Some("hevc"),
+            "{:?}",
+            film.video_codec
         );
         let q = Quality::Low720;
         let response = running

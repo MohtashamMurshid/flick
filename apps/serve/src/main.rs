@@ -119,6 +119,25 @@ struct Args {
     /// Stop sharing a download once it completes, instead of seeding it.
     #[arg(long, requires = "allow_downloads")]
     no_seeding: bool,
+    /// Let browsers list and play this library at
+    /// https://flick.mohtasham.dev/watch: also speak HTTPS on the same port,
+    /// with this machine's Tailscale certificate. Needs HTTPS Certificates
+    /// turned on for the tailnet, which puts this machine's Tailscale name
+    /// in public certificate logs.
+    #[arg(long)]
+    web: bool,
+    /// Another web origin whose pages may use the server, such as
+    /// http://localhost:4321 while working on the page; repeat for several.
+    #[arg(long = "web-origin", value_name = "ORIGIN", requires = "web")]
+    web_origins: Vec<String>,
+    /// A PEM certificate to serve HTTPS with instead of Tailscale's, for
+    /// tests; needs --tls-key and --tls-name.
+    #[arg(long, value_name = "PATH", requires_all = ["web", "tls_key", "tls_name"], hide = true)]
+    tls_cert: Option<PathBuf>,
+    #[arg(long, value_name = "PATH", requires = "tls_cert", hide = true)]
+    tls_key: Option<PathBuf>,
+    #[arg(long, value_name = "HOST", requires = "tls_cert", hide = true)]
+    tls_name: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -169,7 +188,7 @@ async fn main() -> Result<()> {
                 "--print-pairing needs a fixed port; port 0 is chosen when the server starts, and its startup line shows the real one"
             );
         }
-        print_pairing(bind, &token, None)?;
+        print_pairing(bind, &token, None, None)?;
         return Ok(());
     }
 
@@ -196,6 +215,20 @@ async fn main() -> Result<()> {
             Sources::Folders(folders)
         }
     };
+    let web = args
+        .web
+        .then(|| flick_remote::web::WebAccess::with_origins(args.web_origins.clone()))
+        .transpose()?;
+    let https = args
+        .web
+        .then(|| match (&args.tls_cert, &args.tls_key, &args.tls_name) {
+            (Some(cert), Some(key), Some(name)) => flick_remote::tls::Certificate::Files {
+                cert: cert.clone(),
+                key: key.clone(),
+                name: name.clone(),
+            },
+            _ => flick_remote::tls::Certificate::Tailscale,
+        });
     let started = Server::start(ServerConfig {
         bind,
         token: token.clone(),
@@ -211,6 +244,8 @@ async fn main() -> Result<()> {
         // Closed until the owner opens a code, here or with `pair-code`.
         pairing: Some(PairingCodes::new()),
         advertise_hardware: !args.no_wake_info,
+        web,
+        https,
     })
     .await;
     let server = match started {
@@ -226,7 +261,7 @@ async fn main() -> Result<()> {
         .pairing()
         .filter(|_| args.pair_code)
         .map(|codes| (codes.open(), codes.remaining().unwrap_or_default()));
-    print_pairing(server.addr(), &token, code)?;
+    print_pairing(server.addr(), &token, code, server.web())?;
 
     wait_for_stop().await?;
     tracing::info!("Stopping the remote library server");
@@ -313,7 +348,14 @@ async fn start_downloads(args: &Args, state_dir: &std::path::Path) -> Result<Dow
     })
 }
 
-fn print_pairing(listen: SocketAddr, token: &str, code: Option<(String, Duration)>) -> Result<()> {
+/// The startup line. With `--web` it also has `web`, where browsers reach
+/// the server, and `watch`, the page that opens it; or `web_problem`.
+fn print_pairing(
+    listen: SocketAddr,
+    token: &str,
+    code: Option<(String, Duration)>,
+    web: Option<std::result::Result<&str, &str>>,
+) -> Result<()> {
     let pairing = Pairing {
         host: listen.ip().to_string(),
         port: listen.port(),
@@ -327,7 +369,22 @@ fn print_pairing(listen: SocketAddr, token: &str, code: Option<(String, Duration
         line["pair_code"] = code.into();
         line["expires_in"] = left.as_secs().into();
     }
+    match web {
+        Some(Ok(web)) => {
+            line["web"] = web.into();
+            line["watch"] = watch_link(web).into();
+        }
+        Some(Err(problem)) => line["web_problem"] = problem.into(),
+        None => {}
+    }
     print_line(&line)
+}
+
+/// The watch page with this server's address in the fragment, which the
+/// browser never sends to the web host.
+fn watch_link(web: &str) -> String {
+    let server = web.strip_prefix("https://").unwrap_or(web);
+    format!("{}#server={server}", flick_remote::web::WATCH_PAGE)
 }
 
 fn print_line(line: &serde_json::Value) -> Result<()> {
@@ -443,6 +500,8 @@ async fn status(state_dir: &Path) -> Result<()> {
         "qualities": library.qualities,
         "capabilities": library.capabilities,
         "pairing_open": hello.pairing_open,
+        "web": hello.web,
+        "watch": hello.web.as_deref().map(watch_link),
         "transfers": transfers,
         "download_folder_name": library.storage.as_ref().map(|s| s.download_folder_name.clone()),
         "free_bytes": free_bytes,
