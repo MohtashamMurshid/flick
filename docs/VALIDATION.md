@@ -3952,6 +3952,21 @@ Two integration fixes are covered by this validation: native playback notificati
 Release builds, Windows/macOS execution, audible output, successful portal selection, native drops, sustained memory/power measurements, and hardware video acceleration remain pending. An upstream `proc-macro-error2` dependency emits a future Rust compatibility notice; the current stable build and application lint checks pass.
 
 
+### Linux AppImage on 2026-12-01
+
+- The v0.1.3 Linux release binary failed on Ubuntu 24.04 with a `GLIBC_2.43` requirement. The AppImage release binary built on Ubuntu 24.04 requires up to `GLIBC_2.39`.
+- The first AppImage build passed headless playback but failed to open a window with Fedora's Mesa drivers. Keeping Vulkan, VA-API, and VDPAU loaders on the host fixed the conflict. The Fedora Wayland check now starts the app and waits for a presented video frame.
+- The final AppImage opened both disc libraries and decoded and sought in a generated H.264 clip on Ubuntu 24.04 and Fedora 44 and 45 containers without system libmpv. The bundled `ffprobe` read the clip's duration. The checksum verified both the AppImage and its source archive.
+- The packaged app presented the clip on Weston and Xvfb on Fedora 44 using Mesa software graphics. The build host denied the FUSE mount, so these checks used extract-and-run.
+- `cargo fmt --all -- --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed on Ubuntu 24.04 (929 passed, 58 ignored). ShellCheck and actionlint passed.
+
+### AppImage build in a clean Ubuntu container on 2026-12-02
+
+- GitHub Actions run `46731020413` failed to download the `icu` source for `libicu74` `74.2-1ubuntu3.1`, which was already installed on the runner. Running the revised workflow's build step locally in a fresh `ubuntu:24.04` container built Flick in release mode and bundled `libicu74` `74.2-1ubuntu3.2`. The manifest and source archive contained that exact source version. `sha256sum -c` verified the AppImage and its source archive.
+- The revised workflow's playback step loaded both disc libraries and decoded and sought in a generated H.264 clip in clean Ubuntu 24.04 and Fedora 44 containers without system libmpv. The Fedora check also presented a frame in a Flick window under headless Weston with software graphics. These checks used extract-and-run.
+- ShellCheck passed for the packaging scripts and the workflow's shell steps. `actionlint` passed for `package-appimage.yml` and `release.yml`.
+- GitHub Actions run `46936836530` built the AppImage, verified both checksums, and played the fixture in Ubuntu and Fedora. The Wayland check presented a frame and then failed with `Directory not empty` during teardown. A controlled teardown fixture showed that the old script started removing the directory before Flick exited. The revised script extracts the AppImage, starts `AppRun` as its child, and waits for both Flick and Weston before removal. The fixture passed with the revised script. Twelve consecutive runs using the real AppImage on Fedora 44 with headless Weston presented video and removed their temporary directories. An invalid video still failed the check and left no test directory. ShellCheck passed.
+
 ## Native build prerequisites
 
 Use the Rust 1.99.0 toolchain pinned in `rust-toolchain.toml`, including `rustfmt` and `clippy`. The application pins GPUI 0.2.2 and commits `Cargo.lock`; use `--locked` for repeatable dependency resolution. libmpv is loaded at runtime, so ordinary compilation and unit tests do not require libmpv headers or a linker import library. Transfer-only checks use `--no-default-features` and require no desktop prerequisites.
