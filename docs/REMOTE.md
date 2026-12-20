@@ -2,7 +2,7 @@
 
 `flick-serve` is a headless server for a machine that keeps the storage, such as a Mac mini. Another Flick on the same [Tailscale](https://tailscale.com) network can browse its library and stream the original files from it. Files are not copied. The design is in [the remote library plan](REMOTE_PLAN.md).
 
-**Status:** the server, this tool, the quality tiers, and the desktop side (pairing in **Settings → Remote Libraries**, a library section per server, playback, subtitles, and the quality picker) are implemented and covered by loopback tests; the server was checked on a real Tailscale address, including from the desktop app's own "Share my library on Tailscale" switch (see [validation](VALIDATION.md#remote-library-integration-and-quality-tiers-on-2026-11-10)), and played from a MacBook (see [validation](VALIDATION.md#remote-playback-from-the-macbook-pro-on-2026-11-10)). Accepting downloads from paired Flicks is implemented, covered by loopback tests, and checked with `curl` on a real Tailscale address; it has not been used from a second machine yet (see [validation](VALIDATION.md#download-to-another-machine-and-onboarding-on-2026-11-10)). `hello`, pairing codes, wake info, `resume` and `audio_tracks` in the listing, `?audio=` tiers, and `status` and `pair-code` were checked with `curl` against the launchd agent on the Mac mini (see [validation](VALIDATION.md#remote-library-polish-on-2026-11-11)); no other Flick has paired by code or sent Wake to it yet. You can also check the server with `curl` or stock `mpv`, as shown below.
+**Status:** the server, this tool, the quality tiers, and the desktop side (pairing in **Settings → Sharing & Remote → Remote Libraries**, a library section per server, playback, subtitles, and the quality picker) are implemented and covered by loopback tests; the server was checked on a real Tailscale address, including from the desktop app's own "Share my library on Tailscale" switch (see [validation](VALIDATION.md#remote-library-integration-and-quality-tiers-on-2026-11-10)), and played from a MacBook (see [validation](VALIDATION.md#remote-playback-from-the-macbook-pro-on-2026-11-10)). Accepting downloads from paired Flicks is implemented, covered by loopback tests, and checked with `curl` on a real Tailscale address; it has not been used from a second machine yet (see [validation](VALIDATION.md#download-to-another-machine-and-onboarding-on-2026-11-10)). `hello`, pairing codes, wake info, `resume` and `audio_tracks` in the listing, `?audio=` tiers, and `status` and `pair-code` were checked with `curl` against the launchd agent on the Mac mini (see [validation](VALIDATION.md#remote-library-polish-on-2026-11-11)); no other Flick has paired by code or sent Wake to it yet. You can also check the server with `curl` or stock `mpv`, as shown below.
 
 ## What it does, and what it never does
 
@@ -147,7 +147,7 @@ Pair another Flick either with a six-digit code, or by pasting the pairing strin
 
 ### With a code
 
-Open a code on the server with `flick-serve --pair-code` at startup, or `flick-serve pair-code` while it runs (the desktop's in-app server opens one from **Settings → Remote Libraries**, below). The other Flick finds this one on the tailnet through `GET /v1/hello` and sends the code to `POST /v1/pair`, which answers with the pairing string.
+Open a code on the server with `flick-serve --pair-code` at startup, or `flick-serve pair-code` while it runs (the desktop's in-app server opens one from **Settings → Sharing & Remote → Remote Libraries**, below). The other Flick finds this one on the tailnet through `GET /v1/hello` and sends the code to `POST /v1/pair`, which answers with the pairing string.
 
 - A code is six random digits and is valid for ten minutes. Opening a new one replaces the old one.
 - Using it closes it. Five wrong codes close it too, and the server logs that.
@@ -158,7 +158,7 @@ With a launchd agent stdout is discarded, so use `flick-serve pair-code` from a 
 
 #### In the desktop app
 
-While **Share my library on Tailscale** is on and the server is running, **Settings → Remote Libraries** has a **Pairing code** row under the pairing string. It says that other Flicks find this Mac by its name (the name in `hello`) and type a code shown there.
+While **Share my library on Tailscale** is on and the server is running, **Settings → Sharing & Remote → Remote Libraries** has a **Pairing code** row under the pairing string. It says that other Flicks find this Mac by its name (the name in `hello`) and type a code shown there.
 
 - **Show Pairing Code** opens a code and shows its six digits large, with "Expires in N min", **Copy**, and **New Code**. New Code replaces the open code; the old one stops working.
 - When the code is used, expires, or takes five wrong tries, the row goes back to **Show Pairing Code**.
@@ -177,7 +177,7 @@ flick-serve --print-pairing
 
 prints it again at any time, including while the server is running. Give it the same `--state-dir`, and the same `--port` or `--bind`, as the running server, or it prints a different address or makes a new token.
 
-On the other Mac, open Flick's **Settings**, find **Remote Libraries**, choose **Add Server…**, paste the string, and choose **Add**. The row then shows the server's address and "Online · N videos", "Offline", or "Wrong token. Pair again". Pasting a string for an address that is already paired replaces its token.
+On the other Mac, open Flick's **Settings → Sharing & Remote**, find **Remote Libraries**, choose **Add Server…**, paste the string, and choose **Add**. The row then shows the server's address and "Online · N videos", "Offline", or "Wrong token. Pair again". Pasting a string for an address that is already paired replaces its token.
 
 Treat the string like a password. To revoke every paired Flick, run `flick-serve --new-token --print-pairing` and restart the server.
 
@@ -248,7 +248,7 @@ scripts/install-flick-serve.sh -- --folder "$HOME/Movies/flick-test" --allow-dow
 The server is only reachable while the Mac is awake and Tailscale is connected on both machines.
 
 - `caffeinate -is` in the launchd agent stops idle sleep while the server runs.
-- The desktop app's in-app server does the same while **Keep this Mac awake while sharing** is on (Settings → Remote Libraries, on by default, macOS only): it holds `caffeinate -i -w <Flick's pid>` while the server runs, ends it when sharing stops or the switch is turned off, and the assertion also ends if Flick quits or crashes. The display can still sleep.
+- The desktop app's in-app server does the same while **Keep this Mac awake while sharing** is on (Settings → Sharing & Remote → Remote Libraries, on by default, macOS only): it holds `caffeinate -i -w <Flick's pid>` while the server runs, ends it when sharing stops or the switch is turned off, and the assertion also ends if Flick quits or crashes. The display can still sleep.
 - To stop sleep entirely, use **System Settings → Energy → Prevent automatic sleeping when the display is off**, or `sudo pmset -a sleep 0` (display sleep is fine: `sudo pmset -a displaysleep 10`).
 - **Start up automatically after a power failure** in the same settings pane brings it back after an outage.
 - In the Tailscale app, enable **Launch at login** (or run `tailscaled` as a system daemon), so the tailnet address exists before the server starts.

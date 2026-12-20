@@ -46,6 +46,10 @@ mod player_ui;
 mod playlist_ui;
 #[path = "remote_library_ui.rs"]
 mod remote_library_ui;
+#[path = "select_ui.rs"]
+mod select_ui;
+#[path = "settings_nav.rs"]
+mod settings_nav;
 #[path = "settings_ui.rs"]
 mod settings_ui;
 #[path = "subtitle_overlay_ui.rs"]
@@ -202,7 +206,8 @@ impl Page {
                 tr("Browse local media servers, shared folders, internet radio, and podcasts.")
             }
             Self::Downloads => tr("Torrents and links you are downloading or sharing."),
-            Self::Settings => tr("Appearance, playback, transfers, and remote libraries."),
+            // Settings' categories have no description; see `page_header`.
+            Self::Settings => "",
             Self::Shortcuts => tr("Keys for the player and the library."),
             Self::Messages => tr("What Flick and libmpv report, for finding out what went wrong."),
         }
@@ -519,6 +524,18 @@ pub struct Flick {
     search_open: bool,
     /// The menu of results under the search field is open.
     search_menu: bool,
+    /// Settings' open dropdown, if any, and its search field.
+    settings_menu: select_ui::SettingsMenu,
+    /// The Settings category shown, and Settings' folded parts now open.
+    settings_section: settings_nav::SettingsSection,
+    settings_folds: HashSet<&'static str>,
+    /// The row a settings search result opened, and where it was laid out,
+    /// until the page has scrolled to it.
+    settings_reveal: Option<(&'static str, chrome_ui::RowBounds)>,
+    /// The toolbar's search field in Settings, which finds settings.
+    settings_search: Entity<TextInput>,
+    /// The library page Settings' Library button goes back to.
+    library_page: Page,
     /// Why the last online search failed, shown in the search menu.
     search_error: Option<String>,
     search_input: Entity<TextInput>,
@@ -530,7 +547,6 @@ pub struct Flick {
     folder_field: Entity<TextInput>,
     subtitle_query: Entity<TextInput>,
     subtitle_key_field: Entity<TextInput>,
-    subtitle_languages_field: Entity<TextInput>,
     /// Settings fields for filters, mpv options, and subtitle text.
     preference_fields: PreferenceFields,
     subtitle_search: SubtitleSearch,
@@ -814,6 +830,34 @@ impl Flick {
         crate::theme::apply(cx, &store.data.appearance);
         let search_input = cx.new(|cx| TextInput::with_placeholder(cx, tr("Search library")));
         let network_ui = network_ui::NetworkUi::new(cx);
+        let settings_menu = select_ui::SettingsMenu::new(window, cx);
+        let settings_search = cx.new(|cx| TextInput::with_placeholder(cx, tr("Search settings")));
+        cx.subscribe_in(
+            &settings_search,
+            window,
+            |this, input, event, window, cx| {
+                match event {
+                    // New results start at their top. They replace the
+                    // shortcuts, and with them a shortcut that was waiting
+                    // for its new keys.
+                    InputEvent::Changed => {
+                        this.scroll_page_to_top();
+                        this.capturing = None;
+                    }
+                    // Return opens the first setting found.
+                    InputEvent::Submit => {
+                        if let Some(&hit) =
+                            settings_nav::search_settings(input.read(cx).value(), &this.store.data)
+                                .first()
+                        {
+                            this.open_setting(hit, window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
         let palette_input = cx.new(|cx| {
             TextInput::with_placeholder(cx, tr("Search videos and commands, or paste a link"))
                 .with_size(17.)
@@ -847,19 +891,6 @@ impl Flick {
         cx.subscribe(&subtitle_key_field, |this, input, event, cx| {
             if matches!(event, InputEvent::Changed) {
                 this.store.data.opensubtitles_key = input.read(cx).value().trim().to_owned();
-                this.persist();
-            }
-        })
-        .detach();
-        let subtitle_languages_field = cx.new(|cx| {
-            let mut field = TextInput::with_placeholder(cx, "en")
-                .with_accessibility_label(tr("Subtitle languages"));
-            field.set_value(store.data.subtitle_languages.clone(), cx);
-            field
-        });
-        cx.subscribe(&subtitle_languages_field, |this, input, event, cx| {
-            if matches!(event, InputEvent::Changed) {
-                this.store.data.subtitle_languages = input.read(cx).value().trim().to_owned();
                 this.persist();
             }
         })
@@ -926,6 +957,7 @@ impl Flick {
                 // The held key or button comes up in another window, if at
                 // all, so a hold ends here.
                 this.interrupt_speed_hold(cx);
+                this.settings_menu.return_released();
                 return;
             }
             let reduce = crate::theme::system_reduce_transparency();
@@ -1021,6 +1053,12 @@ impl Flick {
             video_filter: VideoFilter::All,
             search_open: false,
             search_menu: false,
+            settings_menu,
+            settings_section: settings_nav::SettingsSection::default(),
+            settings_folds: HashSet::new(),
+            settings_reveal: None,
+            settings_search,
+            library_page: Page::Home,
             search_error: None,
             search_input,
             palette: None,
@@ -1029,7 +1067,6 @@ impl Flick {
             folder_field,
             subtitle_query,
             subtitle_key_field,
-            subtitle_languages_field,
             preference_fields,
             subtitle_search: SubtitleSearch::default(),
             query: String::new(),
@@ -2481,6 +2518,10 @@ impl Flick {
             self.entered_player = Instant::now();
         }
         self.view = View::Player;
+        // As in `leave_library_for_player`; focus moves below.
+        self.capturing = None;
+        self.settings_menu.close();
+        self.clear_settings_search(cx);
         // The load a Try Again waits for keeps focus on its card's control.
         if !(same && self.open_state.retrying()) {
             self.focus.focus(window);
@@ -2775,6 +2816,7 @@ impl Flick {
         if panel && self.view != View::Player && self.source().is_some() {
             self.entered_player = Instant::now();
             self.view = View::Player;
+            self.leave_library_for_player(window, cx);
         }
         let control = match command {
             M::OpenVideo => Control::Open,
@@ -2846,6 +2888,7 @@ impl Flick {
             M::FindSubtitles => {
                 if self.view != View::Player && self.source().is_some() {
                     self.view = View::Player;
+                    self.leave_library_for_player(window, cx);
                 }
                 return self.find_subtitles(window, cx);
             }
@@ -3455,7 +3498,8 @@ impl Flick {
             &self.folder_field,
             &self.subtitle_query,
             &self.subtitle_key_field,
-            &self.subtitle_languages_field,
+            &self.settings_search,
+            self.settings_menu.filter(),
         ]
         .into_iter()
         .chain(self.preference_fields.all())
@@ -4165,6 +4209,7 @@ impl Flick {
 
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         tracing::debug!(?page, "Showing a library page");
+        let was_settings = self.settings_mode();
         if self.view == View::Player {
             self.handle(Control::Library, window, cx);
         }
@@ -4177,7 +4222,16 @@ impl Flick {
         }
         self.set_page(page);
         self.search_menu = false;
+        // A dropdown's rows go with it; see `leave_library_for_player`.
+        if self.settings_menu.is_open() {
+            self.focus.focus(window);
+        }
         self.close_menus();
+        // A settings search doesn't outlast Settings, and Settings opens
+        // without one, however it was left.
+        if self.settings_mode() != was_settings {
+            self.clear_settings_search(cx);
+        }
         if page == Page::Downloads {
             self.send(ServiceCommand::Load, cx);
         }
@@ -4187,9 +4241,32 @@ impl Flick {
         cx.notify();
     }
 
+    /// On the way from the library to the player: ends a shortcut capture,
+    /// whose next key would otherwise be taken as the new shortcut, closes
+    /// a Settings dropdown, and clears a settings search, which doesn't
+    /// outlast Settings. Focus goes to the window. A control on the library
+    /// page, or a row of the dropdown's list, is no longer drawn, and GPUI
+    /// sends a key from it to the window's root, above Flick's handler, so
+    /// Escape wouldn't close the player's panel.
+    pub(super) fn leave_library_for_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.capturing = None;
+        self.settings_menu.close();
+        self.clear_settings_search(cx);
+        self.focus.focus(window);
+    }
+
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.view == View::Player {
             self.handle(Control::Library, window, cx);
+        }
+        // In Settings, the field finds settings, and its results replace
+        // any open dropdown's page.
+        if self.settings_mode() {
+            self.close_menus();
+            self.search_open = true;
+            self.settings_search.focus_handle(cx).focus(window);
+            cx.notify();
+            return;
         }
         // macOS and Windows show search on every page; GNOME only on these.
         if cx.theme().style == crate::theme::Style::Gnome
@@ -5366,6 +5443,9 @@ impl Flick {
 
     /// A key let go: the end of a play/pause tap or hold.
     fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "enter" {
+            self.settings_menu.return_released();
+        }
         let release = self.speed_hold.release_key(&event.keystroke.key);
         if release != crate::player_input::Release::Nothing {
             cx.stop_propagation();
@@ -5812,6 +5892,7 @@ impl Render for Flick {
             .children(self.toast_host(window, cx))
             .children(self.drop_target(cx))
             .children(self.card_menu_panel(cx))
+            .children(self.settings_menu_layer(window, cx))
             .children(self.palette_view(window, cx))
             .children(self.dialog_layers(cx))
             .children(self.tag_editor_layer(window, cx));

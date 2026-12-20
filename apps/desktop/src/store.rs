@@ -47,7 +47,7 @@ pub struct Settings {
     /// A personal OpenSubtitles API key, stored with other settings.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub opensubtitles_key: String,
-    /// Comma-separated ISO 639-1 codes for subtitle searches.
+    /// Comma-separated OpenSubtitles language codes for subtitle searches.
     pub subtitle_languages: String,
     pub transfers: TransferPreferences,
     /// Whether to look for a newer Flick, and the version the user dismissed.

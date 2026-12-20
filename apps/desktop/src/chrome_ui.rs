@@ -1683,17 +1683,37 @@ impl Flick {
     /// The search field, styled for the current platform or design system.
     pub(super) fn search_field(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.theme();
-        let focused = self.search_input.read(cx).focused(window);
+        // In Settings the field finds settings.
+        let settings = self.settings_mode();
+        let field_input = if settings {
+            &self.settings_search
+        } else {
+            &self.search_input
+        };
+        let focused = field_input.read(cx).focused(window);
+        let typed = if settings {
+            !field_input.read(cx).value().is_empty()
+        } else {
+            !self.query.is_empty()
+        };
         let search_icon = icon("search", 16., t.muted);
-        // The command center's shortcut, shown until the field is used.
-        let hint = (!focused && self.query.is_empty()).then(|| {
-            kbd(t, crate::shortcuts::command("k"))
-                .id("search-shortcut")
-                .cursor_pointer()
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_palette(window, cx)),
-                )
-                .flex_none()
+        // Shown until the field is used: the command center's shortcut, or
+        // in Settings the field's own.
+        let hint = (!focused && !typed).then(|| {
+            kbd(
+                t,
+                crate::shortcuts::command(if settings { "f" } else { "k" }),
+            )
+            .id("search-shortcut")
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if settings {
+                    this.focus_search(window, cx);
+                } else {
+                    this.toggle_palette(window, cx);
+                }
+            }))
+            .flex_none()
         });
         let field = div()
             .id("search-field")
@@ -1708,6 +1728,9 @@ impl Flick {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.control_pressed = true;
+                    if this.settings_mode() {
+                        return;
+                    }
                     // Pressing the field shows its results again.
                     let open = this.page != super::Page::Music && !this.query.trim().is_empty();
                     if this.search_menu != open {
@@ -1726,12 +1749,12 @@ impl Flick {
                     cx.notify();
                 }
             }))
-            .children(self.search_menu(window, cx));
+            .when(!settings, |d| d.children(self.search_menu(window, cx)));
         let input = div()
             .flex_1()
             .min_w(px(0.))
             .h_full()
-            .child(self.search_input.clone());
+            .child(field_input.clone());
         let field = field.h(px(t.spec.field));
         match t.style {
             // macOS 27's toolbar search field: a glass capsule.
@@ -2422,6 +2445,52 @@ pub(super) fn group(t: &Theme, rows: Vec<AnyElement>) -> Div {
     list
 }
 
+/// Where a row was laid out.
+pub(super) type RowBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+thread_local! {
+    /// While a page is built, the title of the row to bring into view and
+    /// where to record its bounds.
+    static REVEAL: RefCell<Option<(SharedString, RowBounds)>> = const { RefCell::new(None) };
+}
+
+/// Builds a page with the row titled `title`, if any, recording where it
+/// is laid out in `at`.
+pub(super) fn revealing_row<T>(
+    target: Option<(SharedString, RowBounds)>,
+    build: impl FnOnce() -> T,
+) -> T {
+    REVEAL.set(target);
+    let built = build();
+    REVEAL.set(None);
+    built
+}
+
+/// A marker that records where the row, heading, or fold titled `title`
+/// is laid out, if it is the one being revealed. The first one laid out
+/// wins when two share a title.
+pub(super) fn reveal_marker(title: &str) -> Option<AnyElement> {
+    let at = REVEAL.with_borrow(|reveal| {
+        reveal
+            .as_ref()
+            .filter(|(target, _)| target.as_ref() == title)
+            .map(|(_, at)| at.clone())
+    })?;
+    Some(
+        canvas(
+            move |rect, _, _| {
+                if at.get().is_none() {
+                    at.set(Some(rect));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element(),
+    )
+}
+
 /// A row in a grouped list. Windows settings cards also show an icon.
 pub(super) fn row(
     t: &Theme,
@@ -2445,6 +2514,9 @@ pub(super) fn row(
         .px(px(x))
         .py(px(y))
         .min_h(px(min_height))
+        .when_some(reveal_marker(&title), |d, marker| {
+            d.relative().child(marker)
+        })
         .when_some(
             icon_name.filter(|_| t.style == Style::Windows),
             |d, name| d.child(icon(name, 20., t.text)),
@@ -2479,8 +2551,10 @@ pub(super) fn row(
 pub(super) fn section_title(t: &Theme, text: impl Into<SharedString>) -> Div {
     let text = text.into();
     let heading = div()
+        .relative()
         .mb_2()
-        .a11y(A11y::new(text.clone(), A11yRole::Heading, &text));
+        .a11y(A11y::new(text.clone(), A11yRole::Heading, &text))
+        .children(reveal_marker(&text));
     match t.style {
         Style::Mac => heading
             .px_1()

@@ -16,6 +16,116 @@ use std::{
 
 pub const API: &str = "https://api.opensubtitles.com/api/v1";
 
+/// Every language OpenSubtitles searches: its code, which a search names
+/// it by, and its English name. From `{API}/infos/languages` on 2026-12-20.
+pub const LANGUAGES: &[(&str, &str)] = &[
+    ("ab", "Abkhazian"),
+    ("af", "Afrikaans"),
+    ("sq", "Albanian"),
+    ("am", "Amharic"),
+    ("ar", "Arabic"),
+    ("an", "Aragonese"),
+    ("hy", "Armenian"),
+    ("as", "Assamese"),
+    ("at", "Asturian"),
+    ("az-az", "Azerbaijani"),
+    ("eu", "Basque"),
+    ("be", "Belarusian"),
+    ("bn", "Bengali"),
+    ("bs", "Bosnian"),
+    ("br", "Breton"),
+    ("bg", "Bulgarian"),
+    ("my", "Burmese"),
+    ("ca", "Catalan"),
+    ("ze", "Chinese bilingual"),
+    ("zh-ca", "Chinese (Cantonese)"),
+    ("zh-cn", "Chinese (simplified)"),
+    ("zh-tw", "Chinese (traditional)"),
+    ("hr", "Croatian"),
+    ("cs", "Czech"),
+    ("da", "Danish"),
+    ("pr", "Dari"),
+    ("nl", "Dutch"),
+    ("en", "English"),
+    ("eo", "Esperanto"),
+    ("et", "Estonian"),
+    ("ex", "Extremaduran"),
+    ("fi", "Finnish"),
+    ("fr", "French"),
+    ("gd", "Gaelic"),
+    ("gl", "Galician"),
+    ("ka", "Georgian"),
+    ("de", "German"),
+    ("el", "Greek"),
+    ("he", "Hebrew"),
+    ("hi", "Hindi"),
+    ("hu", "Hungarian"),
+    ("is", "Icelandic"),
+    ("ig", "Igbo"),
+    ("id", "Indonesian"),
+    ("ia", "Interlingua"),
+    ("ga", "Irish"),
+    ("it", "Italian"),
+    ("ja", "Japanese"),
+    ("kn", "Kannada"),
+    ("kk", "Kazakh"),
+    ("km", "Khmer"),
+    ("ko", "Korean"),
+    ("ku", "Kurdish"),
+    ("lv", "Latvian"),
+    ("lt", "Lithuanian"),
+    ("lb", "Luxembourgish"),
+    ("mk", "Macedonian"),
+    ("ms", "Malay"),
+    ("ml", "Malayalam"),
+    ("ma", "Manipuri"),
+    ("mr", "Marathi"),
+    ("mn", "Mongolian"),
+    ("me", "Montenegrin"),
+    ("nv", "Navajo"),
+    ("ne", "Nepali"),
+    ("se", "Northern Sami"),
+    ("no", "Norwegian"),
+    ("oc", "Occitan"),
+    ("or", "Odia"),
+    ("fa", "Persian"),
+    ("pl", "Polish"),
+    ("pt-pt", "Portuguese"),
+    ("pt-br", "Portuguese (BR)"),
+    ("pm", "Portuguese (MZ)"),
+    ("ps", "Pushto"),
+    ("ro", "Romanian"),
+    ("ru", "Russian"),
+    ("sx", "Santali"),
+    ("sr", "Serbian"),
+    ("sd", "Sindhi"),
+    ("si", "Sinhalese"),
+    ("sk", "Slovak"),
+    ("sl", "Slovenian"),
+    ("so", "Somali"),
+    ("az-zb", "South Azerbaijani"),
+    ("es", "Spanish"),
+    ("sp", "Spanish (EU)"),
+    ("ea", "Spanish (LA)"),
+    ("sw", "Swahili"),
+    ("sv", "Swedish"),
+    ("sy", "Syriac"),
+    ("tl", "Tagalog"),
+    ("ta", "Tamil"),
+    ("tt", "Tatar"),
+    ("te", "Telugu"),
+    ("tm-td", "Tetum"),
+    ("th", "Thai"),
+    ("tp", "Toki Pona"),
+    ("tr", "Turkish"),
+    ("tk", "Turkmen"),
+    ("uk", "Ukrainian"),
+    ("ur", "Urdu"),
+    ("uz", "Uzbek"),
+    ("vi", "Vietnamese"),
+    ("cy", "Welsh"),
+];
+
 /// Larger responses are refused; subtitle files are small.
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 /// The OpenSubtitles hash reads this many bytes from each end of a file.
@@ -360,6 +470,14 @@ mod tests {
         assert_eq!(query_from_title("Night train.mp4"), "Night train");
         assert_eq!(normalize_languages(" en, PT-br,fr,en, x1"), "en,fr,pt-br");
         assert!(Client::with_base(reqwest::Client::new(), API, "  ").is_err());
+    }
+
+    #[test]
+    fn every_listed_language_code_is_searchable_and_listed_once() {
+        for (index, &(code, _)) in LANGUAGES.iter().enumerate() {
+            assert_eq!(normalize_languages(code), code);
+            assert!(LANGUAGES[..index].iter().all(|&(other, _)| other != code));
+        }
     }
 
     #[test]

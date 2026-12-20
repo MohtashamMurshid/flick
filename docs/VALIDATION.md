@@ -6,6 +6,181 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Settings in categories, with search and dropdowns, on 2026-12-20
+
+The user asked for the design council's mockup to be built: Settings split into categories in the sidebar, settings search in the toolbar, a searchable language dropdown instead of 87 buttons, dropdowns for long choices, folded-away options, a subtitle preview, and subtitle search languages as chips.
+
+What changed:
+- **Settings mode** (`settings_nav.rs`): on Settings, Keyboard Shortcuts, and Messages, the sidebar lists **Library** (back to the last library page) and nine categories. The library sidebar no longer has Keyboard Shortcuts at its foot. In Settings the toolbar's field searches every setting by name or description, plus the player's shortcuts. Its results are grouped by category, and choosing one opens that category and unfolds its part. The heading reads Search while results show.
+- **Dropdowns** (`select_ui.rs`): one dropdown at a time, under its button, inside the window. The language lists search by the language's own name, its English name (a new column in `i18n.rs`), or its tag. Arrow keys, Return, and Escape work, focus goes back to the button, and a press outside only closes the list. Output channels, Player controls, Outline, and the overlay corners use dropdowns.
+- **Categories** (`settings_ui.rs`): the company styles are under **More styles**. Exact seeking, the macOS engine, scaling, and keys from any app are under **More playback options**. Restyle and text encoding are under **Older and styled subtitle files**. The Equalizer row and the repeated paired-downloads heading are gone. The keep-awake and pairing rows and Text position show only while their feature is on or has text. The paired-download folders did too, until that was reverted later the same day (below). Subtitles has a live preview. The player's shortcuts are grouped under five headings.
+- **Strings:** 8 new ones in all 85 catalogs. 6 strings no longer used were removed.
+- **Pages open at their top:** `set_page` resets `page_scroll` when the page changes.
+
+**Why rows were cut off:** I put the 87-button language wall back in a temporary build, with the window 520 px tall. The page's scroll range came out about 95 px short, so the end of the page was cut off and couldn't be reached. The wall's wrapped height was measured short. With the wall gone, every category scrolls to its end at 1200×860, and so does Appearance at 760×500, whose style tiles wrap.
+
+**Checks** (Mac mini, macOS 27.2):
+- `cargo fmt --all -- --check` passed.
+- `cargo clippy --locked -p flick --features runtime-shaders --all-targets -- -D warnings` passed.
+- The same clippy run passed for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`, with stand-in C tools, so it type-checks only.
+- `cargo test --locked -p flick --features runtime-shaders`: 672 passed, 67 ignored. That includes 7 new tests: language search, the language list's order, subtitle language codes, and the settings search's matches, order, and folds. The catalog check passed with the new strings.
+
+**The running app:** a `runtime-shaders` debug build with a temporary, uncommitted driver in `ui.rs` and `library_ui.rs` (removed; `git diff` has none of it). Throwaway profile, Homebrew libmpv 0.42.0, screen locked.
+- **Windows and styles:** 1200×860 and 760×500, in macOS dark and light, Windows light and dark, GNOME, Cloudflare, Vercel, Linear, and PostHog.
+- **Real input, synthesized as AppKit events and handled by Flick's own code:**
+  - Keys: Return, Escape, the arrow keys, Space, and typed text, into the language list, the subtitle language list, Output channels, Player controls, and the settings search.
+  - Mouse: clicks on the Language button, on a row of its list (Aragonés, saved as `an`), outside the list (on Light, which stayed off), on Output channels and its Mono row (saved as `mono`), and on **Library**.
+- **Stand-ins:**
+  - `show_settings_section`, which the sidebar rows call, chose categories.
+  - Inserting into `settings_folds` opened folds; clicking the fold's heading does the same.
+  - Focusing a control's handle stood in for pressing Tab to reach it.
+  - `focus_search`, which ⌘F calls, focused the search field.
+  - Setting the page's scroll offset scrolled.
+- **Seen:**
+  - Every category.
+  - The language list filtered by "ja", "port", "deu", and "日本", with the current choice checked and scrolled into view. The restart note appears only after a change.
+  - Return in the search field chooses and doesn't reopen the list (an earlier build reopened it on the key-up).
+  - The list sits under its button at 760×500.
+  - Search results for "sub", "exact", and "limit". Return opened Playback with More playback options unfolded.
+  - Chips after adding Português (Brasil).
+  - The paired-download folders appear once that switch is on. (Reverted later the same day, so the scope can be set before the switch is on; see below.)
+  - No company style shows the old Settings description.
+- **Not done:**
+  - No person clicked. Motion is seen only as stills.
+  - Linux and Windows were linted, not run.
+  - No screen reader was used.
+
+**After the council's first code review** (GPT Sol, 6/10), on the same day:
+- **Subtitle languages come from OpenSubtitles' own list.** The picker had saved codes OpenSubtitles doesn't search by, such as `ast` for Asturian, `nb` for Norwegian, and `az` for Azerbaijani, for 14 of Flick's languages. It also had no way to add languages Flick isn't translated into, such as Cantonese (`zh-ca`). It now lists the 105 languages from OpenSubtitles' `/infos/languages`, fetched on 2026-12-20, as `flick_fetch::subtitles::LANGUAGES`. Each is shown in its own name when Flick is translated into it, otherwise in English. Codes saved earlier stay as they are, and one OpenSubtitles doesn't list shows as the code.
+- **Tab in an open dropdown** moves through its rows like Down, and Shift-Tab like Up, so focus stays in the list on a row scrolled into view.
+- **Search on the Messages page** shows its results. Before, the field searched but Messages stayed on screen, and Return opened a setting.
+- **A shortcut waiting for its new keys** stops waiting when its page changes or the search replaces it.
+- **The settings search** finds **Share my library on Tailscale** by its name. It skips **Keep this Mac awake while sharing** while sharing is off and the row is hidden.
+- **The field's hint in Settings** is ⌘F (Ctrl+F elsewhere), its own shortcut, not the command center's ⌘K. Clicking it focuses the field.
+- **Library** at the top of the sidebar is a button to assistive technology, not an unselected tab.
+- **The Sharing category is "Sharing & Remote"**, a new string in all 85 catalogs. "Sharing" stays the transfer status it was, which German, French, Italian, Japanese, and others translate as "sharing in progress".
+- **Found while capturing:** the first time a dropdown opened, its list was sized before its button had been measured, and it covered the button. Its current choice wasn't scrolled into view either, because GPUI scrolls by where the list was last drawn. Each dropdown's button now records where it was drawn, and the list scrolls to the current choice again once it has been laid out.
+
+Checks:
+- `cargo fmt --all -- --check` passed.
+- `cargo clippy --locked -p flick -p flick-fetch --features flick/runtime-shaders --all-targets -- -D warnings` passed.
+- `cargo test --locked -p flick -p flick-fetch --features flick/runtime-shaders`: flick 675 passed, 67 ignored; flick-fetch 60 passed, 1 ignored. That includes 5 new tests: language codes are ones OpenSubtitles lists, saved codes' names, the subtitle list's search, settings search that skips hidden rows, and that every listed code is valid and listed once.
+- The running app, with the same temporary driver and throwaway profile as above, macOS dark, 1200×860:
+  - The first opening of Add showed the list under its button. Typing "canton" found Chinese (Cantonese). Typing "ast" and pressing Return added Asturianu, and the profile saved `en, at`.
+  - With Vietnamese as the interface language, the Language list opened on Tiếng Việt, checked, one frame after it was drawn. Tab three times from the search field focused the third row, Shqip, and the list stayed open.
+  - Change on Seek back showed "Press a key…". Clicking Audio, then pressing Q, saved no shortcut (`"shortcuts": {}`), and Seek back still showed ←.
+  - Search on Messages for "exact" showed one result under the heading Search, and Return opened Playback with More playback options unfolded.
+  - The hint read ⌘F. Clicking it focused the field. "tailscale" found Share my library on Tailscale. "awake" found nothing, with sharing off.
+- Not done: Linux and Windows weren't linted or run for this round; CI covers both. No screen reader was used to hear the button role.
+
+**After CodeRabbit's review of the PR**, on the same day. Its findings on Messages search, subtitle codes, the subtitle list, and the keep-awake result were already fixed above. The rest:
+- **A search result scrolls to its row.** Settings rows record where they're laid out when they're the one a result opened, and the page scrolls so that row is a quarter of the way down, or as far as the page goes. Shortcuts' rows are found the same way. Before, a result opened its category at the top.
+- **The Return that chose from a dropdown's list** is ignored on key-up however long it's held. Before, the guard lasted one second, so a longer press reopened the list.
+- **A new query** starts its results at the top.
+- **The search finds** the paired-download **Downloads folder** and **Folders others may seed from** while that switch is on.
+- **Bengali:** "No matching languages" and "No matching settings" were reworded as suggested.
+
+Checks:
+- fmt, clippy, and tests as above passed again: flick 675 passed, 67 ignored; flick-fetch 60 passed, 1 ignored. The hidden-row test now also checks the downloads folder.
+- The running app, same setup:
+  - "pitch", then Return, opened Keyboard Shortcuts with Pitch down a semitone near the top. "scaling", then Return, opened Playback with More playback options unfolded and scrolled to its end, where High-quality scaling is. Both scrolled one frame after the page was drawn.
+  - Return on Language, "deu", then Return chose Deutsch and left the list closed, with the restart note. Return again opened the list on Deutsch, checked. The driver releases a key at once, so holding Return wasn't tried.
+  - "s" listed many results; scrolled down 500 px, then typing "e" showed "se"'s results from the top.
+
+**After the rest of the council's first round** (Claude Opus 7/10, Gemini 7/10), on the same day. Most of their findings were fixed above. The rest:
+- **The player's Open Settings**, shown when there's no OpenSubtitles key, opens Subtitles, where the key is. Before, it opened the last category.
+- **A settings search ends when Settings is left** by any route. Before, returning with ⌘, showed the old results.
+- **⌘F closes an open dropdown**, and no dropdown draws over search results.
+- **The search finds** More styles, by that name or a company's, plus the screenshots Folder and Keys like. "Company Design Systems" is no longer a heading, so its string was removed from all 85 catalogs.
+- **Each dropdown's list and search field** are named after the dropdown, such as "Subtitle languages". Before, the list had no name and the field was always "Language".
+- **In a right-to-left window**, a dropdown hangs from its button's left edge. The player's title-bar panels use the same placement.
+- **The language lists are 380 px wide**, enough for Español (Latinoamérica) beside Spanish (Latin America). At 300 px, Português (Portugal) was cut off. GPUI's ellipsis didn't apply in either place it was tried.
+- **Docs:** REMOTE.md and USER_GUIDE.md give the path Settings → Sharing & Remote → Remote Libraries. The server's messages still say "Settings → Remote Libraries", because other Flicks and the tests match them word for word. The pairing hints in the app say the same, because they describe the other machine's Flick, which may be an older version. On this one, search finds Remote Libraries.
+
+Checks:
+- fmt, clippy, and tests as above passed again: flick 675 passed, 67 ignored; flick-fetch 60 passed, 1 ignored. The fold test also checks "more styles" and "vercel".
+- The running app, same setup:
+  - "espa" in the Language list showed Español (Latinoamérica) and Spanish (Latin America) side by side.
+  - In Arabic, the Language list opened under its button, from the button's left edge.
+  - With Add open on Subtitles, `focus_search`, which ⌘F calls, closed it. Typing "outline" showed the result with no list over it. Opening Home, then Settings, showed Subtitles with an empty search field.
+- Not done: the player's Open Settings button wasn't pressed, because that needs a subtitle search without a key in the player. No screen reader heard the new names.
+
+**After the council's second round** (Claude Opus 8/10, GPT Sol 7/10, Gemini 8/10) and CodeRabbit's review of `90034df`, on the same day:
+- **A Settings dropdown left open on the way to the player** is closed and counts as closed, and focus goes back to the window. Before, after Media Info was chosen from the menu bar, the first Escape closed the hidden list instead of Media Info. Escape never reached Flick, because the focused row was no longer drawn and GPUI sends such keys to the window's root, above Flick's handler. A shortcut capture also ends on the way to the player.
+- **Search results:**
+  - **Rows sharing a title:** when two rows share a title, the first one laid out is scrolled to.
+  - **Results that aren't rows:** a result that isn't a row, such as a style tile, is forgotten after one layout. Before, it stayed set until the page changed.
+  - **Headings and folds:** section headings and fold headers can be scrolled to as well, such as Remote Libraries and More styles.
+  - **Search text:** the search is also cleared on returning to Settings, however Settings was left.
+  - **Rows that appear later:** the search finds Allow browsers while sharing, Text position once there's overlay text, and Logo position and Logo opacity once there's a logo.
+  - **The player's Open Settings button** opens Subtitles scrolled to the OpenSubtitles API key.
+- **Dropdowns:**
+  - **Scrolling:** a list scrolls to its current choice only after its first layout. Before, an earlier scroll worked from an empty or stale position and could put a choice near the top, such as Afrikaans, at the top edge, with System scrolled out of view. A new filter cancels a pending scroll.
+  - **The Return guard** is tied to the dropdown it chose from and to Enter. It clears when the window loses focus, so a release that went to another app can't swallow a later Return or Space.
+  - **⌘Tab and Ctrl-Tab** pass through an open list.
+  - **The subtitle list** also finds a language by Flick's English name, so "brazil" finds Português (Brasil). OpenSubtitles calls it "Portuguese (BR)".
+- **"Sharing & Remote"** was shortened in 56 catalogs. The first translations said "remote access" and were clipped in the sidebar in most languages. The new ones say "Sharing & remote", for example "Partage et à distance", "Compartir y remoto", and "Chia sẻ & từ xa". Round 3 changed several again, below. 23 catalogs are still over 22 characters, kept for accuracy where no shorter wording was certain, such as Greek, Russian, and Ukrainian.
+- **Download limit and Upload limit** were translated identically in Arabic, Azerbaijani, and French, so the two rows couldn't be told apart. They now differ. These strings predate this PR.
+
+Checks:
+- fmt, clippy, and tests as above passed again: flick 675 passed, 67 ignored; flick-fetch 60 passed, 1 ignored. The existing tests now also check Allow browsers, Text position, and Logo position against settings, and "brazil" and "latin america" in the subtitle list.
+- The running app, same setup, with the driver also opening a video and choosing Media Info as the menu bar does:
+  - **Media Info after a dropdown:** with Output channels open, Media Info opened, and one Escape closed it. Back in Settings, no list was open. Before this fix, the same steps left Media Info open after Escape. Without a dropdown first, Escape closed Media Info both before and after.
+  - **First opening of the Language list:** with Afrikaans as the language, it showed System and the checked Afrikaans at the top. With Vietnamese, it scrolled to Tiếng Việt, checked.
+  - **Short window:** at 760×500, "vercel", then Return, opened Appearance at More styles, unfolded. "opensubtitles", then Return, opened Subtitles at the API key.
+  - **Subtitle list:** "brazil" found Português (Brasil).
+  - **Sidebar:** in Vietnamese it reads "Chia sẻ & từ xa", and in Afrikaans "Deel & afstandtoegang", both whole.
+- Not done: the window losing focus while Return is held wasn't tried.
+
+**After the council's third round** (GPT Sol 8/10), on the same day. Any route from the library to the player now moves focus to the window, not only when a dropdown was open. With focus in Search settings, Media Info from the menu bar had left focus on the field, which was no longer drawn, so Escape was lost again. These routes are playback, the menu panels, Find Subtitles, the palette's Player action, and the picture-in-picture restore. They also clear a settings search, so the player's Back button doesn't bring back old results.
+- Checks: fmt, clippy, and tests as above passed again: flick 675 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
+- The running app, same setup, with a video loaded: "exact" in Search settings, then Media Info, then one Escape closed Media Info. Back then showed Audio with an empty search field.
+
+Claude Opus's third round (8.5/10) found the same focus problem, plus four smaller ones:
+- **Translations:** 35 catalogs' "Sharing & Remote" read as "Sharing and remotely", so they now say "remote sharing". Examples: "Partage à distance", "Uso compartido remoto", "Condivisione remota", "Chia sẻ từ xa".
+- **`show_page`** moves focus to the window when it closes an open dropdown.
+- **The player's Open Settings** looks up the API key row in the search index (`setting_titled`), so the two can't drift apart.
+- **A new test** checks that the index has that row in Subtitles.
+- Checks: fmt and clippy passed; tests: flick 676 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
+- Not done: the player's Open Settings button itself was never pressed, in any round. It needs a subtitle search in the player with no OpenSubtitles key. The API key row was reached only through the settings search, which uses the same `open_setting`. The new sidebar labels were not captured.
+
+GPT Sol's fourth round (9/10, no blockers) measured four of the new labels against the sidebar's 144 pt with macOS's system font. "Compartilhamento remoto" (pt-BR) was too wide. "Uso compartido remoto" (es and es-419) and "Perkongsian Jarak Jauh" (ms) were too wide in the selected row's semibold.
+- **The new labels:**
+  - pt-BR "Compartilhamento" and es "Compartir", the names macOS gives its Sharing settings.
+  - ms "Perkongsian Jauh".
+  - Each still differs from that catalog's "Sharing" transfer status.
+- **Clearing a search** also scrolls the page back to its top. Before, Back from the player could land partway down the category the results had scrolled.
+- Checks: fmt and clippy passed; tests: flick 676 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
+- The running app, same setup:
+  - Brazilian Portuguese and Spanish showed "Compartilhamento" and "Compartir" whole, selected and in semibold.
+  - With a video loaded, I searched "s" and scrolled the results 500 px, then opened Media Info and pressed Escape. Back showed Audio from its top with an empty search field.
+
+CodeRabbit then found two more places where focus could be left on something no longer drawn:
+- **A search result chosen from the keyboard** had focus when the results went away. `open_setting` now moves focus to the window, unless focus is in the search field, which stays.
+- **Picture-in-picture restored from the main window's own menu.** In that case `close_pip` runs while GPUI is updating the main window, so focusing and activating it there failed silently. Both now happen in its deferred cleanup.
+
+Checks:
+- fmt and clippy passed; tests: flick 676 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
+- The running app: "exact" in Search settings, Tab twice to the Exact seeking result, Return. Playback opened at Exact seeking, and the next Tab reached Flick's handler, which focused Library.
+- Not done: restoring picture-in-picture from the main window's menu wasn't tried.
+
+**Paired downloads' folders show again while the switch is off,** after CodeRabbit's architecture review. Earlier in this PR, Downloads folder and Folders others may seed from were hidden until "Let paired Flicks download" was turned on. That meant an owner couldn't set what paired Flicks may reach before letting them in. With sharing running, the switch handed the saved scope to the server at once. As at `df80a34`, the folders and their footnote show either way, and the search finds them either way.
+- Checks: fmt and clippy passed; tests: flick 676 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
+- The running app: Sharing & Remote on a fresh profile, with the switch off, showed both folder rows and the footnote.
+
+### Settings and app captures for a design review on 2026-12-20
+
+The user asked for a design council on the app's UX, especially how much Settings shows at once. No code changed. These captures were the council's input.
+
+- **Build:** `cargo build --locked --features runtime-shaders --bin flick` (debug) of `df80a34`, with a temporary, uncommitted screenshot driver in `ui.rs` and `library_ui.rs`. The driver was removed afterwards (`git diff` is empty).
+- **Run:** Mac mini, macOS 27.2, screen locked. Throwaway profile in `/tmp`, macOS style, dark scheme, two library videos from `~/Movies/flick-test`, Homebrew's libmpv 0.42.0, `FLICK_AUDIO=null`. Windows of 1200×860 and 760×500.
+- **Driver stand-ins for clicks:** `show_page` for the sidebar items, `page_scroll.set_offset` for scrolling, `open` with `Origin::Pointer` for opening a video, and `property("pause", "yes")` for pausing.
+- **Seen:**
+  - Settings is one page about 4,800 px tall (scroll range 3,936 px at 1200×860). The language picker's 87 buttons (System plus 86 languages) fill the first screen at 760×500.
+  - The last row of the Playback group ("Player controls") and of the Subtitles group ("Subtitle languages") is clipped: the description is hidden and the control is cut in half.
+  - After Settings was scrolled, `show_page` opened Keyboard Shortcuts at the bottom, because nothing resets `page_scroll` on a page change.
+- **Not done:** no real clicks or typing. The captures show stills only, not motion or how the pages feel in use. Only the macOS style was captured.
+
 ### Watching the library at flick.mohtasham.dev/watch on 2026-12-10
 
 Requested by the user after the entry below: a good-looking player, and "I should be able to just open a page at the domain like flick.mohtasham.dev/watch and see my library, maybe the same UI as the app". They left the sign-in method open, so the page pairs with the six-digit code another Flick uses.

@@ -754,6 +754,10 @@ impl TextInput {
         self
     }
 
+    pub fn set_accessibility_label(&mut self, label: &str) {
+        self.accessibility_label = Some(label.to_owned().into());
+    }
+
     /// A selectable, copyable field whose value only the application sets.
     pub fn read_only(cx: &mut Context<Self>) -> Self {
         Self {

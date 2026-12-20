@@ -121,19 +121,29 @@ impl Flick {
         // it once the event is handled. Frames shared with the window leave
         // its sprite atlas with it.
         // The video goes back to the main window before its window closes.
+        // Restoring focuses the main window there too: its own menu can
+        // call this while GPUI is updating it.
         let native = self.native_video.clone();
         let main = self.main_window;
+        let restored = (restore && self.source().is_some()).then(|| self.focus.clone());
         App::defer(cx, move |cx| {
             if let (Some(native), Some(main)) = (native, main) {
                 let _ = main.update(cx, |_, window, _| native.attach(window));
+            }
+            if let (Some(focus), Some(main)) = (restored, main) {
+                let _ = main.update(cx, |_, window, _| {
+                    focus.focus(window);
+                    window.activate_window();
+                });
             }
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         });
         if restore && self.source().is_some() {
             self.view = View::Player;
-            if let Some(main) = self.main_window {
-                let _ = main.update(cx, |_, window, _| window.activate_window());
-            }
+            // As in `leave_library_for_player`.
+            self.capturing = None;
+            self.settings_menu.close();
+            self.clear_settings_search(cx);
         }
         cx.notify();
     }

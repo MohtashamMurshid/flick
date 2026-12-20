@@ -1207,8 +1207,28 @@ impl Flick {
         // that showed it; it doesn't follow the user to another page.
         if self.page != page {
             self.library_ui_state.import_notice_up.set(false);
+            // A page opens at its top, not where the last page was scrolled.
+            self.scroll_page_to_top();
+            // A shortcut waiting for its new keys stops waiting once its
+            // page is gone, as does a row waiting to be scrolled to.
+            self.capturing = None;
+            self.settings_reveal = None;
+        }
+        // Settings' Library button goes back here.
+        if !matches!(page, Page::Settings | Page::Shortcuts | Page::Messages) {
+            self.library_page = page;
         }
         change_page(&mut self.page, &mut self.import, page);
+    }
+
+    pub(super) fn page_scroll(&self) -> &ScrollHandle {
+        &self.library_ui_state.page_scroll
+    }
+
+    pub(super) fn scroll_page_to_top(&self) {
+        self.library_ui_state
+            .page_scroll
+            .set_offset(gpui::point(px(0.), px(0.)));
     }
 
     /// Keep the single metadata request/chooser flow and report every file not admitted.
@@ -1867,7 +1887,7 @@ impl Flick {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.theme().clone();
-        let title = self.page.title();
+        let title = self.page_heading(cx);
         let body = A11y::new(
             "library-content",
             if self.page == Page::Settings {
@@ -1973,8 +1993,15 @@ impl Flick {
                     .into_any_element()
             }
             Style::Gnome => {
-                let searchable = matches!(self.page, Page::Home | Page::Videos | Page::Music);
-                let search_visible = searchable && (self.search_open || !self.query.is_empty());
+                let settings_mode = self.settings_mode();
+                let searchable =
+                    settings_mode || matches!(self.page, Page::Home | Page::Videos | Page::Music);
+                let typed = if settings_mode {
+                    !self.settings_search.read(cx).value().is_empty()
+                } else {
+                    !self.query.is_empty()
+                };
+                let search_visible = searchable && (self.search_open || typed);
                 let header = div()
                     .id("headerbar")
                     .flex()
@@ -2048,7 +2075,7 @@ impl Flick {
                     .gap_3()
                     .border_b_1()
                     .border_color(t.border)
-                    .child(self.breadcrumbs(&t))
+                    .child(self.breadcrumbs(&t, cx))
                     .child(div().flex_1())
                     .child(self.search_field(window, cx).w(t.font(280.)).flex_shrink())
                     .when_some(controls, |d, c| d.child(c));
@@ -2081,7 +2108,7 @@ impl Flick {
                     .bg(t.chrome)
                     .border_b_1()
                     .border_color(t.border)
-                    .child(self.breadcrumbs(&t))
+                    .child(self.breadcrumbs(&t, cx))
                     .child(div().flex_1())
                     .child(self.search_field(window, cx).w(t.font(260.)).flex_shrink())
                     .when_some(controls, |d, c| d.child(c));
@@ -2114,7 +2141,7 @@ impl Flick {
                     .gap_2()
                     .border_b_1()
                     .border_color(t.border)
-                    .child(self.breadcrumbs(&t))
+                    .child(self.breadcrumbs(&t, cx))
                     .child(div().flex_1())
                     .child(self.action_icons(cx))
                     .child(self.search_field(window, cx).w(t.font(220.)).flex_shrink())
@@ -2161,7 +2188,7 @@ impl Flick {
                     .gap_2()
                     .border_b_1()
                     .border_color(t.border)
-                    .child(self.breadcrumbs(&t))
+                    .child(self.breadcrumbs(&t, cx))
                     .child(div().flex_1())
                     .child(self.search_field(window, cx).w(t.font(240.)).flex_shrink())
                     .when_some(controls, |d, c| d.child(c));
@@ -2185,8 +2212,8 @@ impl Flick {
 
     /// The page's place in the app: Kumo's Breadcrumbs, Vercel's slashes,
     /// Linear's header title, or PostHog's scene trail.
-    fn breadcrumbs(&self, t: &Theme) -> Div {
-        let page = t.case(self.page.title());
+    fn breadcrumbs(&self, t: &Theme, cx: &App) -> Div {
+        let page = t.case(self.page_heading(cx));
         let (separator, size) = match t.style {
             Style::Vercel => ("/", 14.),
             Style::Linear => ("›", 13.),
@@ -2248,19 +2275,29 @@ impl Flick {
         let item = |page: Page, name: &'static str, badge: Option<String>| {
             self.nav_item(page, name, badge, cx).into_any_element()
         };
-        let library = vec![
-            item(Page::Home, "house", None),
-            item(Page::Videos, "film", None),
-            item(Page::Shows, "library", None),
-            item(Page::Music, "audio-lines", None),
-            item(Page::History, "history", None),
-            item(Page::Network, "share-2", None),
-        ];
-        let transfers = item(Page::Downloads, "download", badge);
-        let settings = v_flex()
-            .gap_0p5()
-            .child(item(Page::Shortcuts, "keyboard", None))
-            .child(item(Page::Settings, "palette", None));
+        // In Settings, its categories take the place of the library, with
+        // the way back at the top.
+        let settings_mode = self.settings_mode();
+        let (library, transfers, settings) = if settings_mode {
+            (self.settings_nav(cx), None, None)
+        } else {
+            (
+                vec![
+                    item(Page::Home, "house", None),
+                    item(Page::Videos, "film", None),
+                    item(Page::Shows, "library", None),
+                    item(Page::Music, "audio-lines", None),
+                    item(Page::History, "history", None),
+                    item(Page::Network, "share-2", None),
+                ],
+                Some(item(Page::Downloads, "download", badge)),
+                Some(
+                    v_flex()
+                        .gap_0p5()
+                        .child(item(Page::Settings, "palette", None)),
+                ),
+            )
+        };
         let heading = |text: &'static str| {
             div()
                 // macOS 27 sets headings 16 pt from the sidebar's edge.
@@ -2299,12 +2336,16 @@ impl Flick {
                     .bg(fill)
                     .text_color(ink.text)
                     .child(self.titlebar_area(header, cx))
-                    .child(heading(tr("Library")))
+                    // In Settings the way back sits a little below the
+                    // traffic lights, where the Library heading would be.
+                    .when(settings_mode, |d| d.child(div().h(px(8.))))
+                    .when(!settings_mode, |d| d.child(heading(tr("Library"))))
                     .children(library)
-                    .child(heading(tr("Transfers")))
-                    .child(transfers)
+                    .when_some(transfers, |d, transfers| {
+                        d.child(heading(tr("Transfers"))).child(transfers)
+                    })
                     .child(div().flex_1())
-                    .child(settings)
+                    .children(settings)
             }
             Style::Windows => v_flex()
                 .flex_none()
@@ -2315,9 +2356,9 @@ impl Flick {
                 .pb_1()
                 .gap_0p5()
                 .children(library)
-                .child(transfers)
+                .children(transfers)
                 .child(div().flex_1())
-                .child(settings),
+                .children(settings),
             Style::Gnome => {
                 let header = div()
                     .id("sidebar-headerbar")
@@ -2344,10 +2385,12 @@ impl Flick {
                             .pb_1p5()
                             .gap_0p5()
                             .children(library)
-                            .child(div().my_1p5().mx_2().h(px(1.)).bg(t.border))
-                            .child(transfers)
+                            .when_some(transfers, |d, transfers| {
+                                d.child(div().my_1p5().mx_2().h(px(1.)).bg(t.border))
+                                    .child(transfers)
+                            })
                             .child(div().flex_1())
-                            .child(settings),
+                            .children(settings),
                     )
             }
             // Kumo's Sidebar: a 58 px header over a border, labeled groups,
@@ -2395,21 +2438,24 @@ impl Flick {
                             .px_2()
                             .py_3()
                             .gap(px(1.))
-                            .child(label(tr("Library"), true))
+                            .when(!settings_mode, |d| d.child(label(tr("Library"), true)))
                             .children(library)
-                            .child(label(tr("Transfers"), false))
-                            .child(transfers),
+                            .when_some(transfers, |d, transfers| {
+                                d.child(label(tr("Transfers"), false)).child(transfers)
+                            }),
                     )
-                    .child(
-                        v_flex()
-                            .flex_none()
-                            .px_2()
-                            .py_2()
-                            .gap(px(1.))
-                            .border_t_1()
-                            .border_color(t.border)
-                            .child(settings),
-                    )
+                    .when_some(settings, |d, settings| {
+                        d.child(
+                            v_flex()
+                                .flex_none()
+                                .px_2()
+                                .py_2()
+                                .gap(px(1.))
+                                .border_t_1()
+                                .border_color(t.border)
+                                .child(settings),
+                        )
+                    })
             }
             // Vercel: the app's name where the dashboard puts its team, then
             // the page links, with Settings at the foot. There is nothing to
@@ -2450,17 +2496,21 @@ impl Flick {
                             .py_2()
                             .gap(px(2.))
                             .children(library)
-                            .child(div().my_2().mx_2().h(px(1.)).bg(t.border))
-                            .child(transfers),
+                            .when_some(transfers, |d, transfers| {
+                                d.child(div().my_2().mx_2().h(px(1.)).bg(t.border))
+                                    .child(transfers)
+                            }),
                     )
-                    .child(
-                        v_flex()
-                            .flex_none()
-                            .px_2()
-                            .pb_2()
-                            .gap(px(2.))
-                            .child(settings),
-                    )
+                    .when_some(settings, |d, settings| {
+                        d.child(
+                            v_flex()
+                                .flex_none()
+                                .px_2()
+                                .pb_2()
+                                .gap(px(2.))
+                                .child(settings),
+                        )
+                    })
             }
             // Linear: a workspace switcher over the links, sections with
             // small headings, and no background of its own.
@@ -2507,10 +2557,11 @@ impl Flick {
                             .mt_2()
                             .gap(px(1.))
                             .children(library)
-                            .child(heading(tr("Transfers")))
-                            .child(transfers),
+                            .when_some(transfers, |d, transfers| {
+                                d.child(heading(tr("Transfers"))).child(transfers)
+                            }),
                     )
-                    .child(settings)
+                    .children(settings)
             }
             // PostHog's navigation bar: a project switcher on a highlight,
             // then links, a divider, and the footer.
@@ -2554,20 +2605,29 @@ impl Flick {
                             .pt_2()
                             .gap(px(1.))
                             .children(library)
-                            .child(div().my_1().h(px(1.)).bg(t.border))
-                            .child(transfers),
+                            .when_some(transfers, |d, transfers| {
+                                d.child(div().my_1().h(px(1.)).bg(t.border))
+                                    .child(transfers)
+                            }),
                     )
-                    .child(
-                        v_flex()
-                            .flex_none()
-                            .px_1()
-                            .pb_2()
-                            .gap(px(1.))
-                            .child(settings),
-                    )
+                    .when_some(settings, |d, settings| {
+                        d.child(
+                            v_flex()
+                                .flex_none()
+                                .px_1()
+                                .pb_2()
+                                .gap(px(1.))
+                                .child(settings),
+                        )
+                    })
             }
         };
-        A11y::new("sidebar", A11yRole::Group, tr("Library")).scope(sidebar)
+        let name = if settings_mode {
+            tr("Settings")
+        } else {
+            tr("Library")
+        };
+        A11y::new("sidebar", A11yRole::Group, name).scope(sidebar)
     }
 
     fn nav_item(
@@ -2577,8 +2637,39 @@ impl Flick {
         badge: Option<String>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let t = cx.theme();
         let on = self.view == View::Library && self.page == page;
+        let id = ElementId::from(SharedString::from(format!("nav-{}", page.title())));
+        self.nav_row(
+            id,
+            page.title(),
+            name,
+            badge,
+            Some(on),
+            cx,
+            move |this, window, cx| this.show_page(page, window, cx),
+        )
+    }
+
+    /// A sidebar row: an icon, a label, and an optional count. A page's row
+    /// is a tab, `selected` and highlighted while it shows; an action's row,
+    /// with no `selected`, is a button.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn nav_row(
+        &self,
+        id: ElementId,
+        label: &'static str,
+        name: &'static str,
+        badge: Option<String>,
+        selected: Option<bool>,
+        cx: &Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let t = cx.theme();
+        let on = selected == Some(true);
+        let a11y = match selected {
+            Some(on) => A11y::new(id.clone(), A11yRole::Tab, label).selected(on),
+            None => A11y::new(id.clone(), A11yRole::Button, label),
+        };
         let (height, radius, gap, icon_size) = t.spec.nav;
         let (_, ink) = t.sidebar_look(
             self.backdrop.unwrap_or(Backdrop::Opaque),
@@ -2606,7 +2697,6 @@ impl Flick {
         } else {
             t.selection
         };
-        let id = ElementId::from(SharedString::from(format!("nav-{}", page.title())));
         let el = h_flex()
             .id(id.clone())
             .relative()
@@ -2630,13 +2720,9 @@ impl Flick {
                 cx.listener(|this, _, _, _| this.control_pressed = true),
             )
             .a11y_click(
-                A11y::new(id.clone(), A11yRole::Tab, page.title())
-                    .selected(on)
-                    .help(badge.as_deref().unwrap_or_default())
+                a11y.help(badge.as_deref().unwrap_or_default())
                     .focus(self.control_handle(&id, cx)),
-                cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.show_page(page, window, cx)
-                }),
+                cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)),
             )
             .when(on && t.style == Style::Windows, |d| {
                 d.child(
@@ -2657,7 +2743,7 @@ impl Flick {
                     .min_w(px(0.))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .child(t.case(page.title())),
+                    .child(t.case(label)),
             )
             .when_some(badge, |d, badge| {
                 let pill = div()
@@ -2997,11 +3083,14 @@ impl Flick {
             Page::History => self.history_page(cx),
             Page::Downloads => self.downloads_page(cx),
             Page::Network => self.network_page(cx),
-            Page::Settings => self.settings_page(cx),
-            Page::Shortcuts => self.shortcuts_page(cx),
+            _ if self.settings_searching(cx) => self.settings_results(cx),
+            Page::Settings => self.revealing_setting(|| self.settings_page(cx)),
+            Page::Shortcuts => self.revealing_setting(|| self.shortcuts_page(cx)),
             Page::Messages => self.messages_page(cx),
         };
-        body = body.child(page.when(!virtual_page, |d| d.flex_none()));
+        body = body
+            .child(page.when(!virtual_page, |d| d.flex_none()))
+            .children(self.settings_reveal_scroll(cx));
         let body = if virtual_page {
             body.into_any_element()
         } else {
@@ -3057,9 +3146,10 @@ impl Flick {
                 div()
                     .text_size(t.font(t.spec.page_title))
                     .font_weight(weight)
-                    .child(t.case(self.page.title())),
+                    .child(t.case(self.page_heading(cx))),
             )
-            .when(description, |d| {
+            // A Settings category's name says what it holds.
+            .when(description && self.page != Page::Settings, |d| {
                 d.child(
                     div()
                         // Kumo's page headers set the description in
@@ -3792,16 +3882,22 @@ impl Flick {
         }))
     }
 
-    /// Closes any context menu: a card's, a remote card's, or a Downloads
-    /// row's. True when one was open.
+    /// Closes any context menu: a card's, a remote card's, a Downloads
+    /// row's, or Settings' Language list. True when one was open.
     pub(super) fn close_menus(&mut self) -> bool {
         // A More menu whose row has gone draws nothing, so it is not open.
         let transfer = self
             .transfer_menu
             .as_ref()
             .is_some_and(|menu| !self.transfer_menu_items(&menu.target).is_empty());
-        let open = self.card_menu.is_some() || self.remote_ui.menu.is_some() || transfer;
+        // Nor is a Settings dropdown off Settings.
+        let settings = self.settings_menu.is_open()
+            && self.view == View::Library
+            && matches!(self.page, Page::Settings | Page::Shortcuts);
+        let open =
+            self.card_menu.is_some() || self.remote_ui.menu.is_some() || transfer || settings;
         self.card_menu = None;
+        self.settings_menu.close();
         self.remote_ui.menu = None;
         self.transfer_menu = None;
         open
@@ -6459,7 +6555,7 @@ fn search_menu_id(index: usize) -> ElementId {
 /// The search menu row an arrow key moves to from `current`, None meaning
 /// the search field. Down from the field enters the first row; the last
 /// row stays put.
-fn search_menu_step(current: Option<usize>, step: isize, count: usize) -> Option<usize> {
+pub(super) fn search_menu_step(current: Option<usize>, step: isize, count: usize) -> Option<usize> {
     if count == 0 {
         return None;
     }
