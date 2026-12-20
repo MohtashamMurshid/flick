@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 type Catalog = BTreeMap<String, String>;
 
 macro_rules! languages {
-    ($( $variant:ident, $tag:literal, $autonym:literal; )+) => {
+    ($( $variant:ident, $tag:literal, $autonym:literal, $english:literal; )+) => {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
         pub enum Language {
             #[default]
@@ -30,8 +30,18 @@ macro_rules! languages {
                 }
             }
 
+            /// The language's name in English, so it can be found by that
+            /// name whatever the interface language is.
+            pub fn english_name(self) -> &'static str {
+                match self {
+                    Self::System => "System",
+                    Self::English => "English",
+                    $(Self::$variant => $english,)+
+                }
+            }
+
             /// The BCP 47 tag, which also names the catalog file.
-            fn tag(self) -> &'static str {
+            pub fn tag(self) -> &'static str {
                 match self {
                     Self::System => "",
                     Self::English => "en",
@@ -56,100 +66,167 @@ macro_rules! languages {
 }
 
 languages! {
-    Spanish, "es", "Español";
-    French, "fr", "Français";
-    German, "de", "Deutsch";
-    Portuguese, "pt-BR", "Português (Brasil)";
-    Italian, "it", "Italiano";
-    Japanese, "ja", "日本語";
-    Chinese, "zh-Hans", "简体中文";
-    Korean, "ko", "한국어";
-    Russian, "ru", "Русский";
-    Dutch, "nl", "Nederlands";
-    Turkish, "tr", "Türkçe";
-    Swedish, "sv", "Svenska";
-    Slovak, "sk", "Slovenčina";
-    Romanian, "ro", "Română";
-    Hungarian, "hu", "Magyar";
-    Finnish, "fi", "Suomi";
-    Danish, "da", "Dansk";
-    Czech, "cs", "Čeština";
-    Polish, "pl", "Polski";
-    Ukrainian, "uk", "Українська";
-    Greek, "el", "Ελληνικά";
-    Catalan, "ca", "Català";
-    Valencian, "ca-ES-valencia", "Valencià";
-    Basque, "eu", "Euskara";
-    Galician, "gl", "Galego";
-    Asturian, "ast", "Asturianu";
-    Aragonese, "an", "Aragonés";
-    Occitan, "oc", "Occitan";
-    Corsican, "co", "Corsu";
-    Friulian, "fur", "Furlan";
-    Walloon, "wa", "Walon";
-    PortuguesePortugal, "pt-PT", "Português (Portugal)";
-    SpanishLatinAmerica, "es-419", "Español (Latinoamérica)";
-    Slovenian, "sl", "Slovenščina";
-    Croatian, "hr", "Hrvatski";
-    Bosnian, "bs", "Bosanski";
-    Serbian, "sr", "Српски";
-    Macedonian, "mk", "Македонски";
-    NorwegianBokmal, "nb", "Norsk bokmål";
-    NorwegianNynorsk, "nn", "Norsk nynorsk";
-    Icelandic, "is", "Íslenska";
-    Frisian, "fy", "Frysk";
-    Estonian, "et", "Eesti";
-    Latvian, "lv", "Latviešu";
-    Lithuanian, "lt", "Lietuvių";
-    Belarusian, "be", "Беларуская";
-    Bulgarian, "bg", "Български";
-    Albanian, "sq", "Shqip";
-    Welsh, "cy", "Cymraeg";
-    Irish, "ga", "Gaeilge";
-    Vietnamese, "vi", "Tiếng Việt";
-    Malay, "ms", "Bahasa Melayu";
-    Indonesian, "id", "Bahasa Indonesia";
-    Thai, "th", "ไทย";
-    ChineseTraditional, "zh-Hant", "繁體中文";
-    Filipino, "fil", "Filipino";
-    Khmer, "km", "ខ្មែរ";
-    Kazakh, "kk", "Қазақ тілі";
-    Uzbek, "uz", "Oʻzbekcha";
-    Azerbaijani, "az", "Azərbaycanca";
-    Georgian, "ka", "ქართული";
-    Armenian, "hy", "Հայերեն";
-    Hindi, "hi", "हिन्दी";
-    Bengali, "bn", "বাংলা";
-    Marathi, "mr", "मराठी";
-    Gujarati, "gu", "ગુજરાતી";
-    Kannada, "kn", "ಕನ್ನಡ";
-    Malayalam, "ml", "മലയാളം";
-    Tamil, "ta", "தமிழ்";
-    Telugu, "te", "తెలుగు";
-    Punjabi, "pa", "ਪੰਜਾਬੀ";
-    Assamese, "as", "অসমীয়া";
-    Nepali, "ne", "नेपाली";
-    Maithili, "mai", "मैथिली";
-    Bodo, "brx", "बर’";
-    Sinhala, "si", "සිංහල";
-    Arabic, "ar", "العربية";
-    Hebrew, "he", "עברית";
-    Persian, "fa", "فارسی";
-    Urdu, "ur", "اردو";
-    Kashmiri, "ks", "کٲشُر";
-    Uyghur, "ug", "ئۇيغۇرچە";
-    Swahili, "sw", "Kiswahili";
-    Afrikaans, "af", "Afrikaans";
-    Amharic, "am", "አማርኛ";
+    Spanish, "es", "Español", "Spanish";
+    French, "fr", "Français", "French";
+    German, "de", "Deutsch", "German";
+    Portuguese, "pt-BR", "Português (Brasil)", "Portuguese (Brazil)";
+    Italian, "it", "Italiano", "Italian";
+    Japanese, "ja", "日本語", "Japanese";
+    Chinese, "zh-Hans", "简体中文", "Chinese (Simplified)";
+    Korean, "ko", "한국어", "Korean";
+    Russian, "ru", "Русский", "Russian";
+    Dutch, "nl", "Nederlands", "Dutch";
+    Turkish, "tr", "Türkçe", "Turkish";
+    Swedish, "sv", "Svenska", "Swedish";
+    Slovak, "sk", "Slovenčina", "Slovak";
+    Romanian, "ro", "Română", "Romanian";
+    Hungarian, "hu", "Magyar", "Hungarian";
+    Finnish, "fi", "Suomi", "Finnish";
+    Danish, "da", "Dansk", "Danish";
+    Czech, "cs", "Čeština", "Czech";
+    Polish, "pl", "Polski", "Polish";
+    Ukrainian, "uk", "Українська", "Ukrainian";
+    Greek, "el", "Ελληνικά", "Greek";
+    Catalan, "ca", "Català", "Catalan";
+    Valencian, "ca-ES-valencia", "Valencià", "Valencian";
+    Basque, "eu", "Euskara", "Basque";
+    Galician, "gl", "Galego", "Galician";
+    Asturian, "ast", "Asturianu", "Asturian";
+    Aragonese, "an", "Aragonés", "Aragonese";
+    Occitan, "oc", "Occitan", "Occitan";
+    Corsican, "co", "Corsu", "Corsican";
+    Friulian, "fur", "Furlan", "Friulian";
+    Walloon, "wa", "Walon", "Walloon";
+    PortuguesePortugal, "pt-PT", "Português (Portugal)", "Portuguese (Portugal)";
+    SpanishLatinAmerica, "es-419", "Español (Latinoamérica)", "Spanish (Latin America)";
+    Slovenian, "sl", "Slovenščina", "Slovenian";
+    Croatian, "hr", "Hrvatski", "Croatian";
+    Bosnian, "bs", "Bosanski", "Bosnian";
+    Serbian, "sr", "Српски", "Serbian";
+    Macedonian, "mk", "Македонски", "Macedonian";
+    NorwegianBokmal, "nb", "Norsk bokmål", "Norwegian Bokmål";
+    NorwegianNynorsk, "nn", "Norsk nynorsk", "Norwegian Nynorsk";
+    Icelandic, "is", "Íslenska", "Icelandic";
+    Frisian, "fy", "Frysk", "West Frisian";
+    Estonian, "et", "Eesti", "Estonian";
+    Latvian, "lv", "Latviešu", "Latvian";
+    Lithuanian, "lt", "Lietuvių", "Lithuanian";
+    Belarusian, "be", "Беларуская", "Belarusian";
+    Bulgarian, "bg", "Български", "Bulgarian";
+    Albanian, "sq", "Shqip", "Albanian";
+    Welsh, "cy", "Cymraeg", "Welsh";
+    Irish, "ga", "Gaeilge", "Irish";
+    Vietnamese, "vi", "Tiếng Việt", "Vietnamese";
+    Malay, "ms", "Bahasa Melayu", "Malay";
+    Indonesian, "id", "Bahasa Indonesia", "Indonesian";
+    Thai, "th", "ไทย", "Thai";
+    ChineseTraditional, "zh-Hant", "繁體中文", "Chinese (Traditional)";
+    Filipino, "fil", "Filipino", "Filipino";
+    Khmer, "km", "ខ្មែរ", "Khmer";
+    Kazakh, "kk", "Қазақ тілі", "Kazakh";
+    Uzbek, "uz", "Oʻzbekcha", "Uzbek";
+    Azerbaijani, "az", "Azərbaycanca", "Azerbaijani";
+    Georgian, "ka", "ქართული", "Georgian";
+    Armenian, "hy", "Հայերեն", "Armenian";
+    Hindi, "hi", "हिन्दी", "Hindi";
+    Bengali, "bn", "বাংলা", "Bengali";
+    Marathi, "mr", "मराठी", "Marathi";
+    Gujarati, "gu", "ગુજરાતી", "Gujarati";
+    Kannada, "kn", "ಕನ್ನಡ", "Kannada";
+    Malayalam, "ml", "മലയാളം", "Malayalam";
+    Tamil, "ta", "தமிழ்", "Tamil";
+    Telugu, "te", "తెలుగు", "Telugu";
+    Punjabi, "pa", "ਪੰਜਾਬੀ", "Punjabi";
+    Assamese, "as", "অসমীয়া", "Assamese";
+    Nepali, "ne", "नेपाली", "Nepali";
+    Maithili, "mai", "मैथिली", "Maithili";
+    Bodo, "brx", "बर’", "Bodo";
+    Sinhala, "si", "සිංහල", "Sinhala";
+    Arabic, "ar", "العربية", "Arabic";
+    Hebrew, "he", "עברית", "Hebrew";
+    Persian, "fa", "فارسی", "Persian";
+    Urdu, "ur", "اردو", "Urdu";
+    Kashmiri, "ks", "کٲشُر", "Kashmiri";
+    Uyghur, "ug", "ئۇيغۇرچە", "Uyghur";
+    Swahili, "sw", "Kiswahili", "Swahili";
+    Afrikaans, "af", "Afrikaans", "Afrikaans";
+    Amharic, "am", "አማርኛ", "Amharic";
 }
 
 static ACTIVE: OnceLock<Language> = OnceLock::new();
 
 pub fn init(preference: Language) {
-    ACTIVE.get_or_init(|| match preference {
-        Language::System => select(system_languages().iter().map(String::as_str)),
+    ACTIVE.get_or_init(|| resolve(preference));
+}
+
+/// The language Flick uses for the system's preferred languages.
+pub fn system_language() -> Language {
+    static SYSTEM: OnceLock<Language> = OnceLock::new();
+    *SYSTEM.get_or_init(|| select(system_languages().iter().map(String::as_str)))
+}
+
+fn resolve(preference: Language) -> Language {
+    match preference {
+        Language::System => system_language(),
         language => language,
+    }
+}
+
+/// Whether Flick has to restart to show `preference`: the interface already
+/// in that language needs no restart.
+pub fn needs_restart(preference: Language) -> bool {
+    ACTIVE
+        .get()
+        .is_some_and(|&active| active != resolve(preference))
+}
+
+/// The languages a search for `query` finds, best first, by name in the
+/// language itself or in English, or by tag. An empty query lists them all,
+/// System first and the rest in English alphabetical order.
+pub fn search(query: &str) -> Vec<Language> {
+    let query = query.trim().to_lowercase();
+    let mut found: Vec<(u8, Language)> = Language::ALL
+        .iter()
+        .filter_map(|&language| Some((match_rank(language, &query)?, language)))
+        .collect();
+    found.sort_by_key(|&(rank, language)| {
+        (
+            rank,
+            language != Language::System,
+            language.english_name().to_lowercase(),
+        )
     });
+    found.into_iter().map(|(_, language)| language).collect()
+}
+
+/// How well `language` matches a lowercase `query`, lower is better: its
+/// tag, then a name that starts with it, then a word that does, then a name
+/// that contains it anywhere.
+fn match_rank(language: Language, query: &str) -> Option<u8> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let tag = language.tag().to_ascii_lowercase();
+    if tag == query || tag.split('-').next() == Some(query) {
+        return Some(0);
+    }
+    let names = [
+        language.label().to_lowercase(),
+        language.english_name().to_lowercase(),
+    ];
+    let words = |name: &String| {
+        name.split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.starts_with(query))
+    };
+    if names.iter().any(|name| name.starts_with(query)) {
+        Some(1)
+    } else if names.iter().any(words) {
+        Some(2)
+    } else if names.iter().any(|name| name.contains(query)) {
+        Some(3)
+    } else {
+        None
+    }
 }
 
 /// Whether the interface language is written right to left, so windows are
@@ -427,6 +504,43 @@ mod tests {
         }
         assert!(is_right_to_left("ks-Arab"));
         assert!(!is_right_to_left("ca-ES-valencia"));
+    }
+
+    #[test]
+    fn language_search_finds_a_language_by_tag_native_name_or_english_name() {
+        for query in ["ja", "JA", "japan", "Japanese", "日本"] {
+            assert_eq!(search(query).first(), Some(&Language::Japanese), "{query}");
+        }
+        assert_eq!(search("deutsch").first(), Some(&Language::German));
+        assert_eq!(search("pt-br").first(), Some(&Language::Portuguese));
+        // A word inside a name counts, ahead of letters inside a word.
+        assert_eq!(
+            search("traditional").first(),
+            Some(&Language::ChineseTraditional)
+        );
+        let portuguese = search("portug");
+        assert!(portuguese.contains(&Language::Portuguese));
+        assert!(portuguese.contains(&Language::PortuguesePortugal));
+        assert!(search("klingon").is_empty());
+    }
+
+    #[test]
+    fn an_empty_language_search_lists_system_then_every_language_by_english_name() {
+        let all = search("  ");
+        assert_eq!(all.len(), Language::ALL.len());
+        assert_eq!(all[0], Language::System);
+        assert!(
+            all[1..]
+                .windows(2)
+                .all(|pair| pair[0].english_name().to_lowercase()
+                    <= pair[1].english_name().to_lowercase())
+        );
+        let english: BTreeSet<_> = Language::ALL.iter().map(|l| l.english_name()).collect();
+        assert_eq!(
+            english.len(),
+            Language::ALL.len(),
+            "English names are unique"
+        );
     }
 
     fn collect_calls(tokens: TokenStream, keys: &mut BTreeSet<String>) {

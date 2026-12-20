@@ -253,22 +253,26 @@ impl Flick {
             )
             .into_any_element(),
         ];
-        rows.push(
-            row(
-                &t,
-                None,
-                tr("Text position"),
-                None,
-                self.segmented(
-                    "marquee-corner",
-                    &corners,
-                    player.marquee_corner,
-                    cx,
-                    |this, corner, _, cx| this.set_player(|p| p.marquee_corner = corner, cx),
-                ),
-            )
-            .into_any_element(),
-        );
+        // Where the text goes matters once there is text.
+        if !player.marquee.trim().is_empty() {
+            rows.push(
+                row(
+                    &t,
+                    None,
+                    tr("Text position"),
+                    None,
+                    self.choice_select(
+                        "marquee-corner",
+                        tr("Text position"),
+                        &corners,
+                        player.marquee_corner,
+                        cx,
+                        |this, corner, _, cx| this.set_player(|p| p.marquee_corner = corner, cx),
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
         let logo_detail = match &player.logo {
             Some(path) => path.file_name().map_or_else(
                 || path.display().to_string(),
@@ -312,8 +316,9 @@ impl Flick {
                     None,
                     tr("Logo position"),
                     None,
-                    self.segmented(
+                    self.choice_select(
                         "logo-corner",
+                        tr("Logo position"),
                         &corners,
                         player.logo_corner,
                         cx,

@@ -1,11 +1,11 @@
 //! The Settings page: appearance, accessibility, playback, transfers, remote
 //! libraries, subtitles, and setup, plus the Keyboard Shortcuts page.
 
+use super::settings_nav::{MORE_PLAYBACK, MORE_STYLES, OLDER_SUBTITLES, SettingsSection};
 use super::{
     chrome_ui::{group, notice, row, section_title},
     *,
 };
-use crate::i18n::Language;
 use crate::i18n::{tr, trf};
 use crate::player_prefs::{ControlsChoice, MAX_VOLUMES, ReplayGain, SEEK_STEPS, ScreenshotFormat};
 use crate::{
@@ -21,19 +21,6 @@ impl Flick {
     pub(super) fn settings_page(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme().clone();
         let appearance = self.store.data.appearance.clone();
-        let mut languages = h_flex().flex_wrap().gap_2();
-        for (index, &language) in Language::ALL.iter().enumerate() {
-            languages = languages.child(self.button(
-                ("language", index),
-                None,
-                language.label(),
-                appearance.language == language,
-                cx,
-                move |this, window, cx| {
-                    this.set_appearance(|a| a.language = language, window, cx);
-                },
-            ));
-        }
         let native = trf("{0} detected", &[&Style::native().label()]);
         let tiles = [
             (StyleChoice::System, tr("Match System"), native.as_str()),
@@ -271,8 +258,9 @@ impl Flick {
                 this.set_appearance(|a| a.subtitles.background = background, window, cx)
             },
         );
-        let subtitle_outline = self.segmented(
+        let subtitle_outline = self.choice_select(
             "subtitle-outline",
+            tr("Outline"),
             &subtitle_outlines(),
             subtitles.outline,
             cx,
@@ -330,63 +318,59 @@ impl Flick {
                     this.set_appearance(|a| a.subtitles.position = position, window, cx)
                 },
             ));
-        v_flex()
-            .w_full()
-            .max_w(px(760.))
-            .child(section_title(&t, tr("Appearance")))
-            .child(
-                v_flex()
-                    .gap_2()
-                    .mb_4()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("Language")))
-                    .child(languages)
-                    .child(
-                        div()
-                            .text_size(t.font(t.text_size - 1.))
-                            .text_color(t.muted)
-                            .child(tr("Takes effect when Flick restarts")),
-                    ),
-            )
-            .child(
-                div()
-                    .mb_2()
-                    .text_size(t.font(t.text_size - 1.))
-                    .text_color(t.muted)
-                    .child(tr("The interface style changes window chrome, controls, typography, and the player for each platform.")),
-            )
-            .child(platform_row)
-            .child(
-                div()
-                    .mt_5()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(t.case(tr("Company Design Systems"))),
-            )
-            .child(
-                div()
-                    .mb_2()
-                    .text_size(t.font(t.text_size - 1.))
-                    .text_color(t.muted)
-                    .child(tr("The app shell, controls, type, icons, and colors of each company's product.")),
-            )
-            .child(company_row)
-            .child(div().h(px(16.)))
-            .child(group(
-                &t,
-                vec![
-                    row(
-                        &t,
-                        Some("sun"),
-                        tr("Color scheme"),
-                        Some(tr("Auto follows your system setting").into()),
-                        scheme,
-                    )
-                    .into_any_element(),
-                    row(&t, Some("palette"), tr("Accent color"), None, dots).into_any_element(),
-                ],
-            ))
-            .child(div().h(px(24.)))
-            .child(section_title(&t, tr("Accessibility")))
-            .child(group(
+        let language = row(
+            &t,
+            Some("list"),
+            tr("Language"),
+            crate::i18n::needs_restart(appearance.language)
+                .then(|| tr("Takes effect when Flick restarts").into()),
+            self.language_select(cx),
+        );
+        let gap = || div().h(px(24.));
+        let note = |text: &'static str| {
+            div()
+                .mb_2()
+                .text_size(t.font(t.text_size - 1.))
+                .text_color(t.muted)
+                .child(text)
+        };
+        let body = match self.settings_section {
+            SettingsSection::General | SettingsSection::Shortcuts => v_flex()
+                .child(group(&t, vec![language.into_any_element()]))
+                .child(gap())
+                .child(section_title(&t, tr("Updates")))
+                .child(group(&t, vec![self.update_row(cx)]))
+                .child(gap())
+                .child(section_title(&t, tr("Setup")))
+                .child(group(&t, vec![self.setup_row(cx)])),
+            SettingsSection::Appearance => v_flex()
+                .child(note(tr("The interface style changes window chrome, controls, typography, and the player for each platform.")))
+                .child(platform_row)
+                .child(self.fold(
+                    MORE_STYLES,
+                    tr("More styles"),
+                    Some("Cloudflare, Vercel, Linear, PostHog"),
+                    v_flex()
+                        .child(note(tr("The app shell, controls, type, icons, and colors of each company's product.")))
+                        .child(company_row),
+                    cx,
+                ))
+                .child(div().h(px(16.)))
+                .child(group(
+                    &t,
+                    vec![
+                        row(
+                            &t,
+                            Some("sun"),
+                            tr("Color scheme"),
+                            Some(tr("Auto follows your system setting").into()),
+                            scheme,
+                        )
+                        .into_any_element(),
+                        row(&t, Some("palette"), tr("Accent color"), None, dots).into_any_element(),
+                    ],
+                )),
+            SettingsSection::Accessibility => v_flex().child(group(
                 &t,
                 vec![
                     row(&t, Some("sun"), tr("Text size"), None, text_size).into_any_element(),
@@ -415,225 +399,324 @@ impl Flick {
                     )
                     .into_any_element(),
                 ],
-            ))
-            .child(div().h(px(24.)))
-            .child(section_title(&t, tr("Playback")))
-            .child(group(
-                &t,
-                [
-                    row(
+            )),
+            SettingsSection::Playback => v_flex()
+                .child(group(
+                    &t,
+                    [
+                        row(
+                            &t,
+                            Some("eye-off"),
+                            tr("Hide controls while playing"),
+                            Some(tr("After 2.5 seconds without pointer movement").into()),
+                            autohide,
+                        )
+                        .into_any_element(),
+                        row(
+                            &t,
+                            Some("play"),
+                            tr("Play the next video automatically"),
+                            Some(tr("The next episode or queued video starts after an 8-second countdown").into()),
+                            autoplay,
+                        )
+                        .into_any_element(),
+                    ]
+                    .into_iter()
+                    .chain(self.playback_rows(cx))
+                    .collect(),
+                ))
+                .child(gap())
+                .child(self.screenshot_settings(cx))
+                .child(self.fold(
+                    MORE_PLAYBACK,
+                    tr("More playback options"),
+                    None,
+                    group(&t, self.more_playback_rows(cx)),
+                    cx,
+                )),
+            SettingsSection::Audio => self.audio_settings(cx),
+            SettingsSection::Subtitles => v_flex()
+                .child(self.subtitle_preview(cx))
+                .child(group(
+                    &t,
+                    vec![
+                        row(&t, Some("captions"), tr("Size"), None, subtitle_size).into_any_element(),
+                        row(&t, Some("palette"), tr("Color"), None, subtitle_color_dots).into_any_element(),
+                        row(
+                            &t,
+                            Some("captions"),
+                            tr("Background"),
+                            Some(tr("Box draws a dark background behind each line").into()),
+                            subtitle_background,
+                        )
+                        .into_any_element(),
+                        row(&t, Some("captions"), tr("Outline"), None, subtitle_outline).into_any_element(),
+                        row(&t, Some("captions"), tr("Shadow"), None, subtitle_shadow).into_any_element(),
+                        row(
+                            &t,
+                            Some("captions"),
+                            tr("Position"),
+                            Some(tr("Subtitles still move above visible controls").into()),
+                            subtitle_position,
+                        )
+                        .into_any_element(),
+                        row(
+                            &t,
+                            Some("captions"),
+                            tr("Font"),
+                            Some(tr("A font family for plain subtitles; press Return to apply").into()),
+                            div()
+                                .w(px(240.))
+                                .child(self.text_field(&self.preference_fields.subtitle_font, cx)),
+                        )
+                        .into_any_element(),
+                    ],
+                ))
+                .child(gap())
+                .child(group(
+                    &t,
+                    vec![
+                        row(
+                            &t,
+                            Some("search"),
+                            tr("Subtitle languages"),
+                            None,
+                            self.subtitle_language_chips(cx),
+                        )
+                        .into_any_element(),
+                        row(
+                            &t,
+                            Some("search"),
+                            tr("OpenSubtitles API key"),
+                            Some(tr("Create a free key at opensubtitles.com to search from the player").into()),
+                            div().w(px(240.)).child(self.text_field(&self.subtitle_key_field, cx)),
+                        )
+                        .into_any_element(),
+                    ],
+                ))
+                .child(self.fold(
+                    OLDER_SUBTITLES,
+                    tr("Older and styled subtitle files"),
+                    None,
+                    group(
                         &t,
-                        Some("eye-off"),
-                        tr("Hide controls while playing"),
-                        Some(tr("After 2.5 seconds without pointer movement").into()),
-                        autohide,
-                    )
-                    .into_any_element(),
-                    row(
-                        &t,
-                        Some("play"),
-                        tr("Play the next video automatically"),
-                        Some(tr("The next episode or queued video starts after an 8-second countdown").into()),
-                        autoplay,
-                    )
-                    .into_any_element(),
-                ]
-                .into_iter()
-                .chain(self.playback_rows(cx))
-                .collect(),
-            ))
-            .child(div().h(px(24.)))
-            .child(self.audio_settings(cx))
-            .child(div().h(px(24.)))
-            .child(self.screenshot_settings(cx))
-            .child(div().h(px(24.)))
-            .child(self.overlay_settings(cx))
-            .child(div().h(px(24.)))
-            .child(self.transfer_settings(cx))
-            .child(div().h(px(24.)))
-            .child(self.remote_settings(cx))
-            .child(div().h(px(24.)))
-            .child(self.remote_download_settings(cx))
-            .child(div().h(px(24.)))
-            .child(self.web_remote_settings(cx))
-            .child(div().h(px(24.)))
-            .child(section_title(&t, tr("Subtitles")))
-            .child(group(
-                &t,
-                vec![
-                    row(&t, Some("captions"), tr("Size"), None, subtitle_size).into_any_element(),
-                    row(&t, Some("palette"), tr("Color"), None, subtitle_color_dots).into_any_element(),
-                    row(
-                        &t,
-                        Some("captions"),
-                        tr("Background"),
-                        Some(tr("Box draws a dark background behind each line").into()),
-                        subtitle_background,
-                    )
-                    .into_any_element(),
-                    row(
-                        &t,
-                        Some("captions"),
-                        tr("Position"),
-                        Some(tr("Subtitles still move above visible controls").into()),
-                        subtitle_position,
-                    )
-                    .into_any_element(),
-                    row(
-                        &t,
-                        Some("captions"),
-                        tr("Font"),
-                        Some(tr("A font family for plain subtitles; press Return to apply").into()),
-                        div()
-                            .w(px(240.))
-                            .child(self.text_field(&self.preference_fields.subtitle_font, cx)),
-                    )
-                    .into_any_element(),
-                    row(&t, Some("captions"), tr("Outline"), None, subtitle_outline).into_any_element(),
-                    row(&t, Some("captions"), tr("Shadow"), None, subtitle_shadow).into_any_element(),
-                    row(
-                        &t,
-                        Some("captions"),
-                        tr("Restyle styled subtitles"),
-                        Some(tr("Use these settings for ASS subtitles with their own fonts and colors").into()),
-                        subtitle_override,
-                    )
-                    .into_any_element(),
-                    row(
-                        &t,
-                        Some("captions"),
-                        tr("Text encoding"),
-                        Some(tr("For older subtitle files, such as cp1256 or big5; empty detects it").into()),
-                        div()
-                            .w(px(240.))
-                            .child(self.text_field(&self.preference_fields.subtitle_encoding, cx)),
-                    )
-                    .into_any_element(),
-                    row(
-                        &t,
-                        Some("search"),
-                        tr("OpenSubtitles API key"),
-                        Some(tr("Create a free key at opensubtitles.com to search from the player").into()),
-                        div().w(px(240.)).child(self.text_field(&self.subtitle_key_field, cx)),
-                    )
-                    .into_any_element(),
-                    row(
-                        &t,
-                        Some("search"),
-                        tr("Subtitle languages"),
-                        Some(tr("Comma-separated codes, such as en, es, pt-br").into()),
-                        div()
-                            .w(px(240.))
-                            .child(self.text_field(&self.subtitle_languages_field, cx)),
-                    )
-                    .into_any_element(),
-                ],
-            ))
-            .child(div().h(px(24.)))
-            .child(self.advanced_settings(cx))
-            .child(div().h(px(24.)))
-            .child(section_title(&t, tr("Setup")))
-            .child(group(
-                &t,
-                vec![
-                    row(
-                        &t,
-                        Some("rotate-ccw"),
-                        tr("Set up Flick again"),
-                        Some(tr("Choose where your videos are, whether to share this library, and where downloads go").into()),
-                        self.button("setup-again", None, tr("Set Up Again…"), false, cx, |this, _, cx| {
-                            this.start_onboarding(cx)
-                        }),
-                    )
-                    .into_any_element(),
-                ],
-            ))
-            .child(div().h(px(24.)))
-            .child(section_title(&t, tr("Updates")))
-            .child(group(
-                &t,
-                vec![
-                    row(
-                        &t,
-                        Some("download"),
-                        tr("Check for updates"),
-                        Some(trf("This is Flick {0}. Flick asks GitHub for the newest release when it opens and every 12 hours", &[&(env!("CARGO_PKG_VERSION"))])
-                        .into()),
-                        self.switch("update-checks", tr("Check for updates"), self.store.data.updates.check, cx, |this, _, cx| {
-                            this.set_update_checks(!this.store.data.updates.check, cx)
-                        }),
-                    )
-                    .into_any_element(),
-                ],
-            ))
+                        vec![
+                            row(
+                                &t,
+                                Some("captions"),
+                                tr("Restyle styled subtitles"),
+                                Some(tr("Use these settings for ASS subtitles with their own fonts and colors").into()),
+                                subtitle_override,
+                            )
+                            .into_any_element(),
+                            row(
+                                &t,
+                                Some("captions"),
+                                tr("Text encoding"),
+                                Some(tr("For older subtitle files, such as cp1256 or big5; empty detects it").into()),
+                                div()
+                                    .w(px(240.))
+                                    .child(self.text_field(&self.preference_fields.subtitle_encoding, cx)),
+                            )
+                            .into_any_element(),
+                        ],
+                    ),
+                    cx,
+                )),
+            SettingsSection::Sharing => v_flex()
+                .child(self.remote_settings(cx))
+                .child(div().h(px(16.)))
+                .child(self.remote_download_settings(cx))
+                .child(gap())
+                .child(self.transfer_settings(cx))
+                .child(gap())
+                .child(self.web_remote_settings(cx)),
+            SettingsSection::Advanced => v_flex()
+                .child(self.overlay_settings(cx))
+                .child(gap())
+                .child(self.advanced_settings(cx)),
+        };
+        v_flex().w_full().max_w(px(760.)).child(body)
     }
 
-    /// Playback rows from the player preferences: seeking, the queue, and
-    /// the controls' layout.
-    fn playback_rows(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn update_row(&self, cx: &Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        row(
+            t,
+            Some("download"),
+            tr("Check for updates"),
+            Some(
+                trf(
+                    "This is Flick {0}. Flick asks GitHub for the newest release when it opens and every 12 hours",
+                    &[&(env!("CARGO_PKG_VERSION"))],
+                )
+                .into(),
+            ),
+            self.switch(
+                "update-checks",
+                tr("Check for updates"),
+                self.store.data.updates.check,
+                cx,
+                |this, _, cx| this.set_update_checks(!this.store.data.updates.check, cx),
+            ),
+        )
+        .into_any_element()
+    }
+
+    fn setup_row(&self, cx: &Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        row(
+            t,
+            Some("rotate-ccw"),
+            tr("Set up Flick again"),
+            Some(
+                tr("Choose where your videos are, whether to share this library, and where downloads go")
+                    .into(),
+            ),
+            self.button("setup-again", None, tr("Set Up Again…"), false, cx, |this, _, cx| {
+                this.start_onboarding(cx)
+            }),
+        )
+        .into_any_element()
+    }
+
+    /// The languages subtitles are searched in, each removable, and a list
+    /// to add another from.
+    fn subtitle_language_chips(&self, cx: &Context<Self>) -> Div {
+        let t = cx.theme();
+        let codes = super::select_ui::subtitle_codes(&self.store.data.subtitle_languages);
+        let mut chips = h_flex().flex_wrap().justify_end().gap_1p5().max_w(px(320.));
+        for (index, code) in codes.iter().enumerate() {
+            let name = super::select_ui::subtitle_language(code)
+                .map_or_else(|| code.clone(), |language| language.label().to_owned());
+            let removed = code.clone();
+            chips = chips.child(
+                h_flex()
+                    .h(px(24.))
+                    .pl_2p5()
+                    .pr_0p5()
+                    .gap_0p5()
+                    .rounded_full()
+                    .bg(t.control)
+                    .child(div().whitespace_nowrap().child(name.clone()))
+                    .child(self.icon_button(
+                        ("subtitle-language-remove", index),
+                        "x",
+                        trf("Remove {0}", &[&name]),
+                        cx,
+                        move |this, _, cx| {
+                            let mut codes = super::select_ui::subtitle_codes(
+                                &this.store.data.subtitle_languages,
+                            );
+                            codes.retain(|code| *code != removed);
+                            this.set_subtitle_languages(codes, cx);
+                        },
+                    )),
+            );
+        }
+        chips.child(self.select_button(
+            "subtitle-language-add",
+            tr("Add"),
+            tr("Subtitle languages"),
+            || super::select_ui::MenuKind::SubtitleLanguage,
+            cx,
+        ))
+    }
+
+    /// A still of how subtitles will look: the sample line over a dark
+    /// scene, in the chosen size, color, background, outline, shadow,
+    /// position, and font.
+    fn subtitle_preview(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let t = cx.theme();
+        let style = &self.store.data.appearance.subtitles;
+        let size = 17. * style.scale;
+        let color = rgb(style.color);
+        let boxed = style.background == SubtitleBackground::Box;
+        let raised = SUBTITLE_POSITION.1.saturating_sub(style.position) as f32;
+        let height = 132.;
+        let bottom = 10. + raised / 100. * (height - 20.);
+        let font: Option<SharedString> =
+            (!style.font.trim().is_empty()).then(|| style.font.trim().to_owned().into());
+        let sample = tr("This is how subtitles will look.");
+        let line = |fill: Rgba| {
+            div()
+                .whitespace_nowrap()
+                .text_size(px(size))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fill)
+                .when_some(font.clone(), |d, font| d.font_family(font))
+                .child(sample)
+        };
+        // Outlines and shadows are copies of the line drawn behind it.
+        let mut layers = div().relative();
+        let outline = if boxed { 0. } else { style.outline / 2. };
+        if style.shadow && !boxed {
+            layers = layers.child(
+                line(rgba(0x000000aa))
+                    .absolute()
+                    .left(px(outline + 1.5))
+                    .top(px(outline + 2.)),
+            );
+        }
+        if outline > 0. {
+            for (x, y) in [
+                (-1., 0.),
+                (1., 0.),
+                (0., -1.),
+                (0., 1.),
+                (-1., -1.),
+                (1., 1.),
+                (-1., 1.),
+                (1., -1.),
+            ] {
+                layers = layers.child(
+                    line(rgb(0x000000))
+                        .absolute()
+                        .left(px(x * outline))
+                        .top(px(y * outline)),
+                );
+            }
+        }
+        layers = layers.child(line(color).relative());
+        let layers = if boxed {
+            div()
+                .px_1p5()
+                .rounded(px(3.))
+                .bg(rgba(0x000000b3))
+                .child(layers)
+        } else {
+            layers
+        };
+        div()
+            .id("subtitle-preview")
+            .relative()
+            .mb_4()
+            .h(px(height))
+            .rounded(px(t.card_radius))
+            .overflow_hidden()
+            .bg(linear_gradient(
+                160.,
+                linear_color_stop(rgb(0x3a5068), 0.),
+                linear_color_stop(rgb(0x5a4030), 1.),
+            ))
+            .a11y(A11y::new("subtitle-preview", A11yRole::Image, sample))
+            .child(
+                h_flex()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(bottom))
+                    .justify_center()
+                    .child(layers),
+            )
+    }
+
+    /// Playback settings in More playback options: how seeking lands, the
+    /// video engine, scaling, and keys from other apps.
+    fn more_playback_rows(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = cx.theme().clone();
         let player = self.store.data.player.clone();
-        let queue = self.switch(
-            "queue-folder",
-            tr("Queue the rest of the folder"),
-            player.queue_folder,
-            cx,
-            |this, _, cx| this.set_player(|p| p.queue_folder = !p.queue_folder, cx),
-        );
-        let steps: Vec<(u32, &'static str)> = SEEK_STEPS
-            .into_iter()
-            .zip(["5 s", "10 s", "15 s", "30 s"])
-            .collect();
-        let step = self.segmented(
-            "seek-step",
-            &steps,
-            player.seek_step,
-            cx,
-            |this, step, _, cx| this.set_player(|p| p.seek_step = step, cx),
-        );
-        let exact = self.switch(
-            "exact-seek",
-            tr("Exact seeking"),
-            player.exact_seek,
-            cx,
-            |this, _, cx| this.set_player(|p| p.exact_seek = !p.exact_seek, cx),
-        );
-        let float = self.switch(
-            "float-while-playing",
-            tr("Float on top while playing"),
-            player.float_while_playing,
-            cx,
-            |this, _, cx| this.set_player(|p| p.float_while_playing = !p.float_while_playing, cx),
-        );
-        let quality = self.switch(
-            "high-quality-video",
-            tr("High-quality scaling"),
-            player.high_quality_video,
-            cx,
-            |this, _, cx| this.set_player(|p| p.high_quality_video = !p.high_quality_video, cx),
-        );
-        let controls = self.segmented(
-            "controls-layout",
-            &[
-                (ControlsChoice::Style, tr("Match Style")),
-                (ControlsChoice::Floating, tr("Floating")),
-                (ControlsChoice::Bar, tr("Bar")),
-                (ControlsChoice::Compact, tr("Compact")),
-            ],
-            player.controls,
-            cx,
-            |this, controls, _, cx| this.set_player(|p| p.controls = controls, cx),
-        );
         let mut rows = vec![
-            row(
-                &t,
-                Some("film"),
-                tr("Queue the rest of the folder"),
-                Some(tr("A video outside a show plays on into the next one in its folder").into()),
-                queue,
-            )
-            .into_any_element(),
-            row(&t, Some("rotate-cw"), tr("Arrow keys seek"), None, step).into_any_element(),
             row(
                 &t,
                 Some("rotate-cw"),
@@ -641,23 +724,16 @@ impl Flick {
                 Some(
                     tr("Off jumps to the nearest keyframe, which is faster on large files").into(),
                 ),
-                exact,
+                self.switch(
+                    "exact-seek",
+                    tr("Exact seeking"),
+                    player.exact_seek,
+                    cx,
+                    |this, _, cx| this.set_player(|p| p.exact_seek = !p.exact_seek, cx),
+                ),
             )
             .into_any_element(),
         ];
-        // Linux window managers offer no portable way to float.
-        if !cfg!(target_os = "linux") {
-            rows.push(
-                row(
-                    &t,
-                    Some("picture-in-picture"),
-                    tr("Float on top while playing"),
-                    Some(tr("The window stays above others until the video pauses or ends").into()),
-                    float,
-                )
-                .into_any_element(),
-            );
-        }
         if cfg!(target_os = "macos") {
             rows.push(
                 row(
@@ -690,9 +766,7 @@ impl Flick {
                 )
                 .into_any_element(),
             );
-        }
-        // Only the GPU renderer, on macOS, scales with libmpv's shaders.
-        if cfg!(target_os = "macos") {
+            // Only the GPU renderer, on macOS, scales with libmpv's shaders.
             rows.push(
                 row(
                     &t,
@@ -702,12 +776,66 @@ impl Flick {
                         tr("Sharper resizing with more GPU work. Off uses about half the power, as other players do")
                             .into(),
                     ),
-                    quality,
+                    self.switch(
+                        "high-quality-video",
+                        tr("High-quality scaling"),
+                        player.high_quality_video,
+                        cx,
+                        |this, _, cx| this.set_player(|p| p.high_quality_video = !p.high_quality_video, cx),
+                    ),
                 )
                 .into_any_element(),
             );
         }
-        rows.push(
+        rows
+    }
+
+    /// Playback rows from the player preferences: the queue, seeking by
+    /// key, the controls' layout, and floating.
+    fn playback_rows(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let t = cx.theme().clone();
+        let player = self.store.data.player.clone();
+        let queue = self.switch(
+            "queue-folder",
+            tr("Queue the rest of the folder"),
+            player.queue_folder,
+            cx,
+            |this, _, cx| this.set_player(|p| p.queue_folder = !p.queue_folder, cx),
+        );
+        let steps: Vec<(u32, &'static str)> = SEEK_STEPS
+            .into_iter()
+            .zip(["5 s", "10 s", "15 s", "30 s"])
+            .collect();
+        let step = self.segmented(
+            "seek-step",
+            &steps,
+            player.seek_step,
+            cx,
+            |this, step, _, cx| this.set_player(|p| p.seek_step = step, cx),
+        );
+        let controls = self.choice_select(
+            "controls-layout",
+            tr("Player controls"),
+            &[
+                (ControlsChoice::Style, tr("Match Style")),
+                (ControlsChoice::Floating, tr("Floating")),
+                (ControlsChoice::Bar, tr("Bar")),
+                (ControlsChoice::Compact, tr("Compact")),
+            ],
+            player.controls,
+            cx,
+            |this, controls, _, cx| this.set_player(|p| p.controls = controls, cx),
+        );
+        let mut rows = vec![
+            row(
+                &t,
+                Some("film"),
+                tr("Queue the rest of the folder"),
+                Some(tr("A video outside a show plays on into the next one in its folder").into()),
+                queue,
+            )
+            .into_any_element(),
+            row(&t, Some("rotate-cw"), tr("Arrow keys seek"), None, step).into_any_element(),
             row(
                 &t,
                 Some("sliders"),
@@ -716,7 +844,28 @@ impl Flick {
                 controls,
             )
             .into_any_element(),
-        );
+        ];
+        // Linux window managers offer no portable way to float.
+        if !cfg!(target_os = "linux") {
+            rows.push(
+                row(
+                    &t,
+                    Some("picture-in-picture"),
+                    tr("Float on top while playing"),
+                    Some(tr("The window stays above others until the video pauses or ends").into()),
+                    self.switch(
+                        "float-while-playing",
+                        tr("Float on top while playing"),
+                        player.float_while_playing,
+                        cx,
+                        |this, _, cx| {
+                            this.set_player(|p| p.float_while_playing = !p.float_while_playing, cx)
+                        },
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
         rows
     }
 
@@ -882,31 +1031,15 @@ impl Flick {
                 replaygain,
             )
             .into_any_element(),
-            row(
-                &t,
-                Some("audio-lines"),
-                tr("Equalizer"),
-                Some(
-                    trf(
-                        "{0} · Change it in the player's audio menu",
-                        &[&(player
-                            .equalizer_preset()
-                            .map(crate::player_prefs::eq_preset_label)
-                            .unwrap_or(tr("Custom")))],
-                    )
-                    .into(),
-                ),
-                div(),
-            )
-            .into_any_element(),
         ];
         let channels: Vec<(crate::player_prefs::Channels, &'static str)> =
             crate::player_prefs::Channels::ALL
                 .into_iter()
                 .map(|choice| (choice, choice.label()))
                 .collect();
-        let channels = self.segmented(
+        let channels = self.choice_select(
             "audio-channels",
+            tr("Output channels"),
             &channels,
             player.channels,
             cx,
@@ -963,9 +1096,7 @@ impl Flick {
                 .into_any_element(),
             );
         }
-        v_flex()
-            .child(section_title(&t, tr("Audio")))
-            .child(group(&t, rows))
+        v_flex().child(group(&t, rows))
     }
 
     fn screenshot_settings(&self, cx: &Context<Self>) -> Div {
@@ -1061,7 +1192,6 @@ impl Flick {
         let field = |input| div().w(px(280.)).child(self.text_field(input, cx));
         let fields = &self.preference_fields;
         v_flex()
-            .child(section_title(&t, tr("Advanced")))
             .child(
                 div()
                     .mb_2()
@@ -1475,7 +1605,10 @@ impl Flick {
         }
         let (serve_rows, serve_error) = self.serve_rows(cx);
         rows.extend(serve_rows);
-        rows.extend(self.serve_extra_rows(cx));
+        // Keeping awake and the pairing code matter while the library is shared.
+        if self.store.data.remote.serve {
+            rows.extend(self.serve_extra_rows(cx));
+        }
         v_flex()
             .child(section_title(&t, tr("Remote Libraries")))
             .child(
@@ -1625,23 +1758,18 @@ impl Flick {
             )
             .into_any_element(),
         );
-        v_flex()
-            .child(section_title(
-                &t,
-                if cfg!(target_os = "macos") {
-                    tr("Let Paired Flicks Download to This Mac")
-                } else {
-                    tr("Let Paired Flicks Download to This Computer")
-                },
-            ))
-            .child(group(&t, rows))
-            .child(
+        if !allow {
+            rows.truncate(1);
+        }
+        v_flex().child(group(&t, rows)).when(allow, |d| {
+            d.child(
                 div()
                     .mt_2()
                     .text_size(t.font(t.text_size - 1.))
                     .text_color(t.muted)
                     .child(tr("Completed downloads follow Keep sharing completed downloads in Transfers. Bandwidth limits apply too.")),
             )
+        })
     }
 
     /// The in-app server's rows after its switch and pairing string: the
@@ -1947,7 +2075,7 @@ impl Flick {
                 .text_color(if active { t.accent } else { t.text })
                 .child(text)
         };
-        let mut rows = Vec::new();
+        let mut groups: [Vec<AnyElement>; SHORTCUT_GROUPS] = Default::default();
         for (index, shortcut) in Shortcut::ALL.into_iter().enumerate() {
             let capturing = self.capturing == Some(shortcut);
             let binding = bindings.binding(shortcut);
@@ -1997,7 +2125,8 @@ impl Flick {
             } else {
                 div().w(px(28.)).into_any_element()
             });
-            rows.push(row(&t, None, shortcut.label(), None, trailing).into_any_element());
+            groups[shortcut_group(shortcut)]
+                .push(row(&t, None, shortcut.label(), None, trailing).into_any_element());
         }
         let command = if cfg!(target_os = "macos") {
             "⌘"
@@ -2085,9 +2214,18 @@ impl Flick {
                     .into_any_element(),
                 ],
             ))
-            .child(div().h(px(16.)))
-            .child(section_title(&t, tr("Player")))
-            .child(group(&t, rows))
+            .children(
+                shortcut_group_titles()
+                    .into_iter()
+                    .zip(groups)
+                    .flat_map(|(title, rows)| {
+                        [
+                            div().h(px(24.)).into_any_element(),
+                            section_title(&t, title).into_any_element(),
+                            group(&t, rows).into_any_element(),
+                        ]
+                    }),
+            )
             .child(div().h(px(24.)))
             .child(section_title(&t, tr("Always Available")))
             .child(group(&t, fixed))
@@ -2249,6 +2387,38 @@ impl Flick {
                     .child(detail),
             );
         self.focusable(tile, &id, None, 13., (0., 0.), cx)
+    }
+}
+
+const SHORTCUT_GROUPS: usize = 5;
+
+/// The headings player shortcuts are listed under, in order.
+fn shortcut_group_titles() -> [&'static str; SHORTCUT_GROUPS] {
+    [
+        tr("Playback"),
+        tr("Audio & subtitles"),
+        tr("Picture"),
+        tr("Chapters"),
+        tr("Player"),
+    ]
+}
+
+/// Which of [`shortcut_group_titles`] a shortcut is listed under.
+fn shortcut_group(shortcut: Shortcut) -> usize {
+    use Shortcut::*;
+    match shortcut {
+        PlayPause | SeekBack | SeekForward | FrameBack | FrameForward | ShuttleBack
+        | ShuttlePause | ShuttleForward | LoopAb | LoopFile | SpeedDown | SpeedUp | SpeedReset
+        | JumpBackShort | JumpForwardShort | JumpBackLong | JumpForwardLong | JumpBackHuge
+        | JumpForwardHuge => 0,
+        VolumeUp | VolumeDown | Mute | AudioDelayDown | AudioDelayUp | SubtitleDelayDown
+        | SubtitleDelayUp | SubSyncMarkAudio | SubSyncMarkSubtitle | SubSyncApply
+        | SubSyncReset | PitchDown | PitchUp => 1,
+        ZoomIn | ZoomOut | ZoomReset | CycleZoom | PanLeft | PanRight | PanUp | PanDown
+        | CycleAspect | CycleCrop | CycleDeinterlace | Rotate => 2,
+        PreviousChapter | NextChapter | PreviousEpisode | NextEpisode | AddBookmark => 3,
+        Fullscreen | PictureInPicture | Screenshot | CopyScreenshot | CopyText | MediaInfo
+        | ShowShortcuts | Record => 4,
     }
 }
 

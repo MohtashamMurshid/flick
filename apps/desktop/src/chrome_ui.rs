@@ -1683,10 +1683,22 @@ impl Flick {
     /// The search field, styled for the current platform or design system.
     pub(super) fn search_field(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let t = cx.theme();
-        let focused = self.search_input.read(cx).focused(window);
+        // In Settings the field finds settings.
+        let settings = self.settings_mode();
+        let field_input = if settings {
+            &self.settings_search
+        } else {
+            &self.search_input
+        };
+        let focused = field_input.read(cx).focused(window);
+        let typed = if settings {
+            !field_input.read(cx).value().is_empty()
+        } else {
+            !self.query.is_empty()
+        };
         let search_icon = icon("search", 16., t.muted);
         // The command center's shortcut, shown until the field is used.
-        let hint = (!focused && self.query.is_empty()).then(|| {
+        let hint = (!focused && !typed).then(|| {
             kbd(t, crate::shortcuts::command("k"))
                 .id("search-shortcut")
                 .cursor_pointer()
@@ -1708,6 +1720,9 @@ impl Flick {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.control_pressed = true;
+                    if this.settings_mode() {
+                        return;
+                    }
                     // Pressing the field shows its results again.
                     let open = this.page != super::Page::Music && !this.query.trim().is_empty();
                     if this.search_menu != open {
@@ -1726,12 +1741,12 @@ impl Flick {
                     cx.notify();
                 }
             }))
-            .children(self.search_menu(window, cx));
+            .when(!settings, |d| d.children(self.search_menu(window, cx)));
         let input = div()
             .flex_1()
             .min_w(px(0.))
             .h_full()
-            .child(self.search_input.clone());
+            .child(field_input.clone());
         let field = field.h(px(t.spec.field));
         match t.style {
             // macOS 27's toolbar search field: a glass capsule.
