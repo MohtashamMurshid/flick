@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "La Papelera compartida {0} debe ser un directorio sin enlace simbólico en el volumen del video, de su propiedad o de root, con el sticky bit configurado.",
   "Shared folders on {0}": "Carpetas compartidas en {0}",
   "Sharing": "Intercambio",
-  "Sharing & Remote": "Uso compartido remoto",
+  "Sharing & Remote": "Compartir",
   "Sharing on {0}": "Compartiendo en {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Compartir cargas con otros compañeros mientras Flick está abierto. Hasta que usted elija, las descargas completadas se pausan. Los archivos que comparte explícitamente siguen compartiéndose.",
   "Sharpen": "Afilar",

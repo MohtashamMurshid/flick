@@ -514,9 +514,15 @@ impl Flick {
         self.show_page(self.library_page, window, cx);
     }
 
+    /// Clears the search. The page its results scrolled goes back to its
+    /// top, as a page opened afresh does.
     pub(super) fn clear_settings_search(&mut self, cx: &mut Context<Self>) {
+        if self.settings_search.read(cx).value().is_empty() {
+            return;
+        }
         self.settings_search
             .update(cx, |field, cx| field.set_value("", cx));
+        self.scroll_page_to_top();
     }
 
     /// The sidebar's rows in Settings: back to the library, then each

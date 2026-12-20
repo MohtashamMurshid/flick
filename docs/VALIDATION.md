@@ -144,6 +144,17 @@ Claude Opus's third round (8.5/10) found the same focus problem, plus four small
 - Checks: fmt and clippy passed; tests: flick 676 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
 - Not done: the player's Open Settings button itself was never pressed, in any round. It needs a subtitle search in the player with no OpenSubtitles key. The API key row was reached only through the settings search, which uses the same `open_setting`. The new sidebar labels were not captured.
 
+GPT Sol's fourth round (9/10, no blockers) measured four of the new labels against the sidebar's 144 pt with macOS's system font. "Compartilhamento remoto" (pt-BR) was too wide. "Uso compartido remoto" (es and es-419) and "Perkongsian Jarak Jauh" (ms) were too wide in the selected row's semibold.
+- **The new labels:**
+  - pt-BR "Compartilhamento" and es "Compartir", the names macOS gives its Sharing settings.
+  - ms "Perkongsian Jauh".
+  - Each still differs from that catalog's "Sharing" transfer status.
+- **Clearing a search** also scrolls the page back to its top. Before, Back from the player could land partway down the category the results had scrolled.
+- Checks: fmt and clippy passed; tests: flick 676 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
+- The running app, same setup:
+  - Brazilian Portuguese and Spanish showed "Compartilhamento" and "Compartir" whole, selected and in semibold.
+  - With a video loaded, I searched "s" and scrolled the results 500 px, then opened Media Info and pressed Escape. Back showed Audio from its top with an empty search field.
+
 ### Settings and app captures for a design review on 2026-12-20
 
 The user asked for a design council on the app's UX, especially how much Settings shows at once. No code changed. These captures were the council's input.
