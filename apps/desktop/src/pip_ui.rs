@@ -131,8 +131,16 @@ impl Flick {
         });
         if restore && self.source().is_some() {
             self.view = View::Player;
+            // See `leave_settings_for_player`.
+            self.capturing = None;
+            let focus = self.settings_menu.close().then(|| self.focus.clone());
             if let Some(main) = self.main_window {
-                let _ = main.update(cx, |_, window, _| window.activate_window());
+                let _ = main.update(cx, |_, window, _| {
+                    if let Some(focus) = focus {
+                        focus.focus(window);
+                    }
+                    window.activate_window();
+                });
             }
         }
         cx.notify();

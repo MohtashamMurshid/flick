@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "साझा ट्रैश {0} वीडियोक वॉल्यूम पर एकटा एहन डायरेक्टरी होएबाक चाही जे सिमलिंक नहि हो, जकर मालिक अहाँ वा root होथि, आ जाहि पर sticky bit सेट हो।",
   "Shared folders on {0}": "{0} पर साझा फोल्डर",
   "Sharing": "साझा करब",
-  "Sharing & Remote": "साझा करब आ दूरस्थ पहुँच",
+  "Sharing & Remote": "साझा करब आ रिमोट",
   "Sharing on {0}": "{0} पर साझा भऽ रहल अछि",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Flick खुजल रहला धरि साझा करब आन साथी केँ अपलोड करैत अछि। जाबत अहाँ नहि चुनैत छी, पूर्ण डाउनलोड रुकल रहैत अछि। जे फाइल अहाँ स्पष्ट रूप सँ साझा करैत छी, से साझा होइत रहैत अछि।",
   "Sharpen": "तीक्ष्ण करू",

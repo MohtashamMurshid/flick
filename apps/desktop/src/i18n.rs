@@ -202,7 +202,7 @@ pub fn search(query: &str) -> Vec<Language> {
 fn match_rank(language: Language, query: &str) -> Option<u8> {
     rank_language(
         language.tag(),
-        [language.label(), language.english_name()],
+        &[language.label(), language.english_name()],
         query,
     )
 }
@@ -210,7 +210,7 @@ fn match_rank(language: Language, query: &str) -> Option<u8> {
 /// How well a language matches a lowercase `query`, lower is better: its
 /// code, then a name that starts with it, then a word that does, then a name
 /// that contains it anywhere.
-pub fn rank_language(code: &str, names: [&str; 2], query: &str) -> Option<u8> {
+pub fn rank_language(code: &str, names: &[&str], query: &str) -> Option<u8> {
     if query.is_empty() {
         return Some(0);
     }
@@ -218,7 +218,7 @@ pub fn rank_language(code: &str, names: [&str; 2], query: &str) -> Option<u8> {
     if code == query || code.split('-').next() == Some(query) {
         return Some(0);
     }
-    let names = names.map(str::to_lowercase);
+    let names: Vec<String> = names.iter().map(|name| name.to_lowercase()).collect();
     let words = |name: &String| {
         name.split(|c: char| !c.is_alphanumeric())
             .any(|word| word.starts_with(query))

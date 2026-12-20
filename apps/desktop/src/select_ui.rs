@@ -49,11 +49,11 @@ pub(super) struct SettingsMenu {
     open: Option<(&'static str, MenuKind)>,
     /// The open dropdown's name, which its list and search field go by.
     name: &'static str,
-    /// Whether Return in the search field chose a row and is still down.
-    /// Focus is back on the dropdown's button by the time that key comes
-    /// up, however long it is held, and GPUI presses a focused button on
-    /// key-up, which would open it again.
-    submitted: bool,
+    /// The dropdown whose list Return chose from, while that key is down.
+    /// Focus is back on its button by the time the key comes up, however
+    /// long it is held, and GPUI presses a focused button on key-up, which
+    /// would open the list again.
+    submitted: Option<&'static str>,
     filter: Entity<TextInput>,
     scroll: ScrollHandle,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -73,11 +73,22 @@ impl SettingsMenu {
         });
         cx.subscribe_in(&filter, window, |this, _, event, window, cx| {
             match event {
-                InputEvent::Changed => this.settings_menu.scroll.set_offset(point(px(0.), px(0.))),
+                // A new filter starts at the top, and any scroll to the
+                // current choice still waiting is dropped.
+                InputEvent::Changed => {
+                    let menu = &this.settings_menu;
+                    menu.scroll_after_layout.set(None);
+                    menu.scroll.set_offset(point(px(0.), px(0.)));
+                    menu.scroll.scroll_to_item(0);
+                }
                 // Return chooses the best match.
                 InputEvent::Submit => {
                     if let Some(&entry) = this.settings_menu_entries(cx).first() {
-                        this.settings_menu.submitted = true;
+                        this.settings_menu.submitted = this
+                            .settings_menu
+                            .open
+                            .as_ref()
+                            .map(|(trigger, _)| *trigger);
                         this.pick_settings_menu(entry, window, cx);
                     }
                 }
@@ -88,7 +99,7 @@ impl SettingsMenu {
         Self {
             open: None,
             name: "",
-            submitted: false,
+            submitted: None,
             filter,
             scroll: ScrollHandle::new(),
             bounds: Rc::new(Cell::new(None)),
@@ -99,6 +110,7 @@ impl SettingsMenu {
 
     /// Closes the list without moving focus. True when one was open.
     pub(super) fn close(&mut self) -> bool {
+        self.scroll_after_layout.set(None);
         self.open.take().is_some()
     }
 
@@ -110,9 +122,10 @@ impl SettingsMenu {
         self.open.is_some()
     }
 
-    /// Return came up somewhere other than the dropdown's button.
+    /// Return came up somewhere other than the dropdown's button, or the
+    /// window lost the key, whose release then goes elsewhere.
     pub(super) fn return_released(&mut self) {
-        self.submitted = false;
+        self.submitted = None;
     }
 
     fn is_open_at(&self, trigger: &str) -> bool {
@@ -149,12 +162,17 @@ fn subtitle_code(language: Language) -> Option<&'static str> {
 /// What an OpenSubtitles language is called in itself, when Flick is
 /// translated into it.
 fn subtitle_native_name(code: &str) -> Option<&'static str> {
+    subtitle_flick_language(code).map(Language::label)
+}
+
+/// The language Flick is translated into that an OpenSubtitles code stands
+/// for, if any.
+fn subtitle_flick_language(code: &str) -> Option<Language> {
     Language::ALL
         .iter()
         .copied()
         .filter(|&language| language != Language::System)
         .find(|&language| subtitle_code(language) == Some(code))
-        .map(Language::label)
 }
 
 /// What a saved code is called: in its own language when Flick knows it,
@@ -191,8 +209,12 @@ fn subtitle_search(query: &str, chosen: &[String]) -> Vec<usize> {
         .enumerate()
         .filter(|(_, (code, _))| !chosen.iter().any(|chosen| chosen == code))
         .filter_map(|(index, &(code, english))| {
-            let native = subtitle_native_name(code).unwrap_or(english);
-            let rank = crate::i18n::rank_language(code, [native, english], &query)?;
+            // Flick's own English name too: OpenSubtitles writes
+            // "Portuguese (BR)" where Flick has "Portuguese (Brazil)".
+            let flick = subtitle_flick_language(code);
+            let native = flick.map_or(english, Language::label);
+            let flick_english = flick.map_or(english, Language::english_name);
+            let rank = crate::i18n::rank_language(code, &[native, english, flick_english], &query)?;
             Some((rank, english.to_lowercase(), index))
         })
         .collect();
@@ -234,8 +256,8 @@ impl Flick {
                     cx.stop_propagation();
                     // The key-up of the Return that just chose from this
                     // dropdown's list.
-                    if matches!(event, ClickEvent::Keyboard(_))
-                        && std::mem::take(&mut this.settings_menu.submitted)
+                    if matches!(event, ClickEvent::Keyboard(click) if click.button == gpui::KeyboardButton::Enter)
+                        && this.settings_menu.submitted.take() == Some(id)
                     {
                         return;
                     }
@@ -326,10 +348,9 @@ impl Flick {
         self.settings_menu.scroll.set_offset(point(px(0.), px(0.)));
         // The current choice is in view and, with no field to type in,
         // focused, so the arrow keys move on from it.
+        // GPUI scrolls to a row by where the list was last drawn, which a
+        // list just opened doesn't know, so that waits for its first layout.
         let current = self.settings_menu_current(cx);
-        if let Some(index) = current {
-            self.settings_menu.scroll.scroll_to_item(index);
-        }
         self.settings_menu.scroll_after_layout.set(current);
         if searchable {
             self.settings_menu.filter.focus_handle(cx).focus(window);
@@ -536,6 +557,7 @@ impl Flick {
             // so focus stays in it, on a row scrolled into view.
             .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
                 let shift = e.keystroke.modifiers.shift;
+                let command = e.keystroke.modifiers.platform || e.keystroke.modifiers.control;
                 let step = match e.keystroke.key.as_str() {
                     "escape" => {
                         cx.stop_propagation();
@@ -544,6 +566,7 @@ impl Flick {
                     }
                     "down" => 1,
                     "up" => -1,
+                    "tab" if command => return,
                     "tab" if shift => -1,
                     "tab" => 1,
                     _ => return,
@@ -568,6 +591,7 @@ impl Flick {
                 canvas(
                     move |_, window, _| {
                         if let Some(index) = pending.take() {
+                            scroll.set_offset(point(px(0.), px(0.)));
                             scroll.scroll_to_item(index);
                             window.on_next_frame(move |_, cx| cx.notify(entity));
                         }
@@ -718,5 +742,8 @@ mod tests {
         // By its own name as well as its English one.
         assert_eq!(codes("deutsch", &[]), ["de"]);
         assert_eq!(codes("zh", &["zh-cn"]), ["zh-ca", "zh-tw"]);
+        // By Flick's English name, where OpenSubtitles shortens its own.
+        assert_eq!(codes("brazil", &[]), ["pt-br"]);
+        assert_eq!(codes("latin america", &[]), ["ea"]);
     }
 }

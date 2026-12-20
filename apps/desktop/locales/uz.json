@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Umumiy chiqitdon {0} sizga yoki ildizga tegishli bo‘lgan, yopishqoq bit o‘rnatilgan video ovozidagi simli bog‘lanmagan katalog bo‘lishi kerak.",
   "Shared folders on {0}": "Umumiy jildlar: {0}",
   "Sharing": "Ulashish",
-  "Sharing & Remote": "Ulashish va masofaviy kirish",
+  "Sharing & Remote": "Ulashish va masofaviy",
   "Sharing on {0}": "{0} orqali ulashilmoqda",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Flick ochiq bo‘lganda yuklamalarni boshqa tengdoshlar bilan baham ko‘rish. Siz tanlamaguningizcha, tugallangan yuklab olishlar to‘xtatiladi. Siz aniq baham ko‘rgan fayllar baham ko‘rishda davom etadi.",
   "Sharpen": "O‘tkirlash",

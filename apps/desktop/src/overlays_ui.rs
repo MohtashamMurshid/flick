@@ -871,7 +871,8 @@ impl Flick {
 /// the buttons were a frame ago. Without a measurement (the title bar isn't
 /// drawn), it uses `fallback` as its top-right corner. In a mirrored
 /// window the panel hangs from the buttons' left edge instead, and the
-/// fallback is measured from the left.
+/// fallback, still given as a left-to-right top-right corner, is mirrored
+/// into a top-left one.
 pub(super) fn under_trigger(
     trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
     fallback: gpui::Point<Pixels>,

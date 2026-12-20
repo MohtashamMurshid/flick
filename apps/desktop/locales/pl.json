@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Udostępniony kosz {0} musi być katalogiem innym niż dowiązania symboliczne na woluminie wideo, należącym do Ciebie lub roota, z ustawionym bitem sticky.",
   "Shared folders on {0}": "Udostępnione foldery na {0}",
   "Sharing": "Udostępnianie",
-  "Sharing & Remote": "Udostępnianie i dostęp zdalny",
+  "Sharing & Remote": "Udostępnianie i zdalne",
   "Sharing on {0}": "Udostępnianie na {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Udostępnianie przesyła pliki do innych urządzeń torrentowych, gdy Flick jest otwarty. Zakończone pobieranie zostanie wstrzymane, dopóki nie wybierzesz. Pliki, które sam udostępniłeś, będą nadal udostępniane.",
   "Sharpen": "Zwiększ ostrość obrazu",

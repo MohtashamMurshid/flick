@@ -855,6 +855,7 @@ impl Flick {
                 if self.source().is_some() {
                     self.entered_player = Instant::now();
                     self.view = View::Player;
+                    self.leave_settings_for_player(window);
                 }
             }
             Action::Link if is_torrent_link(&query) => {

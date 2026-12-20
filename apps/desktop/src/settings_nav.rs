@@ -307,6 +307,20 @@ fn settings_index(settings: &Settings) -> Vec<SettingHit> {
             tr("Other Flicks on your tailnet can play this library at full quality"),
             None,
         ),
+    ]);
+    // These show while the library is shared.
+    if settings.remote.serve {
+        if mac {
+            hits.push(hit(
+                Sharing,
+                tr("Keep this Mac awake while sharing"),
+                "",
+                None,
+            ));
+        }
+        hits.push(hit(Sharing, tr("Allow browsers"), "", None));
+    }
+    hits.extend([
         hit(
             Sharing,
             tr("Add a remote library"),
@@ -352,12 +366,25 @@ fn settings_index(settings: &Settings) -> Vec<SettingHit> {
             None,
         ),
         hit(Advanced, tr("Text over the video"), tr("Overlays"), None),
-        hit(
-            Advanced,
-            tr("Logo"),
-            tr("An image over every video, such as a channel logo"),
-            None,
-        ),
+    ]);
+    // Where the text goes shows once there is text.
+    if !settings.player.marquee.trim().is_empty() {
+        hits.push(hit(Advanced, tr("Text position"), tr("Overlays"), None));
+    }
+    hits.push(hit(
+        Advanced,
+        tr("Logo"),
+        tr("An image over every video, such as a channel logo"),
+        None,
+    ));
+    // And the logo's place and opacity once there is a logo.
+    if settings.player.logo.is_some() {
+        hits.extend([
+            hit(Advanced, tr("Logo position"), tr("Overlays"), None),
+            hit(Advanced, tr("Logo opacity"), tr("Overlays"), None),
+        ]);
+    }
+    hits.extend([
         hit(Advanced, tr("Video filters"), "", None),
         hit(Advanced, tr("Audio filters"), "", None),
         hit(Advanced, tr("mpv options"), "", None),
@@ -370,14 +397,6 @@ fn settings_index(settings: &Settings) -> Vec<SettingHit> {
         hit(Advanced, tr("mpv scripts"), "", None),
         hit(Advanced, tr("Control by other programs"), "", None),
     ]);
-    if mac && settings.remote.serve {
-        hits.push(hit(
-            Sharing,
-            tr("Keep this Mac awake while sharing"),
-            "",
-            None,
-        ));
-    }
     hits.push(hit(
         Shortcuts,
         tr("Keys like"),
@@ -539,6 +558,7 @@ impl Flick {
         let header = h_flex()
             .id(element_id.clone())
             .relative()
+            .children(super::chrome_ui::reveal_marker(label))
             .gap_1p5()
             .px_1()
             .py_1()
@@ -684,8 +704,10 @@ impl Flick {
         super::chrome_ui::revealing_row(target, build)
     }
 
-    /// Once the row a search result opened has been laid out, scrolls the
-    /// page so it is a quarter of the way down, then forgets it.
+    /// Once the page has been laid out with the row a search result opened,
+    /// scrolls it so that row is a quarter of the way down, then forgets
+    /// it. A result with no row of its own, such as a style tile, leaves
+    /// the page at its top.
     pub(super) fn settings_reveal_scroll(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let (_, at) = self.settings_reveal.as_ref()?;
         let at = at.clone();
@@ -694,15 +716,14 @@ impl Flick {
         Some(
             canvas(
                 move |_, window, _| {
-                    let Some(row) = at.take() else {
-                        return;
-                    };
-                    let view = scroll.bounds();
-                    let offset = scroll.offset();
-                    let lowest = -scroll.max_offset().height;
-                    let above = view.size.height / 4.;
-                    let y = (offset.y - (row.top() - view.top() - above)).clamp(lowest, px(0.));
-                    scroll.set_offset(gpui::point(offset.x, y));
+                    if let Some(row) = at.take() {
+                        let view = scroll.bounds();
+                        let offset = scroll.offset();
+                        let lowest = -scroll.max_offset().height;
+                        let above = view.size.height / 4.;
+                        let y = (offset.y - (row.top() - view.top() - above)).clamp(lowest, px(0.));
+                        scroll.set_offset(gpui::point(offset.x, y));
+                    }
                     let this = this.clone();
                     window.on_next_frame(move |_, cx| {
                         this.update(cx, |this, cx| {
@@ -799,6 +820,25 @@ mod tests {
         };
         assert!(!folder(&Settings::default()));
         assert!(folder(&sharing));
+        let browsers = |settings: &Settings| {
+            super::search_settings("browsers", settings)
+                .iter()
+                .any(|hit| hit.title == "Allow browsers")
+        };
+        assert!(!browsers(&Settings::default()));
+        assert!(browsers(&sharing));
+        let overlays = |settings: &Settings| -> Vec<&str> {
+            super::search_settings("position", settings)
+                .into_iter()
+                .map(|hit| hit.title)
+                .collect()
+        };
+        let mut logo = Settings::default();
+        logo.player.marquee = "Live".into();
+        logo.player.logo = Some("logo.png".into());
+        assert!(!overlays(&Settings::default()).contains(&"Text position"));
+        assert!(overlays(&logo).contains(&"Text position"));
+        assert!(overlays(&logo).contains(&"Logo position"));
         // The switch is found by the name it shows.
         assert_eq!(
             search_settings("share my library")

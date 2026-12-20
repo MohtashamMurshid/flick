@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Il Cestino condiviso {0} deve essere una directory senza link simbolici sul volume del video, di proprietà tua o di root, con lo sticky bit impostato.",
   "Shared folders on {0}": "Cartelle condivise su {0}",
   "Sharing": "Condivisione in corso",
-  "Sharing & Remote": "Condivisione e accesso remoto",
+  "Sharing & Remote": "Condivisione e remoto",
   "Sharing on {0}": "Condivisione su {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Durante la condivisione, Flick invia i file agli altri peer finché l’app rimane aperta. La condivisione dei download completati è in pausa finché non scegli un’opzione. I file condivisi manualmente restano disponibili.",
   "Sharpen": "Affinare",

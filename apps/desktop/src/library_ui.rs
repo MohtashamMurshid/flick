@@ -3890,10 +3890,12 @@ impl Flick {
             .transfer_menu
             .as_ref()
             .is_some_and(|menu| !self.transfer_menu_items(&menu.target).is_empty());
-        let open = self.card_menu.is_some()
-            || self.remote_ui.menu.is_some()
-            || transfer
-            || self.settings_menu.is_open();
+        // Nor is a Settings dropdown off Settings.
+        let settings = self.settings_menu.is_open()
+            && self.view == View::Library
+            && matches!(self.page, Page::Settings | Page::Shortcuts);
+        let open =
+            self.card_menu.is_some() || self.remote_ui.menu.is_some() || transfer || settings;
         self.card_menu = None;
         self.settings_menu.close();
         self.remote_ui.menu = None;

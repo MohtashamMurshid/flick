@@ -105,6 +105,33 @@ Checks:
   - With Add open on Subtitles, `focus_search`, which ⌘F calls, closed it. Typing "outline" showed the result with no list over it. Opening Home, then Settings, showed Subtitles with an empty search field.
 - Not done: the player's Open Settings button wasn't pressed, because that needs a subtitle search without a key in the player. No screen reader heard the new names.
 
+**After the council's second round** (Claude Opus 8/10, GPT Sol 7/10, Gemini 8/10) and CodeRabbit's review of `90034df`, on the same day:
+- **A Settings dropdown left open on the way to the player** is closed and counts as closed, and focus goes back to the window. Before, after Media Info was chosen from the menu bar, the first Escape closed the hidden list instead of Media Info. Escape never reached Flick, because the focused row was no longer drawn and GPUI sends such keys to the window's root, above Flick's handler. A shortcut capture also ends on the way to the player.
+- **Search results:**
+  - **Rows sharing a title:** when two rows share a title, the first one laid out is scrolled to.
+  - **Results that aren't rows:** a result that isn't a row, such as a style tile, is forgotten after one layout. Before, it stayed set until the page changed.
+  - **Headings and folds:** section headings and fold headers can be scrolled to as well, such as Remote Libraries and More styles.
+  - **Search text:** the search is also cleared on returning to Settings, however Settings was left.
+  - **Rows that appear later:** the search finds Allow browsers while sharing, Text position once there's overlay text, and Logo position and Logo opacity once there's a logo.
+  - **The player's Open Settings button** opens Subtitles scrolled to the OpenSubtitles API key.
+- **Dropdowns:**
+  - **Scrolling:** a list scrolls to its current choice only after its first layout. Before, an earlier scroll worked from an empty or stale position and could put a choice near the top, such as Afrikaans, at the top edge, with System scrolled out of view. A new filter cancels a pending scroll.
+  - **The Return guard** is tied to the dropdown it chose from and to Enter. It clears when the window loses focus, so a release that went to another app can't swallow a later Return or Space.
+  - **⌘Tab and Ctrl-Tab** pass through an open list.
+  - **The subtitle list** also finds a language by Flick's English name, so "brazil" finds Português (Brasil). OpenSubtitles calls it "Portuguese (BR)".
+- **"Sharing & Remote"** was shortened in 56 catalogs. The first translations said "remote access" and were clipped in the sidebar in most languages. The new ones say "Sharing & remote", for example "Partage et à distance", "Compartir y remoto", and "Chia sẻ & từ xa". 23 catalogs are still over 22 characters, kept for accuracy where no shorter wording was certain, such as Greek, Russian, and Ukrainian.
+- **Download limit and Upload limit** were translated identically in Arabic, Azerbaijani, and French, so the two rows couldn't be told apart. They now differ. These strings predate this PR.
+
+Checks:
+- fmt, clippy, and tests as above passed again: flick 675 passed, 67 ignored; flick-fetch 60 passed, 1 ignored. The existing tests now also check Allow browsers, Text position, and Logo position against settings, and "brazil" and "latin america" in the subtitle list.
+- The running app, same setup, with the driver also opening a video and choosing Media Info as the menu bar does:
+  - **Media Info after a dropdown:** with Output channels open, Media Info opened, and one Escape closed it. Back in Settings, no list was open. Before this fix, the same steps left Media Info open after Escape. Without a dropdown first, Escape closed Media Info both before and after.
+  - **First opening of the Language list:** with Afrikaans as the language, it showed System and the checked Afrikaans at the top. With Vietnamese, it scrolled to Tiếng Việt, checked.
+  - **Short window:** at 760×500, "vercel", then Return, opened Appearance at More styles, unfolded. "opensubtitles", then Return, opened Subtitles at the API key.
+  - **Subtitle list:** "brazil" found Português (Brasil).
+  - **Sidebar:** in Vietnamese it reads "Chia sẻ & từ xa", and in Afrikaans "Deel & afstandtoegang", both whole.
+- Not done: the window losing focus while Return is held wasn't tried.
+
 ### Settings and app captures for a design review on 2026-12-20
 
 The user asked for a design council on the app's UX, especially how much Settings shows at once. No code changed. These captures were the council's input.

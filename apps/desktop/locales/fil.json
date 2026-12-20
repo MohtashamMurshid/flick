@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Ang Ibinahaging Trash {0} ay dapat na isang direktoryo na hindi symlink sa dami ng bidyo, pag-aari mo o ugat, na may nakatakdang sticky bit.",
   "Shared folders on {0}": "Mga nakabahaging folder sa {0}",
   "Sharing": "Pagbabahagi",
-  "Sharing & Remote": "Pagbabahagi at Remote Access",
+  "Sharing & Remote": "Pagbabahagi & Remote",
   "Sharing on {0}": "Pagbabahagi sa {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Pagbabahagi ng mga upload sa iba pang mga kapantay habang bukas ang Flick. Hanggang sa pumili ka, i-pause ang mga nakumpletong pag-download. Ang mga file na tahasan mong ibinabahagi ay patuloy na ibinabahagi.",
   "Sharpen": "Patalasin",

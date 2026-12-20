@@ -2466,6 +2466,31 @@ pub(super) fn revealing_row<T>(
     built
 }
 
+/// A marker that records where the row, heading, or fold titled `title`
+/// is laid out, if it is the one being revealed. The first one laid out
+/// wins when two share a title.
+pub(super) fn reveal_marker(title: &str) -> Option<AnyElement> {
+    let at = REVEAL.with_borrow(|reveal| {
+        reveal
+            .as_ref()
+            .filter(|(target, _)| target.as_ref() == title)
+            .map(|(_, at)| at.clone())
+    })?;
+    Some(
+        canvas(
+            move |rect, _, _| {
+                if at.get().is_none() {
+                    at.set(Some(rect));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element(),
+    )
+}
+
 /// A row in a grouped list. Windows settings cards also show an icon.
 pub(super) fn row(
     t: &Theme,
@@ -2483,24 +2508,14 @@ pub(super) fn row(
         Style::PostHog => (Some(FontWeight::SEMIBOLD), 13.),
     };
     let title = title.into();
-    let revealed = REVEAL.with_borrow(|reveal| {
-        reveal
-            .as_ref()
-            .filter(|(target, _)| *target == title)
-            .map(|(_, at)| at.clone())
-    });
     h_flex()
         .w_full()
         .gap_3()
         .px(px(x))
         .py(px(y))
         .min_h(px(min_height))
-        .when_some(revealed, |d, at| {
-            d.relative().child(
-                canvas(move |rect, _, _| at.set(Some(rect)), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            )
+        .when_some(reveal_marker(&title), |d, marker| {
+            d.relative().child(marker)
         })
         .when_some(
             icon_name.filter(|_| t.style == Style::Windows),
@@ -2536,8 +2551,10 @@ pub(super) fn row(
 pub(super) fn section_title(t: &Theme, text: impl Into<SharedString>) -> Div {
     let text = text.into();
     let heading = div()
+        .relative()
         .mb_2()
-        .a11y(A11y::new(text.clone(), A11yRole::Heading, &text));
+        .a11y(A11y::new(text.clone(), A11yRole::Heading, &text))
+        .children(reveal_marker(&text));
     match t.style {
         Style::Mac => heading
             .px_1()

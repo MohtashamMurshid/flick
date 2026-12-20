@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "साझा रद्दीटोकरी {0} भिडियोको भोल्युममा एक गैर-सिम्लिङ्क डाइरेक्टरी हुनुपर्छ, तपाईंको स्वामित्वमा वा root, स्टिकी बिट सेटको साथ।",
   "Shared folders on {0}": "{0} मा साझा फोल्डरहरू",
   "Sharing": "साझेदारी गर्दै",
-  "Sharing & Remote": "साझेदारी र रिमोट पहुँच",
+  "Sharing & Remote": "साझेदारी र रिमोट",
   "Sharing on {0}": "{0} मा साझेदारी गर्दै",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Flick खुला हुँदा अन्य साथीहरूलाई अपलोडहरू साझेदारी गर्दै। तपाईंले चयन नगरेसम्म, पूरा डाउनलोडहरू पज गर्नुहोस्। तपाईंले स्पष्ट रूपमा साझेदारी गर्नुभएको फाइलहरू साझेदारी गरिरहनुहोस्।",
   "Sharpen": "तिखार्नुहोस्",

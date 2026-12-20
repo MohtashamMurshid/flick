@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "ធុង​សំរាម​ដែល​បាន​ចែក​រំលែក {0} ត្រូវ​តែ​ជា​ថត​ដែល​មិន​មែន​ជា​និមិត្តសញ្ញា​នៅ​លើ​កម្រិត​សំឡេង​របស់​វីដេអូ ដែល​ជា​កម្មសិទ្ធិ​របស់​អ្នក ឬ​ជា root ដោយ​មាន​សំណុំ​ប៊ីត​ស្អិត។",
   "Shared folders on {0}": "ថតដែលបានចែករំលែកនៅលើ {0}",
   "Sharing": "ការចែករំលែក",
-  "Sharing & Remote": "ការចែករំលែក និងការចូលប្រើពីចម្ងាយ",
+  "Sharing & Remote": "ការចែករំលែក និងពីចម្ងាយ",
   "Sharing on {0}": "ការចែករំលែកនៅលើ {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "ការចែករំលែកការបង្ហោះទៅកាន់មិត្តភ័ក្តិផ្សេងទៀតខណៈពេលដែល Flick បើក។ រហូតដល់អ្នកជ្រើសរើស ផ្អាកការទាញយកដែលបានបញ្ចប់។ ឯកសារដែលអ្នកចែករំលែកយ៉ាងច្បាស់ បន្តចែករំលែក។",
   "Sharpen": "មុតស្រួច",

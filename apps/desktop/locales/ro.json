@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Coșul de gunoi partajat {0} trebuie să fie un director fără linkuri simbolice pe volumul videoclipului, deținut de dvs. sau de root, cu bitul sticky setat.",
   "Shared folders on {0}": "Dosare partajate pe {0}",
   "Sharing": "Partajarea",
-  "Sharing & Remote": "Partajare și acces la distanță",
+  "Sharing & Remote": "Partajare și la distanță",
   "Sharing on {0}": "Distribuire pe {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Partajarea încarcă fișiere către alți peer torrent în timp ce Flick este deschis. Descărcările finalizate rămân întrerupte până când alegeți. Fișierele pe care le-ați partajat personal continuă să fie partajate.",
   "Sharpen": "Creșteți claritatea imaginii",
