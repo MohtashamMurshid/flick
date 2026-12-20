@@ -337,20 +337,13 @@ fn settings_index(settings: &Settings) -> Vec<SettingHit> {
             tr("Paired Flicks can start torrents, link downloads, and shares on this computer"),
             None,
         ),
-    ]);
-    // The paired-download folders show while that switch is on.
-    if settings.remote.allow_downloads {
-        hits.extend([
-            hit(Sharing, tr("Downloads folder"), "", None),
-            hit(
-                Sharing,
-                tr("Folders others may seed from"),
-                tr("Paired Flicks can share only files inside these folders"),
-                None,
-            ),
-        ]);
-    }
-    hits.extend([
+        hit(Sharing, tr("Downloads folder"), "", None),
+        hit(
+            Sharing,
+            tr("Folders others may seed from"),
+            tr("Paired Flicks can share only files inside these folders"),
+            None,
+        ),
         hit(
             Sharing,
             tr("Keep sharing completed downloads"),
@@ -831,13 +824,14 @@ mod tests {
             titles(&sharing).contains(&"Keep this Mac awake while sharing"),
             cfg!(target_os = "macos")
         );
+        // The paired-download folders show with their switch off, so the
+        // owner can limit them before turning it on.
         let folder = |settings: &Settings| {
             super::search_settings("downloads folder", settings)
                 .iter()
                 .any(|hit| hit.title == "Downloads folder")
         };
-        assert!(!folder(&Settings::default()));
-        assert!(folder(&sharing));
+        assert!(folder(&Settings::default()));
         let browsers = |settings: &Settings| {
             super::search_settings("browsers", settings)
                 .iter()

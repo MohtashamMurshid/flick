@@ -1757,18 +1757,15 @@ impl Flick {
             )
             .into_any_element(),
         );
-        if !allow {
-            rows.truncate(1);
-        }
-        v_flex().child(group(&t, rows)).when(allow, |d| {
-            d.child(
-                div()
-                    .mt_2()
-                    .text_size(t.font(t.text_size - 1.))
-                    .text_color(t.muted)
-                    .child(tr("Completed downloads follow Keep sharing completed downloads in Transfers. Bandwidth limits apply too.")),
-            )
-        })
+        // The folders show while the switch is off too, so what paired
+        // Flicks may reach is set before they are let in.
+        v_flex().child(group(&t, rows)).child(
+            div()
+                .mt_2()
+                .text_size(t.font(t.text_size - 1.))
+                .text_color(t.muted)
+                .child(tr("Completed downloads follow Keep sharing completed downloads in Transfers. Bandwidth limits apply too.")),
+        )
     }
 
     /// The in-app server's rows after its switch and pairing string: the

@@ -13,7 +13,7 @@ The user asked for the design council's mockup to be built: Settings split into 
 What changed:
 - **Settings mode** (`settings_nav.rs`): on Settings, Keyboard Shortcuts, and Messages, the sidebar lists **Library** (back to the last library page) and nine categories. The library sidebar no longer has Keyboard Shortcuts at its foot. In Settings the toolbar's field searches every setting by name or description, plus the player's shortcuts. Its results are grouped by category, and choosing one opens that category and unfolds its part. The heading reads Search while results show.
 - **Dropdowns** (`select_ui.rs`): one dropdown at a time, under its button, inside the window. The language lists search by the language's own name, its English name (a new column in `i18n.rs`), or its tag. Arrow keys, Return, and Escape work, focus goes back to the button, and a press outside only closes the list. Output channels, Player controls, Outline, and the overlay corners use dropdowns.
-- **Categories** (`settings_ui.rs`): the company styles are under **More styles**. Exact seeking, the macOS engine, scaling, and keys from any app are under **More playback options**. Restyle and text encoding are under **Older and styled subtitle files**. The Equalizer row and the repeated paired-downloads heading are gone. The paired-download folders, the keep-awake and pairing rows, and Text position show only while their feature is on or has text. Subtitles has a live preview. The player's shortcuts are grouped under five headings.
+- **Categories** (`settings_ui.rs`): the company styles are under **More styles**. Exact seeking, the macOS engine, scaling, and keys from any app are under **More playback options**. Restyle and text encoding are under **Older and styled subtitle files**. The Equalizer row and the repeated paired-downloads heading are gone. The keep-awake and pairing rows and Text position show only while their feature is on or has text. The paired-download folders did too, until that was reverted later the same day (below). Subtitles has a live preview. The player's shortcuts are grouped under five headings.
 - **Strings:** 8 new ones in all 85 catalogs. 6 strings no longer used were removed.
 - **Pages open at their top:** `set_page` resets `page_scroll` when the page changes.
 
@@ -43,7 +43,7 @@ What changed:
   - The list sits under its button at 760×500.
   - Search results for "sub", "exact", and "limit". Return opened Playback with More playback options unfolded.
   - Chips after adding Português (Brasil).
-  - The paired-download folders appear once that switch is on.
+  - The paired-download folders appear once that switch is on. (Reverted later the same day, so the scope can be set before the switch is on; see below.)
   - No company style shows the old Settings description.
 - **Not done:**
   - No person clicked. Motion is seen only as stills.
@@ -163,6 +163,10 @@ Checks:
 - fmt and clippy passed; tests: flick 676 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
 - The running app: "exact" in Search settings, Tab twice to the Exact seeking result, Return. Playback opened at Exact seeking, and the next Tab reached Flick's handler, which focused Library.
 - Not done: restoring picture-in-picture from the main window's menu wasn't tried.
+
+**Paired downloads' folders show again while the switch is off,** after CodeRabbit's architecture review. Earlier in this PR, Downloads folder and Folders others may seed from were hidden until "Let paired Flicks download" was turned on. That meant an owner couldn't set what paired Flicks may reach before letting them in. With sharing running, the switch handed the saved scope to the server at once. As at `df80a34`, the folders and their footnote show either way, and the search finds them either way.
+- Checks: fmt and clippy passed; tests: flick 676 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
+- The running app: Sharing & Remote on a fresh profile, with the switch off, showed both folder rows and the footnote.
 
 ### Settings and app captures for a design review on 2026-12-20
 
