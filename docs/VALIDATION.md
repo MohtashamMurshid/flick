@@ -132,6 +132,10 @@ Checks:
   - **Sidebar:** in Vietnamese it reads "Chia sẻ & từ xa", and in Afrikaans "Deel & afstandtoegang", both whole.
 - Not done: the window losing focus while Return is held wasn't tried.
 
+**After the council's third round** (GPT Sol 8/10), on the same day. Any route from the library to the player now moves focus to the window, not only when a dropdown was open. With focus in Search settings, Media Info from the menu bar had left focus on the field, which was no longer drawn, so Escape was lost again. These routes are playback, the menu panels, Find Subtitles, the palette's Player action, and the picture-in-picture restore. They also clear a settings search, so the player's Back button doesn't bring back old results.
+- Checks: fmt, clippy, and tests as above passed again: flick 675 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
+- The running app, same setup, with a video loaded: "exact" in Search settings, then Media Info, then one Escape closed Media Info. Back then showed Audio with an empty search field.
+
 ### Settings and app captures for a design review on 2026-12-20
 
 The user asked for a design council on the app's UX, especially how much Settings shows at once. No code changed. These captures were the council's input.

@@ -2518,9 +2518,10 @@ impl Flick {
             self.entered_player = Instant::now();
         }
         self.view = View::Player;
-        // As in `leave_settings_for_player`; focus moves below.
+        // As in `leave_library_for_player`; focus moves below.
         self.capturing = None;
         self.settings_menu.close();
+        self.clear_settings_search(cx);
         // The load a Try Again waits for keeps focus on its card's control.
         if !(same && self.open_state.retrying()) {
             self.focus.focus(window);
@@ -2815,7 +2816,7 @@ impl Flick {
         if panel && self.view != View::Player && self.source().is_some() {
             self.entered_player = Instant::now();
             self.view = View::Player;
-            self.leave_settings_for_player(window);
+            self.leave_library_for_player(window, cx);
         }
         let control = match command {
             M::OpenVideo => Control::Open,
@@ -2887,7 +2888,7 @@ impl Flick {
             M::FindSubtitles => {
                 if self.view != View::Player && self.source().is_some() {
                     self.view = View::Player;
-                    self.leave_settings_for_player(window);
+                    self.leave_library_for_player(window, cx);
                 }
                 return self.find_subtitles(window, cx);
             }
@@ -4236,16 +4237,18 @@ impl Flick {
         cx.notify();
     }
 
-    /// On the way to the player, ends a shortcut capture, whose next key
-    /// would otherwise be taken as the new shortcut, and closes a Settings
-    /// dropdown. Focus goes back to the window: keys sent from the list's
-    /// rows, which are no longer drawn, would reach no handler, so Escape
-    /// wouldn't close the player's panel.
-    pub(super) fn leave_settings_for_player(&mut self, window: &mut Window) {
+    /// On the way from the library to the player: ends a shortcut capture,
+    /// whose next key would otherwise be taken as the new shortcut, closes
+    /// a Settings dropdown, and clears a settings search, which doesn't
+    /// outlast Settings. Focus goes to the window. A control on the library
+    /// page, or a row of the dropdown's list, is no longer drawn, and GPUI
+    /// sends a key from it to the window's root, above Flick's handler, so
+    /// Escape wouldn't close the player's panel.
+    pub(super) fn leave_library_for_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.capturing = None;
-        if self.settings_menu.close() {
-            self.focus.focus(window);
-        }
+        self.settings_menu.close();
+        self.clear_settings_search(cx);
+        self.focus.focus(window);
     }
 
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
