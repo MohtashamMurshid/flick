@@ -47,6 +47,8 @@ enum Entry {
 /// laid out this frame.
 pub(super) struct SettingsMenu {
     open: Option<(&'static str, MenuKind)>,
+    /// The open dropdown's name, which its list and search field go by.
+    name: &'static str,
     /// Whether Return in the search field chose a row and is still down.
     /// Focus is back on the dropdown's button by the time that key comes
     /// up, however long it is held, and GPUI presses a focused button on
@@ -85,6 +87,7 @@ impl SettingsMenu {
         .detach();
         Self {
             open: None,
+            name: "",
             submitted: false,
             filter,
             scroll: ScrollHandle::new(),
@@ -239,7 +242,7 @@ impl Flick {
                     if this.settings_menu.is_open_at(id) {
                         this.close_settings_menu(window, cx);
                     } else {
-                        this.open_settings_menu(id, kind(), window, cx);
+                        this.open_settings_menu(id, name, kind(), window, cx);
                     }
                 }),
             )
@@ -307,6 +310,7 @@ impl Flick {
     fn open_settings_menu(
         &mut self,
         trigger: &'static str,
+        name: &'static str,
         kind: MenuKind,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -314,9 +318,11 @@ impl Flick {
         self.close_menus();
         let searchable = kind.searchable();
         self.settings_menu.open = Some((trigger, kind));
-        self.settings_menu
-            .filter
-            .update(cx, |filter, cx| filter.set_value("", cx));
+        self.settings_menu.name = name;
+        self.settings_menu.filter.update(cx, |filter, cx| {
+            filter.set_value("", cx);
+            filter.set_accessibility_label(name);
+        });
         self.settings_menu.scroll.set_offset(point(px(0.), px(0.)));
         // The current choice is in view and, with no field to type in,
         // focused, so the arrow keys move on from it.
@@ -444,7 +450,10 @@ impl Flick {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let (trigger, kind) = self.settings_menu.open.as_ref()?;
-        if !matches!(self.page, Page::Settings | Page::Shortcuts) || self.view != View::Library {
+        if !matches!(self.page, Page::Settings | Page::Shortcuts)
+            || self.view != View::Library
+            || self.settings_searching(cx)
+        {
             return None;
         }
         let t = cx.theme().clone();
@@ -515,7 +524,9 @@ impl Flick {
         let panel = popover(&t)
             .id("settings-menu")
             .occlude()
-            .when(searchable, |d| d.w(t.font(300.)))
+            // Wide enough for the longest name beside its English one,
+            // Español (Latinoamérica) and Spanish (Latin America).
+            .when(searchable, |d| d.w(t.font(380.)))
             .when(!searchable, |d| d.min_w(px(180.)))
             .max_w(px((f32::from(viewport.width) - 16.).max(200.)))
             .text_size(t.font(t.text_size))
@@ -566,7 +577,8 @@ impl Flick {
                 .absolute()
                 .size_0()
             });
-        let panel = A11y::new("settings-menu", A11yRole::Menu, "").scope(panel);
+        let panel =
+            A11y::new("settings-menu", A11yRole::Menu, self.settings_menu.name).scope(panel);
         let close =
             |this: &mut Self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
                 cx.stop_propagation();

@@ -4215,6 +4215,10 @@ impl Flick {
         self.set_page(page);
         self.search_menu = false;
         self.close_menus();
+        // A settings search doesn't outlast Settings.
+        if !self.settings_mode() {
+            self.clear_settings_search(cx);
+        }
         if page == Page::Downloads {
             self.send(ServiceCommand::Load, cx);
         }
@@ -4228,8 +4232,10 @@ impl Flick {
         if self.view == View::Player {
             self.handle(Control::Library, window, cx);
         }
-        // In Settings, the field finds settings.
+        // In Settings, the field finds settings, and its results replace
+        // any open dropdown's page.
         if self.settings_mode() {
+            self.close_menus();
             self.search_open = true;
             self.settings_search.focus_handle(cx).focus(window);
             cx.notify();

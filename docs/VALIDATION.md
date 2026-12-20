@@ -87,6 +87,24 @@ Checks:
   - Return on Language, "deu", then Return chose Deutsch and left the list closed, with the restart note. Return again opened the list on Deutsch, checked. The driver releases a key at once, so holding Return wasn't tried.
   - "s" listed many results; scrolled down 500 px, then typing "e" showed "se"'s results from the top.
 
+**After the rest of the council's first round** (Claude Opus 7/10, Gemini 7/10), on the same day. Most of their findings were fixed above. The rest:
+- **The player's Open Settings**, shown when there's no OpenSubtitles key, opens Subtitles, where the key is. Before, it opened the last category.
+- **A settings search ends when Settings is left** by any route. Before, returning with ⌘, showed the old results.
+- **⌘F closes an open dropdown**, and no dropdown draws over search results.
+- **The search finds** More styles, by that name or a company's, plus the screenshots Folder and Keys like. "Company Design Systems" is no longer a heading, so its string was removed from all 85 catalogs.
+- **Each dropdown's list and search field** are named after the dropdown, such as "Subtitle languages". Before, the list had no name and the field was always "Language".
+- **In a right-to-left window**, a dropdown hangs from its button's left edge. The player's title-bar panels use the same placement.
+- **The language lists are 380 px wide**, enough for Español (Latinoamérica) beside Spanish (Latin America). At 300 px, Português (Portugal) was cut off. GPUI's ellipsis didn't apply in either place it was tried.
+- **Docs:** REMOTE.md and USER_GUIDE.md give the path Settings → Sharing & Remote → Remote Libraries. The server's messages still say "Settings → Remote Libraries", because other Flicks and the tests match them word for word. The pairing hints in the app say the same, because they describe the other machine's Flick, which may be an older version. On this one, search finds Remote Libraries.
+
+Checks:
+- fmt, clippy, and tests as above passed again: flick 675 passed, 67 ignored; flick-fetch 60 passed, 1 ignored. The fold test also checks "more styles" and "vercel".
+- The running app, same setup:
+  - "espa" in the Language list showed Español (Latinoamérica) and Spanish (Latin America) side by side.
+  - In Arabic, the Language list opened under its button, from the button's left edge.
+  - With Add open on Subtitles, `focus_search`, which ⌘F calls, closed it. Typing "outline" showed the result with no list over it. Opening Home, then Settings, showed Subtitles with an empty search field.
+- Not done: the player's Open Settings button wasn't pressed, because that needs a subtitle search without a key in the player. No screen reader heard the new names.
+
 ### Settings and app captures for a design review on 2026-12-20
 
 The user asked for a design council on the app's UX, especially how much Settings shows at once. No code changed. These captures were the council's input.

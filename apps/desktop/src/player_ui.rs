@@ -2774,7 +2774,13 @@ impl Flick {
                         tr("Open Settings"),
                         false,
                         cx,
-                        |this, w, cx| this.show_page(Page::Settings, w, cx),
+                        |this, w, cx| {
+                            this.show_settings_section(
+                                super::settings_nav::SettingsSection::Subtitles,
+                                w,
+                                cx,
+                            )
+                        },
                     ));
                 }
             }

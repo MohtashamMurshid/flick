@@ -869,18 +869,26 @@ impl Flick {
 /// are measured as the title bar is laid out, earlier in the same frame,
 /// and this reads them when it is placed, so the panel is never drawn where
 /// the buttons were a frame ago. Without a measurement (the title bar isn't
-/// drawn), it uses `fallback` as its top-right corner.
+/// drawn), it uses `fallback` as its top-right corner. In a mirrored
+/// window the panel hangs from the buttons' left edge instead, and the
+/// fallback is measured from the left.
 pub(super) fn under_trigger(
     trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
     fallback: gpui::Point<Pixels>,
     panel: AnyElement,
 ) -> AnyElement {
+    let mirrored = gpui::mirrored_layout();
     UnderTrigger {
         trigger,
         fallback,
+        mirrored,
         child: Some(
             anchored()
-                .anchor(gpui::Corner::TopRight)
+                .anchor(if mirrored {
+                    gpui::Corner::TopLeft
+                } else {
+                    gpui::Corner::TopRight
+                })
                 .snap_to_window_with_margin(px(PANEL_MARGIN))
                 .child(panel)
                 .into_any_element(),
@@ -894,6 +902,7 @@ pub(super) fn under_trigger(
 struct UnderTrigger {
     trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
     fallback: gpui::Point<Pixels>,
+    mirrored: bool,
     child: Option<AnyElement>,
 }
 
@@ -940,13 +949,17 @@ impl Element for UnderTrigger {
         // Window coordinates, so a client-side window frame doesn't shift
         // it. GPUI snaps only what overflows the window, so keep the margin
         // here when the buttons reach the window's edge.
+        let width = window.viewport_size().width;
         let corner = match self.trigger.get() {
-            Some(trigger) => point(
-                trigger
-                    .right()
-                    .min(window.viewport_size().width - px(PANEL_MARGIN)),
+            Some(trigger) if self.mirrored => point(
+                trigger.left().max(px(PANEL_MARGIN)),
                 trigger.bottom() + px(PANEL_GAP),
             ),
+            Some(trigger) => point(
+                trigger.right().min(width - px(PANEL_MARGIN)),
+                trigger.bottom() + px(PANEL_GAP),
+            ),
+            None if self.mirrored => point(width - self.fallback.x, self.fallback.y),
             None => self.fallback,
         };
         window.with_element_offset(corner - bounds.origin, |window| child.prepaint(window, cx));

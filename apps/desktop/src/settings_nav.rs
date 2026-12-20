@@ -116,8 +116,8 @@ fn settings_index(settings: &Settings) -> Vec<SettingHit> {
         ),
         hit(
             Appearance,
-            tr("Company Design Systems"),
-            tr("The app shell, controls, type, icons, and colors of each company's product."),
+            tr("More styles"),
+            "Cloudflare, Vercel, Linear, PostHog",
             Some(MORE_STYLES),
         ),
         hit(
@@ -189,6 +189,7 @@ fn settings_index(settings: &Settings) -> Vec<SettingHit> {
         ),
         hit(Playback, tr("Format"), tr("Screenshots"), None),
         hit(Playback, tr("Include subtitles"), tr("Screenshots"), None),
+        hit(Playback, tr("Folder"), tr("Screenshots"), None),
         hit(
             Playback,
             tr("Exact seeking"),
@@ -377,6 +378,12 @@ fn settings_index(settings: &Settings) -> Vec<SettingHit> {
             None,
         ));
     }
+    hits.push(hit(
+        Shortcuts,
+        tr("Keys like"),
+        tr("Replaces every player key with that player's; change any afterwards"),
+        None,
+    ));
     hits.extend(
         Shortcut::ALL
             .into_iter()
@@ -808,5 +815,12 @@ mod tests {
             exact.first().and_then(|hit| hit.fold),
             Some(super::MORE_PLAYBACK)
         );
+        // The company styles are found by the fold's name or a company's.
+        for query in ["more styles", "vercel"] {
+            assert_eq!(
+                search_settings(query).first().and_then(|hit| hit.fold),
+                Some(super::MORE_STYLES)
+            );
+        }
     }
 }

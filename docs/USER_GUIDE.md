@@ -210,7 +210,7 @@ A remote library lets one computer keep the videos and another watch them. A Mac
 
 Each paired server has its own section in the library, and its videos play like local ones, with Continue Watching. It has been played from a MacBook at Original and through a transcode tier; see [validation](VALIDATION.md#remote-playback-from-the-macbook-pro-on-2026-11-10).
 
-To pair by pasting, run `flick-serve --print-pairing` on the server and copy the `flick-remote://…` string. In Flick, open **Settings**, find **Remote Libraries**, choose **Add Server…**, paste the string, and choose **Add**. Each paired server has a row with its address and status: Online with its number of videos, Offline, or Wrong token. The row can rename the server, refresh it, change its default quality, turn [automatic quality](#automatic-quality) off, and remove it. The token is saved in `settings.json`; treat the pairing string like a password.
+To pair by pasting, run `flick-serve --print-pairing` on the server and copy the `flick-remote://…` string. In Flick, open **Settings → Sharing & Remote**, find **Remote Libraries**, choose **Add Server…**, paste the string, and choose **Add**. Each paired server has a row with its address and status: Online with its number of videos, Offline, or Wrong token. The row can rename the server, refresh it, change its default quality, turn [automatic quality](#automatic-quality) off, and remove it. The token is saved in `settings.json`; treat the pairing string like a password.
 
 The features below (finding Flicks, pairing codes, automatic quality, Continue Watching across machines, Keep on this Mac, Wake, audio tracks in transcodes, queued downloads, and notifications) are covered by unit and loopback tests, and the server side was checked with `curl` on a real Tailscale address. None of them has been used from the app's own screens or from a second machine yet; see [validation](VALIDATION.md#remote-library-polish-on-2026-11-11).
 
@@ -292,7 +292,7 @@ This has been checked with loopback tests and with `curl` against a real Tailsca
 
 **On the machine that keeps the files.** Nothing is accepted until its owner allows it:
 
-- In Flick, open **Settings**, find **Remote Libraries**, turn on **Share my library on Tailscale**, then turn on **Let paired Flicks download to this Mac** in the group below it. Choose the **Downloads folder** (the default is Flick's download folder) and, to let others seed from this machine, add folders under **Folders others may seed from**. Turning the switch off refuses new commands at once.
+- In Flick, open **Settings → Sharing & Remote**, find **Remote Libraries**, turn on **Share my library on Tailscale**, then turn on **Let paired Flicks download to this Mac** in the group below it. Choose the **Downloads folder** (the default is Flick's download folder) and, to let others seed from this machine, add folders under **Folders others may seed from**. Turning the switch off refuses new commands at once.
 - With `flick-serve`, pass `--allow-downloads`, and `--download-dir`, `--share-root`, and `--links` as needed. See [accepting downloads](REMOTE.md#accepting-downloads-from-other-flicks).
 
 The owner's own preferences govern what it downloads for others: keep sharing completed downloads, bandwidth limits, and public peer discovery. Another Flick cannot change them, and never chooses a folder; the server saves into its download folder. Link downloads need yt-dlp on that machine.
@@ -322,7 +322,7 @@ Press ⌘K on macOS or Ctrl+K elsewhere, from the library or the player. One lar
 
 ## Keyboard and mouse
 
-Player keys can be changed in **Settings → Keyboard Shortcuts**, which also lists them. **Keys like** there switches every player key to mpv's and IINA's, or VLC's, as a starting point. Press `?` to show them in the player, or open the page from the library. Tab, Escape, Enter, number keys, and Ctrl or ⌘ with O, K, comma, L, or Q keep their fixed jobs and can't be reassigned.
+Player keys can be changed in **Settings → Keyboard Shortcuts**, which also lists them. **Keys like** there switches every player key to mpv's and IINA's, or VLC's, as a starting point. Press `?` to show them in the player. Tab, Escape, Enter, number keys, and Ctrl or ⌘ with O, K, comma, L, or Q keep their fixed jobs and can't be reassigned.
 
 On macOS, **Settings → Playback → More playback options → Control playback from any app** makes ⌃⌥⌘ with a key work while another app is in front: Space plays or pauses, ← and → seek, [ and ] go to the previous and next video, ↑ and ↓ change the volume, and M mutes. They need no accessibility permission. Media keys work everywhere without it.
 
