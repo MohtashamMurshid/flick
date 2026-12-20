@@ -587,8 +587,7 @@ impl Flick {
         let codes = super::select_ui::subtitle_codes(&self.store.data.subtitle_languages);
         let mut chips = h_flex().flex_wrap().justify_end().gap_1p5().max_w(px(320.));
         for (index, code) in codes.iter().enumerate() {
-            let name = super::select_ui::subtitle_language(code)
-                .map_or_else(|| code.clone(), |language| language.label().to_owned());
+            let name = super::select_ui::subtitle_language_name(code);
             let removed = code.clone();
             chips = chips.child(
                 h_flex()

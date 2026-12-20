@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Paylaşılan Çöp Sepeti {0}, videonun biriminde, size veya köke ait, yapışkan bit ayarlı, sembolik bağlantı olmayan bir dizin olmalıdır.",
   "Shared folders on {0}": "{0} üzerinde paylaşılan klasörler",
   "Sharing": "Paylaşma",
+  "Sharing & Remote": "Paylaşım ve Uzaktan Erişim",
   "Sharing on {0}": "{0} üzerinde paylaşılıyor",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Paylaşım, Flick açıkken dosyaları diğer torrent eşlerine yükler. Biten indirmeler siz seçim yapana kadar duraklatılmış halde kalır. Kendiniz paylaştığınız dosyalar paylaşılmaya devam eder.",
   "Sharpen": "Görüntü keskinliğini artırın",

@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Li batch pårtaedjî {0} doet esse on ridant ki n' est nén on loyén simbolike, sol volume del videyo, ki est da vosse ou da root, avou l' bit sticky metou.",
   "Shared folders on {0}": "Ridants pårtaedjîs so {0}",
   "Sharing": "Pårtaedje",
+  "Sharing & Remote": "Pårtaedje et accès då lon",
   "Sharing on {0}": "Pårtaedje so {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Li pårtaedje evoye des dinêyes a des ôtes pareys tins ki Flick est drovou. Disk' a tant ki vos tchoezixhoz, les aberwetaedjes finis sont e pôze. Les fitchîs ki vos pårtaedjîz espresmint continowèt d' esse pårtaedjîs.",
   "Sharpen": "Afiler",

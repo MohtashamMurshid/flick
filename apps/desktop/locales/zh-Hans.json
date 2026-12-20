@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "共享废纸篓 {0} 必须是视频卷上的非符号链接目录，由您或 root 拥有，并设置了粘性位。",
   "Shared folders on {0}": "{0} 上的共享文件夹",
   "Sharing": "正在共享",
+  "Sharing & Remote": "共享与远程访问",
   "Sharing on {0}": "在 {0} 上分享",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "共享功能会在 Flick 打开时向其他节点上传文件。选择设置前，已完成的下载会暂停共享。手动共享的文件会继续共享。",
   "Sharpen": "锐化",

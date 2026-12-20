@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Общая корзина {0} должна представлять собой каталог без символической ссылки на томе видео, принадлежащий вам или пользователю root, с установленным битом липкости.",
   "Shared folders on {0}": "Общие папки на {0}",
   "Sharing": "Раздача",
+  "Sharing & Remote": "Общий и удалённый доступ",
   "Sharing on {0}": "Публикация на {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Пока Flick открыт, он раздаёт файлы другим участникам. До выбора настройки раздача завершённых загрузок приостановлена. Файлы, которыми вы поделились вручную, продолжают раздаваться.",
   "Sharpen": "Заточка",

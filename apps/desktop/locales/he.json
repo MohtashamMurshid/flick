@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "אשפה משותפת {0} חייבת להיות ספרייה ללא קישור סימול בנפח הסרטון, בבעלותך או בבעלותך, עם ה-sticky bit מוגדר.",
   "Shared folders on {0}": "תיקיות משותפות ב-{0}",
   "Sharing": "שיתוף",
+  "Sharing & Remote": "שיתוף וגישה מרחוק",
   "Sharing on {0}": "שיתוף ב-{0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "שיתוף העלאות עם עמיתים אחרים בזמן ש-Flick פתוח. עד שתבחר, הורדות שהושלמו מושהות. קבצים שאתה משתף במפורש המשיכו לשתף.",
   "Sharpen": "לחדד",

@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "يجب أن تكون سلة المهملات المشتركة {0} عبارة عن دليل بدون ارتباط رمزي على حجم الفيديو، مملوكًا لك أو للجذر، مع مجموعة البت الثابتة.",
   "Shared folders on {0}": "المجلدات المشتركة على {0}",
   "Sharing": "المشاركة",
+  "Sharing & Remote": "المشاركة والوصول عن بُعد",
   "Sharing on {0}": "المشاركة على {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "مشاركة التحميلات مع أقران آخرين أثناء فتح Flick. حتى تقوم بالاختيار، ستتوقف التنزيلات المكتملة مؤقتًا. تستمر الملفات التي تشاركها بشكل صريح في المشاركة.",
   "Sharpen": "شحذ",

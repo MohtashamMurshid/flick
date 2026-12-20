@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Ní mór do Bhruscar Comhroinnte {0} a bheith ina chomhadlann neamh-symlink ar thoirt an fhíseáin, ar leatsa é nó ar a fhréamh, leis an tacar giotán greamaitheach.",
   "Shared folders on {0}": "Fillteáin roinnte ar {0}",
   "Sharing": "Roinnt",
+  "Sharing & Remote": "Roinnt agus cianrochtain",
   "Sharing on {0}": "Ag roinnt ar {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Uaslódálacha a roinnt le piaraí eile agus Flick ar oscailt. Go dtí go roghnaíonn tú, sos íoslódálacha críochnaithe. Coinníonn comhaid a roinneann tú go sainráite á roinnt.",
   "Sharpen": "Géaraigh",

@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "L'escobilhièr partejat {0} deu èsser un repertòri non-ligam simbolic sul volum de la vidèo, possedit per vos o root, amb lo sticky bit definit.",
   "Shared folders on {0}": "Dossièrs partejats sus {0}",
   "Sharing": "Partatjament",
+  "Sharing & Remote": "Partatjament e accès a distància",
   "Sharing on {0}": "Partatge sus {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Partatjar los mandadís amb d'autres parelhs del temps que Flick es dobèrt. Fins que causissètz, los telecargaments completats s'arrèstan. Los fichièrs que partejatz explicitament contunhan de partejar.",
   "Sharpen": "Afilar",

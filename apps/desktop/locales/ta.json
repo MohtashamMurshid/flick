@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "பகிரப்பட்ட குப்பை {0} என்பது வீடியோவின் வால்யூமில் உள்ள சிம்லிங்க் அல்லாத கோப்பகமாக இருக்க வேண்டும், உங்களுக்குச் சொந்தமானது அல்லது root ஸ்டிக்கி பிட் அமைக்கப்பட்டுள்ளது.",
   "Shared folders on {0}": "{0} இல் பகிரப்பட்ட கோப்புறைகள்",
   "Sharing": "பகிர்தல்",
+  "Sharing & Remote": "பகிர்தல் மற்றும் தொலைநிலை அணுகல்",
   "Sharing on {0}": "{0} இல் பகிர்கிறது",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Flick திறந்திருக்கும் போது மற்ற சக நண்பர்களுடன் பதிவேற்றங்களைப் பகிர்தல். நீங்கள் தேர்வு செய்யும் வரை, முடிக்கப்பட்ட பதிவிறக்கங்கள் இடைநிறுத்தப்படும். நீங்கள் வெளிப்படையாகப் பகிரும் கோப்புகள் தொடர்ந்து பகிரப்படுகின்றன.",
   "Sharpen": "கூர்மைப்படுத்து",

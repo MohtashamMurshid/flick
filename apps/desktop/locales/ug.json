@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "ھەمبەھىر ئەخلەت {0} چوقۇم سىننىڭ ئاۋازىدىكى سىمسىز ئۇلىنىش مۇندەرىجىسى بولۇشى كېرەك ، بۇ سىزنىڭ ياكى يىلتىزىڭىزنىڭ ئىگىدارچىلىقىدا بولۇپ ، يېپىشقاق بىت تەڭشەلگەن.",
   "Shared folders on {0}": "{0} دىكى ئورتاق ھۆججەتلەر",
   "Sharing": "ئورتاقلىشىش",
+  "Sharing & Remote": "ھەمبەھىرلەش ۋە يىراقتىن زىيارەت",
   "Sharing on {0}": "ئورتاقلىشىش {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Flick ئوچۇق ۋاقىتتا باشقا تورداشلارغا يوللاشنى ھەمبەھىرلەش. سىز تاللىغۇچە ، تاماملانغان چۈشۈرۈش توختىتىلىدۇ. ئېنىق ھەمبەھىرلەنگەن ھۆججەتلەر داۋاملىق ھەمبەھىرلەڭ.",
   "Sharpen": "روشەنلەشتۈرۈش",

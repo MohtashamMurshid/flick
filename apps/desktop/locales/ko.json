@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "공유 휴지통 {0}은(는) 고정 비트가 설정된 사용자 또는 루트가 소유한 비디오 볼륨의 비심볼릭 디렉터리여야 합니다.",
   "Shared folders on {0}": "{0}의 공유 폴더",
   "Sharing": "공유 중",
+  "Sharing & Remote": "공유 및 원격 액세스",
   "Sharing on {0}": "{0}에서 공유",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "공유를 켜면 Flick이 열려 있는 동안 다른 피어에 파일을 업로드합니다. 설정을 선택하기 전까지는 완료된 다운로드의 공유가 일시 중지됩니다. 직접 공유한 파일은 계속 공유됩니다.",
   "Sharpen": "선명하게",

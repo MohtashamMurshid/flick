@@ -833,12 +833,19 @@ impl Flick {
             &settings_search,
             window,
             |this, input, event, window, cx| {
-                // Return opens the first setting found.
-                if matches!(event, InputEvent::Submit)
-                    && let Some(&hit) =
-                        settings_nav::search_settings(input.read(cx).value()).first()
-                {
-                    this.open_setting(hit, window, cx);
+                match event {
+                    // Results replace the shortcuts, and with them a
+                    // shortcut that was waiting for its new keys.
+                    InputEvent::Changed => this.capturing = None,
+                    // Return opens the first setting found.
+                    InputEvent::Submit => {
+                        if let Some(&hit) =
+                            settings_nav::search_settings(input.read(cx).value(), &this.store.data)
+                                .first()
+                        {
+                            this.open_setting(hit, window, cx);
+                        }
+                    }
                 }
                 cx.notify();
             },

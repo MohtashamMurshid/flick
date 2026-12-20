@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "शेयर्ड ट्रैश {0} वीडियो के वॉल्यूम पर एक गैर-सिम्लिंक निर्देशिका होनी चाहिए, जिसका स्वामित्व आपके या root के पास, स्टिकी बिट सेट के साथ होना चाहिए।",
   "Shared folders on {0}": "{0} पर साझा किए गए फ़ोल्डर",
   "Sharing": "शेयरिंग",
+  "Sharing & Remote": "शेयरिंग और रिमोट एक्सेस",
   "Sharing on {0}": "{0} पर साझा करना",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Flick खुला होने पर अन्य साथियों के साथ अपलोड साझा करना। जब तक आप नहीं चुनते, पूर्ण डाउनलोड रुक जाते हैं। आपके द्वारा स्पष्ट रूप से साझा की जाने वाली फ़ाइलें साझा होती रहती हैं।",
   "Sharpen": "पैना",

@@ -50,6 +50,29 @@ What changed:
   - Linux and Windows were linted, not run.
   - No screen reader was used.
 
+**After the council's first code review** (GPT Sol, 6/10), on the same day:
+- **Subtitle languages come from OpenSubtitles' own list.** The picker had saved codes OpenSubtitles doesn't search by, such as `ast` for Asturian, `nb` for Norwegian, and `az` for Azerbaijani, for 14 of Flick's languages. It also had no way to add languages Flick isn't translated into, such as Cantonese (`zh-ca`). It now lists the 105 languages from OpenSubtitles' `/infos/languages`, fetched on 2026-12-20, as `flick_fetch::subtitles::LANGUAGES`. Each is shown in its own name when Flick is translated into it, otherwise in English. Codes saved earlier stay as they are, and one OpenSubtitles doesn't list shows as the code.
+- **Tab in an open dropdown** moves through its rows like Down, and Shift-Tab like Up, so focus stays in the list on a row scrolled into view.
+- **Search on the Messages page** shows its results. Before, the field searched but Messages stayed on screen, and Return opened a setting.
+- **A shortcut waiting for its new keys** stops waiting when its page changes or the search replaces it.
+- **The settings search** finds **Share my library on Tailscale** by its name. It skips **Keep this Mac awake while sharing** while sharing is off and the row is hidden.
+- **The field's hint in Settings** is ⌘F (Ctrl+F elsewhere), its own shortcut, not the command center's ⌘K. Clicking it focuses the field.
+- **Library** at the top of the sidebar is a button to assistive technology, not an unselected tab.
+- **The Sharing category is "Sharing & Remote"**, a new string in all 85 catalogs. "Sharing" stays the transfer status it was, which German, French, Italian, Japanese, and others translate as "sharing in progress".
+- **Found while capturing:** the first time a dropdown opened, its list was sized before its button had been measured, and it covered the button. Its current choice wasn't scrolled into view either, because GPUI scrolls by where the list was last drawn. Each dropdown's button now records where it was drawn, and the list scrolls to the current choice again once it has been laid out.
+
+Checks:
+- `cargo fmt --all -- --check` passed.
+- `cargo clippy --locked -p flick -p flick-fetch --features flick/runtime-shaders --all-targets -- -D warnings` passed.
+- `cargo test --locked -p flick -p flick-fetch --features flick/runtime-shaders`: flick 675 passed, 67 ignored; flick-fetch 60 passed, 1 ignored. That includes 5 new tests: language codes are ones OpenSubtitles lists, saved codes' names, the subtitle list's search, settings search that skips hidden rows, and that every listed code is valid and listed once.
+- The running app, with the same temporary driver and throwaway profile as above, macOS dark, 1200×860:
+  - The first opening of Add showed the list under its button. Typing "canton" found Chinese (Cantonese). Typing "ast" and pressing Return added Asturianu, and the profile saved `en, at`.
+  - With Vietnamese as the interface language, the Language list opened on Tiếng Việt, checked, one frame after it was drawn. Tab three times from the search field focused the third row, Shqip, and the list stayed open.
+  - Change on Seek back showed "Press a key…". Clicking Audio, then pressing Q, saved no shortcut (`"shortcuts": {}`), and Seek back still showed ←.
+  - Search on Messages for "exact" showed one result under the heading Search, and Return opened Playback with More playback options unfolded.
+  - The hint read ⌘F. Clicking it focused the field. "tailscale" found Share my library on Tailscale. "awake" found nothing, with sharing off.
+- Not done: Linux and Windows weren't linted or run for this round; CI covers both. No screen reader was used to hear the button role.
+
 ### Settings and app captures for a design review on 2026-12-20
 
 The user asked for a design council on the app's UX, especially how much Settings shows at once. No code changed. These captures were the council's input.

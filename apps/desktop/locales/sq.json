@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Koshi i përbashkët {0} duhet të jetë një drejtori pa lidhje simbolike në vëllimin e videos, në pronësi të jush ose rrënjë, me grupin ngjitës të bitit.",
   "Shared folders on {0}": "Dosjet e ndara në {0}",
   "Sharing": "Ndarja",
+  "Sharing & Remote": "Ndarja dhe qasja në largësi",
   "Sharing on {0}": "Ndarje në {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Ndarja e ngarkimeve me kolegët e tjerë ndërsa Flick është i hapur. Derisa të zgjidhni, shkarkimet e përfunduara ndalojnë. Skedarët që ndani në mënyrë eksplicite vazhdojnë t'i ndani.",
   "Sharpen": "Mpreh",

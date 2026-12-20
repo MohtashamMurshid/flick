@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "共有ゴミ箱 {0} は、スティッキー ビットが設定された、あなたまたは root が所有するビデオのボリューム上の非シンボリックリンク ディレクトリである必要があります。",
   "Shared folders on {0}": "{0} の共有フォルダ",
   "Sharing": "共有中",
+  "Sharing & Remote": "共有とリモートアクセス",
   "Sharing on {0}": "{0} で共有",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "共有を有効にすると、Flick を開いている間、他のピアにファイルをアップロードします。選択するまで、ダウンロード済みのファイルの共有は一時停止します。手動で共有したファイルは引き続き共有します。",
   "Sharpen": "研ぐ",

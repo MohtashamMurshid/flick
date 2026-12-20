@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Համօգտագործվող աղբարկղը {0} պետք է լինի ոչ սիմվոլիկ գրացուցակ տեսանյութի ծավալի վրա, որը պատկանում է ձեզ կամ արմատին, կպչուն բիթերի հավաքածուով։",
   "Shared folders on {0}": "Համօգտագործվող թղթապանակներ {0}-ում",
   "Sharing": "Համօգտագործում",
+  "Sharing & Remote": "Համօգտագործում և հեռակա մուտք",
   "Sharing on {0}": "Համօգտագործում {0}-ում",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Համօգտագործել վերբեռնումները այլ հասակակիցների հետ, քանի դեռ Flick-ը բաց է։ Քանի դեռ չեք ընտրել, ավարտված ներբեռնումները դադարեցվեն։ Ֆայլերը, որոնք դուք բացահայտորեն կիսում եք, շարունակում են համօգտագործվել։",
   "Sharpen": "Սրել",

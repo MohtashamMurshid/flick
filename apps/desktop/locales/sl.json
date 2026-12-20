@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Skupni smetnjak {0} mora biti imenik brez simbolne povezave na nosilcu videoposnetka, v vaši lasti ali v lasti root, z nastavljenim sticky bit.",
   "Shared folders on {0}": "Skupne mape na {0}",
   "Sharing": "Skupna raba",
+  "Sharing & Remote": "Skupna raba in oddaljeni dostop",
   "Sharing on {0}": "Deljenje na {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Skupna raba naloženih datotek z drugimi enakovrednimi uporabniki, medtem ko je Flick odprt. Dokler ne izberete, se dokončani prenosi ustavijo. Datoteke, ki jih izrecno delite, še naprej delite.",
   "Sharpen": "Ostriti",

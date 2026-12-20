@@ -6,7 +6,7 @@ This guide covers everything Flick does, screen by screen. For installation, see
 
 A new Flick, with an empty library and no paired server, opens to setup: four screens, each with Back, Skip, and Next. Skip leaves that screen's settings as they were when you reached it. Each choice is saved as you make it, through the same controls as Settings.
 
-1. **Where are your videos?** *On this Mac* (*On this computer* on Windows and Linux), or *On another machine on my Tailscale network*. Choosing another machine starts a search of your tailnet and lists the Flicks that answer, by name; choose **Pair** beside one and type the six-digit code it shows (see [Finding Flicks and pairing by code](#finding-flicks-and-pairing-by-code)). Or paste the pairing string that Flick shows in **Settings → Sharing → Remote Libraries** there, or that `flick-serve --print-pairing` prints, and choose **Test Connection**. Next is enabled once that server answers. Going on with *On this Mac* unpairs a server that was only tested here.
+1. **Where are your videos?** *On this Mac* (*On this computer* on Windows and Linux), or *On another machine on my Tailscale network*. Choosing another machine starts a search of your tailnet and lists the Flicks that answer, by name; choose **Pair** beside one and type the six-digit code it shows (see [Finding Flicks and pairing by code](#finding-flicks-and-pairing-by-code)). Or paste the pairing string that Flick shows in **Settings → Sharing & Remote → Remote Libraries** there, or that `flick-serve --print-pairing` prints, and choose **Test Connection**. Next is enabled once that server answers. Going on with *On this Mac* unpairs a server that was only tested here.
 2. **Share this library?** The **Share my library on Tailscale** switch, off by default, with the pairing string, Copy, New Token, and **Show Pairing Code** once sharing starts. See [Remote libraries](#remote-libraries).
 3. **Where should downloads go?** This Mac and every paired machine. A machine that is offline, or does not accept downloads, cannot be chosen; the others show their download folder and free space. Below it, **Keep sharing completed downloads?** asks the seeding question with *Keep sharing completed downloads* or *Stop sharing*. Next needs both answers.
 4. **You're set.** One line each for Videos, Share this library, Downloads go to, and After downloading, with **Change** to go back to that screen. **Open Library** finishes setup and shows Home.
@@ -154,7 +154,7 @@ Stream addresses play the same way, as VLC's Open Network Stream: `rtsp://` came
 
 ### Control from a phone
 
-**Settings → Sharing → Remote Control → Control from a phone** serves a remote on port 8080 with a generated password. Open the address it shows in a browser on the same network, or add it to a VLC remote app, which works through VLC's own HTTP interface (any user name, the password). The remote plays, pauses, seeks, changes the volume, speed, tracks, and chapters, and plays from the queue and the library.
+**Settings → Sharing & Remote → Remote Control → Control from a phone** serves a remote on port 8080 with a generated password. Open the address it shows in a browser on the same network, or add it to a VLC remote app, which works through VLC's own HTTP interface (any user name, the password). The remote plays, pauses, seeks, changes the volume, speed, tracks, and chapters, and plays from the queue and the library.
 
 ### Scripts and other programs
 
@@ -182,7 +182,7 @@ Choose torrent files and a destination; completed, verified videos join the libr
 
 **Downloads** shows torrent download and upload rates, verification progress, and Pause All / Resume All. Export exact metainfo with **Export .torrent…**. Removing a transfer keeps its files unless you choose **Remove and Delete Files…** and confirm the listed paths.
 
-Setup's third screen asks whether completed downloads keep sharing; until you answer, the welcome page and Downloads ask too, and completed downloads pause. Change this, and the live torrent bandwidth limits, in **Settings → Sharing → Transfers**. Explicit shares keep sharing regardless of that preference, and all transfers stop when Flick closes. Verified torrent videos save their resume position by infohash and file index, so downloading the same video again into another folder keeps your place.
+Setup's third screen asks whether completed downloads keep sharing; until you answer, the welcome page and Downloads ask too, and completed downloads pause. Change this, and the live torrent bandwidth limits, in **Settings → Sharing & Remote → Transfers**. Explicit shares keep sharing regardless of that preference, and all transfers stop when Flick closes. Verified torrent videos save their resume position by infohash and file index, so downloading the same video again into another folder keeps your place.
 
 To share a file or folder, choose it and copy its magnet link. See [transfer controls](TRANSFERS.md#desktop-transfer-controls) for details, and the [transfer diagnostic](TRANSFERS.md), which uses the same native transfer backend without the desktop.
 
@@ -220,7 +220,7 @@ The features below (finding Flicks, pairing codes, automatic quality, Continue W
 
 Choose **Pair** beside a Flick, type the six-digit code shown on it, and choose **Pair** again. Spaces and dashes in the code are ignored. On success the server is added like a pasted pairing string. A wrong code shows the server's answer, with how many attempts are left; after five wrong codes, or ten minutes, the code closes and the owner must show a new one.
 
-To show a code on the machine that shares, turn on **Share my library on Tailscale** in **Settings → Sharing → Remote Libraries** and choose **Show Pairing Code**. The code appears in large digits with its time left, **Copy**, and **New Code**, which replaces it. With `flick-serve`, run `flick-serve pair-code` while it runs, or start it with `--pair-code`; see [pairing](REMOTE.md#pairing).
+To show a code on the machine that shares, turn on **Share my library on Tailscale** in **Settings → Sharing & Remote → Remote Libraries** and choose **Show Pairing Code**. The code appears in large digits with its time left, **Copy**, and **New Code**, which replaces it. With `flick-serve`, run `flick-serve pair-code` while it runs, or start it with `--pair-code`; see [pairing](REMOTE.md#pairing).
 
 Pasting the full pairing string still works, and is the way to pair a server on another port or one that discovery does not find.
 
@@ -228,7 +228,7 @@ Pasting the full pairing string still works, and is the way to pair a server on 
 
 [flick.mohtasham.dev/watch](https://flick.mohtasham.dev/watch) shows a shared library in any browser, laid out like Flick's library, with Continue Watching, Shows, and Films, and plays its videos with Flick's player controls. The page comes from the website, but the list and the videos come straight from the computer that shares them, over Tailscale. Nothing is uploaded, and the browser's device must be on the same tailnet.
 
-1. On the computer with the videos, open **Settings → Sharing → Remote Libraries**, turn on **Share my library on Tailscale**, then **Allow browsers**. With `flick-serve`, start it with `--web`; see [browsers](REMOTE.md#browsers).
+1. On the computer with the videos, open **Settings → Sharing & Remote → Remote Libraries**, turn on **Share my library on Tailscale**, then **Allow browsers**. With `flick-serve`, start it with `--web`; see [browsers](REMOTE.md#browsers).
 2. Once the row says so, choose **Copy Link** and open the link on the other device; it fills in the computer's name. You can also open flick.mohtasham.dev/watch and type the computer's full Tailscale name, such as `mac-mini.tail1234.ts.net`.
 3. Choose **Show Pairing Code** and type the code on the page.
 
@@ -252,7 +252,7 @@ Before relying on it:
 
 While a remote video plays on a server that offers transcode tiers, Flick watches for buffering. Two stalls within the first minute on a tier, or one stall longer than five seconds at any time, drop it one tier and reload at the current position, with a message on the video such as "Dropped to 720p after buffering twice." A short stall right after a seek is not counted. It never drops below the lowest tier the server offers, and never raises the tier again.
 
-Choosing a tier yourself in **Quality** turns automatic quality off until that video is closed. To turn it off for a server for good, switch off **Automatic quality** under that server in **Settings → Sharing → Remote Libraries**. It is on by default, and does nothing for a server without FFmpeg or for a download that has not finished, since those play only at Original.
+Choosing a tier yourself in **Quality** turns automatic quality off until that video is closed. To turn it off for a server for good, switch off **Automatic quality** under that server in **Settings → Sharing & Remote → Remote Libraries**. It is on by default, and does nothing for a server without FFmpeg or for a download that has not finished, since those play only at Original.
 
 #### Audio tracks in transcodes
 
@@ -272,13 +272,13 @@ A remote video's menu (right-click its card, or Shift+F10) has **Keep on this Ma
 
 ### Wake
 
-A server that told this Flick its hardware addresses while it was online, and has stopped answering, gets a **Wake** button: on its row in **Settings → Sharing → Remote Libraries**, beside its section title in the library, and in its Downloads section. Wake sends a Wake-on-LAN packet and says "Wake packet sent; give it a minute." Then the row updates when the server answers again.
+A server that told this Flick its hardware addresses while it was online, and has stopped answering, gets a **Wake** button: on its row in **Settings → Sharing & Remote → Remote Libraries**, beside its section title in the library, and in its Downloads section. Wake sends a Wake-on-LAN packet and says "Wake packet sent; give it a minute." Then the row updates when the server answers again.
 
 - It works only from the same local network as the sleeping machine. Over Tailscale from elsewhere, the packet cannot reach it.
 - The machine must allow waking for network access, and a Mac on Wi-Fi may not wake from a packet. Ethernet is the reliable case.
 - A server started with `flick-serve --no-wake-info` does not share its addresses, so no Wake button appears for it.
 
-To avoid needing Wake, keep the sharing machine awake. In the desktop app, **Keep this Mac awake while sharing** in **Settings → Sharing → Remote Libraries** (macOS only, on by default) stops idle sleep while the server runs; the display can still sleep. The launchd agent for `flick-serve` does the same with `caffeinate`.
+To avoid needing Wake, keep the sharing machine awake. In the desktop app, **Keep this Mac awake while sharing** in **Settings → Sharing & Remote → Remote Libraries** (macOS only, on by default) stops idle sleep while the server runs; the display can still sleep. The launchd agent for `flick-serve` does the same with `caffeinate`.
 
 ### Notifications
 
@@ -381,7 +381,7 @@ To find out, Flick asks GitHub for the latest release when it opens and every 12
 
 Preferences are saved to `settings.json` in the operating system's per-user application configuration directory. If the file can't be read or parsed, Flick starts with default settings.
 
-Settings takes over the sidebar with its categories: **General**, **Appearance**, **Accessibility**, **Playback**, **Audio**, **Subtitles**, **Sharing**, **Keyboard Shortcuts**, and **Advanced**. **Library** at the top goes back to the page you came from. The toolbar's search field finds a setting by its name or description and opens its category, and Return opens the first one found. Less-used options are folded away under **More styles**, **More playback options**, and **Older and styled subtitle files**, and the options of a feature that is off stay hidden until it is turned on.
+Settings takes over the sidebar with its categories: **General**, **Appearance**, **Accessibility**, **Playback**, **Audio**, **Subtitles**, **Sharing & Remote**, **Keyboard Shortcuts**, and **Advanced**. **Library** at the top goes back to the page you came from. The toolbar's search field finds a setting by its name or description and opens its category, and Return opens the first one found. Less-used options are folded away under **More styles**, **More playback options**, and **Older and styled subtitle files**, and the options of a feature that is off stay hidden until it is turned on.
 
 Besides appearance, playback, subtitles, and sharing, Settings has **Audio** (maximum volume up to 200%, ReplayGain, and Spatial Audio on macOS), **Screenshots** under **Playback**, and **Advanced**: video and audio filters in mpv's syntax, extra mpv options as `name=value` separated by semicolons (put a value that contains one in double quotes), and **Show Log**, which opens `flick.log` and libmpv's `mpv.log`. Each launch starts both logs again and keeps the previous Flick log as `flick.previous.log`.
 

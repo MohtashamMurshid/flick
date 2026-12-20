@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "የተጋራ መጣያ {0} በቪዲዮው መጠን ላይ ያለ ምልክት ያልሆነ ማውጫ፣ በእርስዎ ወይም በስር ባለቤትነት የተያዘ፣ ከተጣበቀ ቢት ስብስብ ጋር መሆን አለበት።",
   "Shared folders on {0}": "በ{0} ላይ የተጋሩ አቃፊዎች",
   "Sharing": "ማጋራት",
+  "Sharing & Remote": "ማጋራት እና የርቀት መዳረሻ",
   "Sharing on {0}": "በ{0} ላይ ማጋራት",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Flick ክፍት ሳለ ማጋራት ፋይሎችን ወደ ሌሎች አቻዎች ይልካል። ምርጫ እስክታደርግ ያለቁ ውርዶች ለአፍታ ይቆማሉ። ለማጋራት የመረጥካቸው ፋይሎች መጋራታቸው ይቀጥላል።",
   "Sharpen": "ስለት",

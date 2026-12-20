@@ -1209,6 +1209,9 @@ impl Flick {
             self.library_ui_state.import_notice_up.set(false);
             // A page opens at its top, not where the last page was scrolled.
             self.scroll_page_to_top();
+            // A shortcut waiting for its new keys stops waiting once its
+            // page is gone.
+            self.capturing = None;
         }
         // Settings' Library button goes back here.
         if !matches!(page, Page::Settings | Page::Shortcuts | Page::Messages) {
@@ -2636,14 +2639,15 @@ impl Flick {
             page.title(),
             name,
             badge,
-            on,
+            Some(on),
             cx,
             move |this, window, cx| this.show_page(page, window, cx),
         )
     }
 
-    /// A sidebar row: an icon, a label, and an optional count, highlighted
-    /// while `on`.
+    /// A sidebar row: an icon, a label, and an optional count. A page's row
+    /// is a tab, `selected` and highlighted while it shows; an action's row,
+    /// with no `selected`, is a button.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn nav_row(
         &self,
@@ -2651,11 +2655,16 @@ impl Flick {
         label: &'static str,
         name: &'static str,
         badge: Option<String>,
-        on: bool,
+        selected: Option<bool>,
         cx: &Context<Self>,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let t = cx.theme();
+        let on = selected == Some(true);
+        let a11y = match selected {
+            Some(on) => A11y::new(id.clone(), A11yRole::Tab, label).selected(on),
+            None => A11y::new(id.clone(), A11yRole::Button, label),
+        };
         let (height, radius, gap, icon_size) = t.spec.nav;
         let (_, ink) = t.sidebar_look(
             self.backdrop.unwrap_or(Backdrop::Opaque),
@@ -2706,9 +2715,7 @@ impl Flick {
                 cx.listener(|this, _, _, _| this.control_pressed = true),
             )
             .a11y_click(
-                A11y::new(id.clone(), A11yRole::Tab, label)
-                    .selected(on)
-                    .help(badge.as_deref().unwrap_or_default())
+                a11y.help(badge.as_deref().unwrap_or_default())
                     .focus(self.control_handle(&id, cx)),
                 cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)),
             )
@@ -3071,9 +3078,7 @@ impl Flick {
             Page::History => self.history_page(cx),
             Page::Downloads => self.downloads_page(cx),
             Page::Network => self.network_page(cx),
-            Page::Settings | Page::Shortcuts if self.settings_searching(cx) => {
-                self.settings_results(cx)
-            }
+            _ if self.settings_searching(cx) => self.settings_results(cx),
             Page::Settings => self.settings_page(cx),
             Page::Shortcuts => self.shortcuts_page(cx),
             Page::Messages => self.messages_page(cx),

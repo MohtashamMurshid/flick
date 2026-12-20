@@ -8,6 +8,7 @@ use super::{
 };
 use crate::i18n::tr;
 use crate::shortcuts::Shortcut;
+use crate::store::Settings;
 use gpui::{AnyElement, FontWeight};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,7 +47,7 @@ impl SettingsSection {
             Self::Playback => tr("Playback"),
             Self::Audio => tr("Audio"),
             Self::Subtitles => tr("Subtitles"),
-            Self::Sharing => tr("Sharing"),
+            Self::Sharing => tr("Sharing & Remote"),
             Self::Shortcuts => tr("Keyboard Shortcuts"),
             Self::Advanced => tr("Advanced"),
         }
@@ -83,8 +84,9 @@ pub(super) struct SettingHit {
 }
 
 /// Every setting the search finds, in the order the categories show them.
-/// Settings that only exist on some systems are listed only there.
-fn settings_index() -> Vec<SettingHit> {
+/// Settings that only exist on some systems are listed only there, and
+/// those shown only while another is on only while it is.
+fn settings_index(settings: &Settings) -> Vec<SettingHit> {
     use SettingsSection::*;
     let hit = |section, title, detail, fold| SettingHit {
         section,
@@ -300,6 +302,12 @@ fn settings_index() -> Vec<SettingHit> {
         ),
         hit(
             Sharing,
+            tr("Share my library on Tailscale"),
+            tr("Other Flicks on your tailnet can play this library at full quality"),
+            None,
+        ),
+        hit(
+            Sharing,
             tr("Add a remote library"),
             tr("Find a Flick on your Tailscale network, or paste its pairing string"),
             None,
@@ -347,7 +355,7 @@ fn settings_index() -> Vec<SettingHit> {
         hit(Advanced, tr("mpv scripts"), "", None),
         hit(Advanced, tr("Control by other programs"), "", None),
     ]);
-    if mac {
+    if mac && settings.remote.serve {
         hits.push(hit(
             Sharing,
             tr("Keep this Mac awake while sharing"),
@@ -365,7 +373,7 @@ fn settings_index() -> Vec<SettingHit> {
 
 /// The settings whose name or description has `query` in it, grouped by
 /// category in sidebar order. Names that start with it come first in each.
-pub(super) fn search_settings(query: &str) -> Vec<SettingHit> {
+pub(super) fn search_settings(query: &str, settings: &Settings) -> Vec<SettingHit> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return Vec::new();
@@ -387,7 +395,7 @@ pub(super) fn search_settings(query: &str) -> Vec<SettingHit> {
             None
         }
     };
-    let mut hits: Vec<(usize, u8, usize, SettingHit)> = settings_index()
+    let mut hits: Vec<(usize, u8, usize, SettingHit)> = settings_index(settings)
         .into_iter()
         .enumerate()
         .filter_map(|(order, hit)| {
@@ -422,15 +430,16 @@ impl Flick {
     /// the toolbar's search lists settings.
     pub(super) fn page_heading(&self, cx: &App) -> &'static str {
         match self.page {
-            Page::Settings | Page::Shortcuts if self.settings_searching(cx) => tr("Search"),
+            _ if self.settings_searching(cx) => tr("Search"),
             Page::Settings => self.settings_section.title(),
             page => page.title(),
         }
     }
 
-    /// Whether the toolbar's search has text, so Settings lists what it finds.
+    /// Whether Settings lists what the toolbar's search finds in place of
+    /// the page: the search has text, on any page of Settings.
     pub(super) fn settings_searching(&self, cx: &App) -> bool {
-        !self.settings_search.read(cx).value().trim().is_empty()
+        self.settings_mode() && !self.settings_search.read(cx).value().trim().is_empty()
     }
 
     pub(super) fn show_settings_section(
@@ -472,7 +481,7 @@ impl Flick {
             tr("Library"),
             "arrow-left",
             None,
-            false,
+            None,
             cx,
             |this, window, cx| this.leave_settings(window, cx),
         );
@@ -483,7 +492,7 @@ impl Flick {
                     section.title(),
                     section.icon(),
                     None,
-                    Some(section) == current,
+                    Some(Some(section) == current),
                     cx,
                     move |this, window, cx| this.show_settings_section(section, window, cx),
                 )
@@ -563,7 +572,7 @@ impl Flick {
     pub(super) fn settings_results(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme().clone();
         let query = self.settings_search.read(cx).value().to_owned();
-        let hits = search_settings(&query);
+        let hits = search_settings(&query, &self.store.data);
         let mut page = v_flex().w_full().max_w(px(760.));
         if hits.is_empty() {
             return page.child(
@@ -656,7 +665,12 @@ fn sideways(chevron: gpui::Svg) -> gpui::Svg {
 
 #[cfg(test)]
 mod tests {
-    use super::{SettingsSection, search_settings};
+    use super::{SettingHit, SettingsSection};
+    use crate::store::Settings;
+
+    fn search_settings(query: &str) -> Vec<SettingHit> {
+        super::search_settings(query, &Settings::default())
+    }
 
     #[test]
     fn the_settings_search_finds_names_descriptions_and_shortcuts() {
@@ -692,6 +706,30 @@ mod tests {
             .map(|hit| hit.title)
             .collect();
         assert_eq!(appearance.first(), Some(&"Color scheme"));
+    }
+
+    #[test]
+    fn the_search_finds_only_rows_that_are_showing() {
+        let titles = |settings: &Settings| -> Vec<&str> {
+            super::search_settings("sharing", settings)
+                .into_iter()
+                .map(|hit| hit.title)
+                .collect()
+        };
+        let mut sharing = Settings::default();
+        sharing.remote.serve = true;
+        assert!(!titles(&Settings::default()).contains(&"Keep this Mac awake while sharing"));
+        assert_eq!(
+            titles(&sharing).contains(&"Keep this Mac awake while sharing"),
+            cfg!(target_os = "macos")
+        );
+        // The switch is found by the name it shows.
+        assert_eq!(
+            search_settings("share my library")
+                .first()
+                .map(|hit| hit.title),
+            Some("Share my library on Tailscale")
+        );
     }
 
     #[test]

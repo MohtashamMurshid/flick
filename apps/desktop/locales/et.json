@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Jagatud prügikast {0} peab olema video köites olev sümboolse lingita kataloog, mis kuulub teile või juurfailile ja mille kleepuv bitt on määratud.",
   "Shared folders on {0}": "Jagatud kaustad saidil {0}",
   "Sharing": "Jagamine",
+  "Sharing & Remote": "Jagamine ja kaugjuurdepääs",
   "Sharing on {0}": "Jagamine saidil {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Üleslaadimiste jagamine teiste kaaslastega, kui Flick on avatud. Kuni valite, peatatakse lõpetatud allalaadimised. Faile, mida otseselt jagate, jagatakse edasi.",
   "Sharpen": "Teravda",

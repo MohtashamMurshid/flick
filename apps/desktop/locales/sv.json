@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Delad papperskorg {0} måste vara en katalog som inte är symbollänk i videons volym, som ägs av dig eller roten, med sticky biten inställd.",
   "Shared folders on {0}": "Delade mappar på {0}",
   "Sharing": "Delning",
+  "Sharing & Remote": "Delning och fjärråtkomst",
   "Sharing on {0}": "Delar på {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Dela laddar upp filer till andra torrent-peers medan Flick är öppet. Färdiga nedladdningar förblir pausade tills du väljer. Filer som du delat själv fortsätter att delas.",
   "Sharpen": "Öka bildens skärpa",

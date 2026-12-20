@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Partekatutako zaborrontzia {0} bideoaren bolumenean esteka ez den direktorio bat izan behar du, zure jabetzakoa edo root, sticky bit ezarrita duena.",
   "Shared folders on {0}": "Karpeta partekatuak {0}",
   "Sharing": "Partekatzea",
+  "Sharing & Remote": "Partekatzea eta urruneko sarbidea",
   "Sharing on {0}": "{0}-n partekatzen",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Kargaketak beste kideekin partekatzea Flick irekita dagoen bitartean. Aukeratzen duzun arte, amaitutako deskargak pausatu egiten dira. Espresuki partekatzen dituzun fitxategiek partekatzen jarraitzen dute.",
   "Sharpen": "Zorroztu",

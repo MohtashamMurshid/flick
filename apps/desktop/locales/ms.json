@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Sampah Dikongsi {0} mestilah direktori bukan pautan sym pada volum video, yang dimiliki oleh anda atau akar, dengan set bit melekit.",
   "Shared folders on {0}": "Folder kongsi di {0}",
   "Sharing": "Perkongsian",
+  "Sharing & Remote": "Perkongsian & Akses Jauh",
   "Sharing on {0}": "Berkongsi pada {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Berkongsi muat naik kepada rakan sebaya lain semasa Flick dibuka. Sehingga anda memilih, muat turun yang telah selesai dijeda. Fail yang anda kongsi secara eksplisit terus berkongsi.",
   "Sharpen": "Tajam",

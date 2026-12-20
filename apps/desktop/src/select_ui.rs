@@ -7,6 +7,7 @@ use super::{
     *,
 };
 use crate::i18n::{Language, tr, trf};
+use flick_fetch::subtitles::LANGUAGES as SUBTITLE_LANGUAGES;
 use gpui::{AnyElement, MouseDownEvent, ScrollHandle, deferred, point};
 
 /// What choosing an option does.
@@ -16,7 +17,8 @@ pub(super) type ChoiceAction = Rc<dyn Fn(&mut Flick, &mut Window, &mut Context<F
 pub(super) enum MenuKind {
     /// The interface language.
     Language,
-    /// A language to add to those subtitles are searched in.
+    /// A language to add to those subtitles are searched in: one of
+    /// OpenSubtitles' languages.
     SubtitleLanguage,
     /// One of a few options, the current one checked.
     Choice {
@@ -35,6 +37,8 @@ impl MenuKind {
 #[derive(Clone, Copy)]
 enum Entry {
     Language(Language),
+    /// An index into OpenSubtitles' languages.
+    Subtitle(usize),
     Choice(usize),
 }
 
@@ -50,6 +54,13 @@ pub(super) struct SettingsMenu {
     filter: Entity<TextInput>,
     scroll: ScrollHandle,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Where each dropdown's button was last drawn, so a list is sized to
+    /// the room under its button in the frame it opens.
+    measured: Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Bounds<Pixels>>>>,
+    /// The row to scroll to once the list has been laid out: GPUI scrolls
+    /// to a row by where the list was last drawn, which a list just opened
+    /// doesn't know yet.
+    scroll_after_layout: Rc<Cell<Option<usize>>>,
 }
 
 impl SettingsMenu {
@@ -77,6 +88,8 @@ impl SettingsMenu {
             filter,
             scroll: ScrollHandle::new(),
             bounds: Rc::new(Cell::new(None)),
+            measured: Rc::default(),
+            scroll_after_layout: Rc::default(),
         }
     }
 
@@ -102,21 +115,50 @@ fn menu_item_id(index: usize) -> ElementId {
     ElementId::from(("settings-menu-item", index))
 }
 
-/// The code OpenSubtitles searches a language by: the tag's language, or
-/// language and region where OpenSubtitles tells them apart.
-pub(super) fn subtitle_code(language: Language) -> String {
-    match language.tag() {
-        "pt-BR" => "pt-br".to_owned(),
-        "pt-PT" => "pt-pt".to_owned(),
-        "zh-Hans" => "zh-cn".to_owned(),
-        "zh-Hant" => "zh-tw".to_owned(),
-        "fil" => "tl".to_owned(),
-        tag => tag
-            .split('-')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase(),
-    }
+/// The OpenSubtitles code for a language Flick is translated into, when
+/// OpenSubtitles has subtitles in it. It names a few by codes of its own,
+/// and tells Portuguese, Chinese, and Spanish apart by region.
+fn subtitle_code(language: Language) -> Option<&'static str> {
+    let code = match language.tag() {
+        "pt-BR" => "pt-br",
+        "pt-PT" => "pt-pt",
+        "zh-Hans" => "zh-cn",
+        "zh-Hant" => "zh-tw",
+        "es-419" => "ea",
+        "fil" => "tl",
+        "ast" => "at",
+        "az" => "az-az",
+        "nb" => "no",
+        tag => tag.split('-').next().unwrap_or_default(),
+    };
+    SUBTITLE_LANGUAGES
+        .iter()
+        .map(|&(known, _)| known)
+        .find(|&known| known == code)
+}
+
+/// What an OpenSubtitles language is called in itself, when Flick is
+/// translated into it.
+fn subtitle_native_name(code: &str) -> Option<&'static str> {
+    Language::ALL
+        .iter()
+        .copied()
+        .filter(|&language| language != Language::System)
+        .find(|&language| subtitle_code(language) == Some(code))
+        .map(Language::label)
+}
+
+/// What a saved code is called: in its own language when Flick knows it,
+/// otherwise in English, or as the code when OpenSubtitles doesn't list it.
+pub(super) fn subtitle_language_name(code: &str) -> String {
+    subtitle_native_name(code)
+        .or_else(|| {
+            SUBTITLE_LANGUAGES
+                .iter()
+                .find(|&&(known, _)| known == code)
+                .map(|&(_, english)| english)
+        })
+        .map_or_else(|| code.to_owned(), str::to_owned)
 }
 
 /// The codes in the saved list, in order, each once.
@@ -131,13 +173,22 @@ pub(super) fn subtitle_codes(saved: &str) -> Vec<String> {
     codes
 }
 
-/// The language a saved code stands for, if Flick knows it.
-pub(super) fn subtitle_language(code: &str) -> Option<Language> {
-    Language::ALL
+/// OpenSubtitles' languages that match `query`, leaving out those already
+/// `chosen`: best match first, then by English name.
+fn subtitle_search(query: &str, chosen: &[String]) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    let mut found: Vec<(u8, String, usize)> = SUBTITLE_LANGUAGES
         .iter()
-        .copied()
-        .filter(|&language| language != Language::System)
-        .find(|&language| subtitle_code(language) == code)
+        .enumerate()
+        .filter(|(_, (code, _))| !chosen.iter().any(|chosen| chosen == code))
+        .filter_map(|(index, &(code, english))| {
+            let native = subtitle_native_name(code).unwrap_or(english);
+            let rank = crate::i18n::rank_language(code, [native, english], &query)?;
+            Some((rank, english.to_lowercase(), index))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(.., index)| index).collect()
 }
 
 impl Flick {
@@ -157,6 +208,8 @@ impl Flick {
         let element_id = ElementId::from(id);
         let open = self.settings_menu.is_open_at(id);
         let bounds = self.settings_menu.bounds.clone();
+        let measured = self.settings_menu.measured.clone();
+        let entity = cx.entity_id();
         let el = button_frame(t, div().id(element_id.clone()), &look)
             .cursor_pointer()
             .on_mouse_down(
@@ -185,14 +238,21 @@ impl Flick {
                     }
                 }),
             )
-            // The open list hangs from where this was laid out.
-            .when(open, |d| {
-                d.child(
-                    canvas(move |rect, _, _| bounds.set(Some(rect)), |_, _, _, _| {})
-                        .absolute()
-                        .size_full(),
+            // The open list hangs from where this was laid out, and is
+            // sized to the room below it, drawn again if this moves.
+            .child(
+                canvas(
+                    move |rect, window, _| {
+                        measured.borrow_mut().insert(id, rect);
+                        if open && bounds.replace(Some(rect)) != Some(rect) {
+                            window.on_next_frame(move |_, cx| cx.notify(entity));
+                        }
+                    },
+                    |_, _, _, _| {},
                 )
-            })
+                .absolute()
+                .size_full(),
+            )
             .child(div().whitespace_nowrap().child(label))
             .child(icon("chevron-down", 14., look.fg));
         self.focusable(el, &element_id, None, t.radius, (0., 0.), cx)
@@ -259,15 +319,13 @@ impl Flick {
         if let Some(index) = current {
             self.settings_menu.scroll.scroll_to_item(index);
         }
+        self.settings_menu.scroll_after_layout.set(current);
         if searchable {
             self.settings_menu.filter.focus_handle(cx).focus(window);
         } else {
             self.control_handle(&menu_item_id(current.unwrap_or(0)), cx)
                 .focus(window);
         }
-        // The list's height comes from where its button is, which is
-        // measured as this frame is drawn; size it again with that.
-        cx.on_next_frame(window, |_, _, cx| cx.notify());
         cx.notify();
     }
 
@@ -293,12 +351,9 @@ impl Flick {
                 .collect(),
             MenuKind::SubtitleLanguage => {
                 let chosen = subtitle_codes(&self.store.data.subtitle_languages);
-                crate::i18n::search(query)
+                subtitle_search(query, &chosen)
                     .into_iter()
-                    .filter(|&language| {
-                        language != Language::System && !chosen.contains(&subtitle_code(language))
-                    })
-                    .map(Entry::Language)
+                    .map(Entry::Subtitle)
                     .collect()
             }
             MenuKind::Choice { options, .. } => (0..options.len()).map(Entry::Choice).collect(),
@@ -329,9 +384,9 @@ impl Flick {
             (Some(MenuKind::Language), Entry::Language(language)) => {
                 self.set_appearance(|a| a.language = language, window, cx);
             }
-            (Some(MenuKind::SubtitleLanguage), Entry::Language(language)) => {
+            (Some(MenuKind::SubtitleLanguage), Entry::Subtitle(index)) => {
                 let mut codes = subtitle_codes(&self.store.data.subtitle_languages);
-                codes.push(subtitle_code(language));
+                codes.push(SUBTITLE_LANGUAGES[index].0.to_owned());
                 self.set_subtitle_languages(codes, cx);
             }
             (Some(MenuKind::Choice { options, .. }), Entry::Choice(index)) => {
@@ -383,7 +438,7 @@ impl Flick {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let (_, kind) = self.settings_menu.open.as_ref()?;
+        let (trigger, kind) = self.settings_menu.open.as_ref()?;
         if !matches!(self.page, Page::Settings | Page::Shortcuts) || self.view != View::Library {
             return None;
         }
@@ -395,10 +450,9 @@ impl Flick {
         let viewport = window.viewport_size();
         // The list fits under its button, and the search field above it,
         // unless the window is too short; then it moves up over the button.
-        let below = self
-            .settings_menu
-            .bounds
-            .get()
+        let button = self.settings_menu.measured.borrow().get(trigger).copied();
+        let below = button
+            .or(self.settings_menu.bounds.get())
             .map_or(f32::from(viewport.height) - 120., |button| {
                 f32::from(viewport.height - button.bottom())
             });
@@ -423,6 +477,16 @@ impl Flick {
                     };
                     let checked = matches!(kind, MenuKind::Language) && language == current;
                     (SharedString::from(language.label()), detail, checked)
+                }
+                (Entry::Subtitle(index), _) => {
+                    let (code, english) = SUBTITLE_LANGUAGES[index];
+                    let label = subtitle_native_name(code).unwrap_or(english);
+                    let detail = if label == english {
+                        String::new()
+                    } else {
+                        english.to_owned()
+                    };
+                    (SharedString::from(label), detail, false)
                 }
                 (Entry::Choice(index), MenuKind::Choice { options, selected }) => (
                     options[index].0.clone(),
@@ -452,7 +516,10 @@ impl Flick {
             .text_size(t.font(t.text_size))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            // Tab and Shift-Tab move through the list as Down and Up do,
+            // so focus stays in it, on a row scrolled into view.
             .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                let shift = e.keystroke.modifiers.shift;
                 let step = match e.keystroke.key.as_str() {
                     "escape" => {
                         cx.stop_propagation();
@@ -461,6 +528,8 @@ impl Flick {
                     }
                     "down" => 1,
                     "up" => -1,
+                    "tab" if shift => -1,
+                    "tab" => 1,
                     _ => return,
                 };
                 cx.stop_propagation();
@@ -473,7 +542,25 @@ impl Flick {
                         .child(self.text_field(&self.settings_menu.filter, cx)),
                 )
             })
-            .child(list);
+            .child(list)
+            .child({
+                // After the list's first layout, scroll to the current
+                // choice again, now that GPUI knows where the list is.
+                let pending = self.settings_menu.scroll_after_layout.clone();
+                let scroll = self.settings_menu.scroll.clone();
+                let entity = cx.entity_id();
+                canvas(
+                    move |_, window, _| {
+                        if let Some(index) = pending.take() {
+                            scroll.scroll_to_item(index);
+                            window.on_next_frame(move |_, cx| cx.notify(entity));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0()
+            });
         let panel = A11y::new("settings-menu", A11yRole::Menu, "").scope(panel);
         let close =
             |this: &mut Self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
@@ -555,7 +642,9 @@ impl Flick {
 
 #[cfg(test)]
 mod tests {
-    use super::{subtitle_code, subtitle_codes, subtitle_language};
+    use super::{
+        SUBTITLE_LANGUAGES, subtitle_code, subtitle_codes, subtitle_language_name, subtitle_search,
+    };
     use crate::i18n::Language;
 
     #[test]
@@ -565,17 +654,52 @@ mod tests {
     }
 
     #[test]
-    fn languages_round_trip_through_opensubtitles_codes() {
-        assert_eq!(subtitle_code(Language::Portuguese), "pt-br");
-        assert_eq!(subtitle_code(Language::ChineseTraditional), "zh-tw");
-        assert_eq!(subtitle_code(Language::Valencian), "ca");
-        assert_eq!(subtitle_language("ja"), Some(Language::Japanese));
+    fn languages_map_to_the_codes_opensubtitles_lists() {
+        assert_eq!(subtitle_code(Language::Portuguese), Some("pt-br"));
+        assert_eq!(subtitle_code(Language::ChineseTraditional), Some("zh-tw"));
+        assert_eq!(subtitle_code(Language::SpanishLatinAmerica), Some("ea"));
+        assert_eq!(subtitle_code(Language::Asturian), Some("at"));
+        assert_eq!(subtitle_code(Language::Azerbaijani), Some("az-az"));
+        assert_eq!(subtitle_code(Language::NorwegianBokmal), Some("no"));
+        assert_eq!(subtitle_code(Language::Valencian), Some("ca"));
+        // OpenSubtitles has no Corsican subtitles to search.
+        assert_eq!(subtitle_code(Language::Corsican), None);
+        for &language in Language::ALL {
+            if let Some(code) = subtitle_code(language) {
+                assert!(SUBTITLE_LANGUAGES.iter().any(|&(known, _)| known == code));
+            }
+        }
+    }
+
+    #[test]
+    fn saved_codes_are_named_in_their_own_language_or_in_english() {
+        assert_eq!(subtitle_language_name("ja"), "日本語");
         assert_eq!(
-            subtitle_language("pt-pt"),
-            Some(Language::PortuguesePortugal)
+            subtitle_language_name("pt-pt"),
+            Language::PortuguesePortugal.label()
         );
         // Catalan comes before Valencian, which shares its code.
-        assert_eq!(subtitle_language("ca"), Some(Language::Catalan));
-        assert_eq!(subtitle_language("xx"), None);
+        assert_eq!(subtitle_language_name("ca"), Language::Catalan.label());
+        // OpenSubtitles has Cantonese; Flick isn't translated into it.
+        assert_eq!(subtitle_language_name("zh-ca"), "Chinese (Cantonese)");
+        assert_eq!(subtitle_language_name("xx"), "xx");
+    }
+
+    #[test]
+    fn the_subtitle_language_list_finds_codes_and_names_and_skips_chosen_ones() {
+        let codes = |query: &str, chosen: &[&str]| -> Vec<&str> {
+            let chosen: Vec<String> = chosen.iter().map(|&code| code.to_owned()).collect();
+            subtitle_search(query, &chosen)
+                .into_iter()
+                .map(|index| SUBTITLE_LANGUAGES[index].0)
+                .collect()
+        };
+        assert_eq!(codes("", &[]).len(), SUBTITLE_LANGUAGES.len());
+        assert_eq!(codes("", &["en"]).len(), SUBTITLE_LANGUAGES.len() - 1);
+        assert_eq!(codes("ja", &[])[0], "ja");
+        assert_eq!(codes("cantonese", &[]), ["zh-ca"]);
+        // By its own name as well as its English one.
+        assert_eq!(codes("deutsch", &[]), ["de"]);
+        assert_eq!(codes("zh", &["zh-cn"]), ["zh-ca", "zh-tw"]);
     }
 }

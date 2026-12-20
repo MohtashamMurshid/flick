@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "A Reciclagem Partilhada {0} deve ser um diretório sem link simbólico no volume do vídeo, da sua propriedade ou root, com o sticky bit definido.",
   "Shared folders on {0}": "Pastas partilhadas em {0}",
   "Sharing": "Compartilhamento",
+  "Sharing & Remote": "Partilha e acesso remoto",
   "Sharing on {0}": "Partilha em {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Partilha de uploads com outros pares enquanto Flick está aberto. Até escolher, os downloads concluídos serão colocados em pausa. Os ficheiros que partilha explicitamente continuam a ser partilhados.",
   "Sharpen": "Afiado",

@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Zdieľaný kôš {0} musí byť adresár nesúvisiaci so symbolickými odkazmi na zväzku videa, ktorý vlastníte vy alebo root, s nastaveným lepivým bitom.",
   "Shared folders on {0}": "Zdieľané priečinky na {0}",
   "Sharing": "Zdieľanie",
+  "Sharing & Remote": "Zdieľanie a vzdialený prístup",
   "Sharing on {0}": "Zdieľanie na {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Zdieľanie nahráva súbory iným torrentovým partnerom, kým je Flick otvorený. Dokončené sťahovanie zostane pozastavené, kým si nevyberiete. Súbory, ktoré ste sami zdieľali, sa budú naďalej zdieľať.",
   "Sharpen": "Zvýšte ostrosť obrazu",

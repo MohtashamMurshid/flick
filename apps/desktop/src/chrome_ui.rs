@@ -1697,15 +1697,23 @@ impl Flick {
             !self.query.is_empty()
         };
         let search_icon = icon("search", 16., t.muted);
-        // The command center's shortcut, shown until the field is used.
+        // Shown until the field is used: the command center's shortcut, or
+        // in Settings the field's own.
         let hint = (!focused && !typed).then(|| {
-            kbd(t, crate::shortcuts::command("k"))
-                .id("search-shortcut")
-                .cursor_pointer()
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_palette(window, cx)),
-                )
-                .flex_none()
+            kbd(
+                t,
+                crate::shortcuts::command(if settings { "f" } else { "k" }),
+            )
+            .id("search-shortcut")
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if settings {
+                    this.focus_search(window, cx);
+                } else {
+                    this.toggle_palette(window, cx);
+                }
+            }))
+            .flex_none()
         });
         let field = div()
             .id("search-field")

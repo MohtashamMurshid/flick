@@ -960,6 +960,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Koplietotajai miskastei {0} ir jābūt direktorijam, kas nav simsaites videoklipa sējumā un kas pieder jums vai saknei, ar iestatītu lipīgo bitu.",
   "Shared folders on {0}": "Koplietotās mapes vietnē {0}",
   "Sharing": "Kopīgošana",
+  "Sharing & Remote": "Kopīgošana un attālā piekļuve",
   "Sharing on {0}": "Kopīgošana pakalpojumā {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Augšupielādes kopīgošana ar citiem vienaudžiem, kamēr Flick ir atvērts. Kamēr neizvēlaties, pabeigtās lejupielādes tiek apturētas. Faili, kurus īpaši kopīgojat, tiek koplietoti.",
   "Sharpen": "Palielināt asumu",
