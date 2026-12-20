@@ -705,6 +705,11 @@ impl Flick {
         self.scroll_page_to_top();
         self.show_settings_section(hit.section, window, cx);
         self.settings_reveal = Some((hit.title, Rc::default()));
+        // A result chosen from the keyboard had focus, and the results are
+        // gone; keys from it would reach no handler. The search field stays.
+        if !self.settings_search.read(cx).focused(window) {
+            self.focus.focus(window);
+        }
     }
 
     /// Builds a Settings page, noting where the row a search result opened

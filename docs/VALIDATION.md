@@ -155,6 +155,15 @@ GPT Sol's fourth round (9/10, no blockers) measured four of the new labels again
   - Brazilian Portuguese and Spanish showed "Compartilhamento" and "Compartir" whole, selected and in semibold.
   - With a video loaded, I searched "s" and scrolled the results 500 px, then opened Media Info and pressed Escape. Back showed Audio from its top with an empty search field.
 
+CodeRabbit then found two more places where focus could be left on something no longer drawn:
+- **A search result chosen from the keyboard** had focus when the results went away. `open_setting` now moves focus to the window, unless focus is in the search field, which stays.
+- **Picture-in-picture restored from the main window's own menu.** In that case `close_pip` runs while GPUI is updating the main window, so focusing and activating it there failed silently. Both now happen in its deferred cleanup.
+
+Checks:
+- fmt and clippy passed; tests: flick 676 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
+- The running app: "exact" in Search settings, Tab twice to the Exact seeking result, Return. Playback opened at Exact seeking, and the next Tab reached Flick's handler, which focused Library.
+- Not done: restoring picture-in-picture from the main window's menu wasn't tried.
+
 ### Settings and app captures for a design review on 2026-12-20
 
 The user asked for a design council on the app's UX, especially how much Settings shows at once. No code changed. These captures were the council's input.
