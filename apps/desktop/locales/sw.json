@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Tupio Lililoshirikiwa {0} lazima liwe saraka isiyo ya ulinganifu kwenye sauti ya video, inayomilikiwa na wewe au mzizi, yenye biti ya kunata.",
   "Shared folders on {0}": "Folda zinazoshirikiwa kwenye {0}",
   "Sharing": "Kushiriki",
-  "Sharing & Remote": "Kushiriki & mbali",
+  "Sharing & Remote": "Kushiriki kwa mbali",
   "Sharing on {0}": "Inashiriki kwenye {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Kushiriki vipakiwa kwa wenzao wengine huku Flick imefunguliwa. Hadi utakapochagua, vipakuliwa vilivyokamilishwa vitasitishwa. Faili unazoshiriki kwa uwazi zinaendelea kushirikiwa.",
   "Sharpen": "Nyoa",

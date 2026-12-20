@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Dijeljeno smeće {0} mora biti direktorij bez simboličke veze na volumenu videozapisa, u vašem vlasništvu ili vlasništvu root, s postavljenim sticky bit.",
   "Shared folders on {0}": "Dijeljene mape na {0}",
   "Sharing": "Dijeljenje",
-  "Sharing & Remote": "Dijeljenje i daljinski",
+  "Sharing & Remote": "Daljinsko dijeljenje",
   "Sharing on {0}": "Dijeljenje na {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "Dijeljenje prijenosa s drugim kolegama dok je Flick otvoren. Dok ne odaberete, dovršena preuzimanja se pauziraju. Datoteke koje izričito podijelite nastavite dijeliti.",
   "Sharpen": "Izoštriti",

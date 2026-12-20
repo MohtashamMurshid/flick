@@ -4222,6 +4222,10 @@ impl Flick {
         }
         self.set_page(page);
         self.search_menu = false;
+        // A dropdown's rows go with it; see `leave_library_for_player`.
+        if self.settings_menu.is_open() {
+            self.focus.focus(window);
+        }
         self.close_menus();
         // A settings search doesn't outlast Settings, and Settings opens
         // without one, however it was left.

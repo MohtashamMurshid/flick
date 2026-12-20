@@ -411,6 +411,13 @@ fn settings_index(settings: &Settings) -> Vec<SettingHit> {
     hits
 }
 
+/// The setting titled `title`, as the search would find it.
+pub(super) fn setting_titled(title: &str, settings: &Settings) -> Option<SettingHit> {
+    settings_index(settings)
+        .into_iter()
+        .find(|hit| hit.title == title)
+}
+
 /// The settings whose name or description has `query` in it, grouped by
 /// category in sidebar order. Names that start with it come first in each.
 pub(super) fn search_settings(query: &str, settings: &Settings) -> Vec<SettingHit> {
@@ -846,6 +853,12 @@ mod tests {
                 .map(|hit| hit.title),
             Some("Share my library on Tailscale")
         );
+    }
+
+    #[test]
+    fn the_player_finds_the_api_key_where_settings_shows_it() {
+        let key = super::setting_titled("OpenSubtitles API key", &Settings::default());
+        assert_eq!(key.map(|hit| hit.section), Some(SettingsSection::Subtitles));
     }
 
     #[test]

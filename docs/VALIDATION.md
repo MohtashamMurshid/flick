@@ -119,7 +119,7 @@ Checks:
   - **The Return guard** is tied to the dropdown it chose from and to Enter. It clears when the window loses focus, so a release that went to another app can't swallow a later Return or Space.
   - **⌘Tab and Ctrl-Tab** pass through an open list.
   - **The subtitle list** also finds a language by Flick's English name, so "brazil" finds Português (Brasil). OpenSubtitles calls it "Portuguese (BR)".
-- **"Sharing & Remote"** was shortened in 56 catalogs. The first translations said "remote access" and were clipped in the sidebar in most languages. The new ones say "Sharing & remote", for example "Partage et à distance", "Compartir y remoto", and "Chia sẻ & từ xa". 23 catalogs are still over 22 characters, kept for accuracy where no shorter wording was certain, such as Greek, Russian, and Ukrainian.
+- **"Sharing & Remote"** was shortened in 56 catalogs. The first translations said "remote access" and were clipped in the sidebar in most languages. The new ones say "Sharing & remote", for example "Partage et à distance", "Compartir y remoto", and "Chia sẻ & từ xa". Round 3 changed several again, below. 23 catalogs are still over 22 characters, kept for accuracy where no shorter wording was certain, such as Greek, Russian, and Ukrainian.
 - **Download limit and Upload limit** were translated identically in Arabic, Azerbaijani, and French, so the two rows couldn't be told apart. They now differ. These strings predate this PR.
 
 Checks:
@@ -135,6 +135,14 @@ Checks:
 **After the council's third round** (GPT Sol 8/10), on the same day. Any route from the library to the player now moves focus to the window, not only when a dropdown was open. With focus in Search settings, Media Info from the menu bar had left focus on the field, which was no longer drawn, so Escape was lost again. These routes are playback, the menu panels, Find Subtitles, the palette's Player action, and the picture-in-picture restore. They also clear a settings search, so the player's Back button doesn't bring back old results.
 - Checks: fmt, clippy, and tests as above passed again: flick 675 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
 - The running app, same setup, with a video loaded: "exact" in Search settings, then Media Info, then one Escape closed Media Info. Back then showed Audio with an empty search field.
+
+Claude Opus's third round (8.5/10) found the same focus problem, plus four smaller ones:
+- **Translations:** 35 catalogs' "Sharing & Remote" read as "Sharing and remotely", so they now say "remote sharing". Examples: "Partage à distance", "Uso compartido remoto", "Condivisione remota", "Chia sẻ từ xa".
+- **`show_page`** moves focus to the window when it closes an open dropdown.
+- **The player's Open Settings** looks up the API key row in the search index (`setting_titled`), so the two can't drift apart.
+- **A new test** checks that the index has that row in Subtitles.
+- Checks: fmt and clippy passed; tests: flick 676 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
+- Not done: the player's Open Settings button itself was never pressed, in any round. It needs a subtitle search in the player with no OpenSubtitles key. The API key row was reached only through the settings search, which uses the same `open_setting`. The new sidebar labels were not captured.
 
 ### Settings and app captures for a design review on 2026-12-20
 

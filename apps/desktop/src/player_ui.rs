@@ -2776,13 +2776,15 @@ impl Flick {
                         cx,
                         // To the key's row, as a search for it would.
                         |this, w, cx| {
-                            let key = super::settings_nav::SettingHit {
-                                section: super::settings_nav::SettingsSection::Subtitles,
-                                title: tr("OpenSubtitles API key"),
-                                detail: "",
-                                fold: None,
-                            };
-                            this.open_setting(key, w, cx)
+                            let title = tr("OpenSubtitles API key");
+                            match super::settings_nav::setting_titled(title, &this.store.data) {
+                                Some(key) => this.open_setting(key, w, cx),
+                                None => this.show_settings_section(
+                                    super::settings_nav::SettingsSection::Subtitles,
+                                    w,
+                                    cx,
+                                ),
+                            }
                         },
                     ));
                 }

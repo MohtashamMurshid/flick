@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "Sharedถังขยะ {0} ต้องเป็นไดเร็กทอรีที่ไม่ใช่ symlink บนวอลุ่มของวิดีโอที่คุณหรือ root เป็นเจ้าของ พร้อมชุด Sticky Bit",
   "Shared folders on {0}": "โฟลเดอร์ที่ใช้ร่วมกันบน {0}",
   "Sharing": "การแชร์",
-  "Sharing & Remote": "การแชร์และระยะไกล",
+  "Sharing & Remote": "การแชร์ระยะไกล",
   "Sharing on {0}": "แบ่งปันบน {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "การแชร์การอัปโหลดไปยังเพื่อนคนอื่นๆ ขณะที่ Flick เปิดอยู่ การดาวน์โหลดที่เสร็จสิ้นแล้วจะหยุดชั่วคราวจนกว่าคุณจะเลือก ไฟล์ที่คุณแชร์อย่างชัดเจนจะแชร์ต่อไป",
   "Sharpen": "ลับคม",

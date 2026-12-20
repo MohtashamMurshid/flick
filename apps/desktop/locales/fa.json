@@ -959,7 +959,7 @@
   "Shared Trash {0} must be a non-symlink directory on the video's volume, owned by you or root, with the sticky bit set.": "حذف‌شده‌های اشتراک‌گذاری شده {0} باید یک فهرست راهنمای غیرپیوندی در حجم ویدیو، متعلق به شما یا ریشه، با مجموعه بیت چسبنده باشد.",
   "Shared folders on {0}": "پوشه های به اشتراک گذاشته شده در {0}",
   "Sharing": "اشتراک گذاری",
-  "Sharing & Remote": "اشتراک‌گذاری و راه دور",
+  "Sharing & Remote": "اشتراک‌گذاری از راه دور",
   "Sharing on {0}": "اشتراک گذاری در {0}",
   "Sharing uploads to other peers while Flick is open. Until you choose, completed downloads pause. Files you explicitly share keep sharing.": "اشتراک گذاری آپلودها با سایر همتایان در حالی که Flick باز است. تا زمانی که انتخاب کنید، بارگیری‌های تکمیل‌شده موقتاً متوقف می‌شوند. فایل هایی که به صراحت به اشتراک می گذارید به اشتراک گذاری ادامه می دهند.",
   "Sharpen": "افزایش وضوح",
