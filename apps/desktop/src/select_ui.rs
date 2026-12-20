@@ -363,6 +363,7 @@ impl Flick {
 
     /// Closes the list and gives focus back to its button.
     pub(super) fn close_settings_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_menu.scroll_after_layout.set(None);
         if let Some((trigger, _)) = self.settings_menu.open.take() {
             self.control_handle(&ElementId::from(trigger), cx)
                 .focus(window);
