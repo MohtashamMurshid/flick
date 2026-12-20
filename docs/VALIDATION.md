@@ -73,6 +73,20 @@ Checks:
   - The hint read ⌘F. Clicking it focused the field. "tailscale" found Share my library on Tailscale. "awake" found nothing, with sharing off.
 - Not done: Linux and Windows weren't linted or run for this round; CI covers both. No screen reader was used to hear the button role.
 
+**After CodeRabbit's review of the PR**, on the same day. Its findings on Messages search, subtitle codes, the subtitle list, and the keep-awake result were already fixed above. The rest:
+- **A search result scrolls to its row.** Settings rows record where they're laid out when they're the one a result opened, and the page scrolls so that row is a quarter of the way down, or as far as the page goes. Shortcuts' rows are found the same way. Before, a result opened its category at the top.
+- **The Return that chose from a dropdown's list** is ignored on key-up however long it's held. Before, the guard lasted one second, so a longer press reopened the list.
+- **A new query** starts its results at the top.
+- **The search finds** the paired-download **Downloads folder** and **Folders others may seed from** while that switch is on.
+- **Bengali:** "No matching languages" and "No matching settings" were reworded as suggested.
+
+Checks:
+- fmt, clippy, and tests as above passed again: flick 675 passed, 67 ignored; flick-fetch 60 passed, 1 ignored. The hidden-row test now also checks the downloads folder.
+- The running app, same setup:
+  - "pitch", then Return, opened Keyboard Shortcuts with Pitch down a semitone near the top. "scaling", then Return, opened Playback with More playback options unfolded and scrolled to its end, where High-quality scaling is. Both scrolled one frame after the page was drawn.
+  - Return on Language, "deu", then Return chose Deutsch and left the list closed, with the restart note. Return again opened the list on Deutsch, checked. The driver releases a key at once, so holding Return wasn't tried.
+  - "s" listed many results; scrolled down 500 px, then typing "e" showed "se"'s results from the top.
+
 ### Settings and app captures for a design review on 2026-12-20
 
 The user asked for a design council on the app's UX, especially how much Settings shows at once. No code changed. These captures were the council's input.

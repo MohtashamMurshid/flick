@@ -529,6 +529,9 @@ pub struct Flick {
     /// The Settings category shown, and Settings' folded parts now open.
     settings_section: settings_nav::SettingsSection,
     settings_folds: HashSet<&'static str>,
+    /// The row a settings search result opened, and where it was laid out,
+    /// until the page has scrolled to it.
+    settings_reveal: Option<(&'static str, chrome_ui::RowBounds)>,
     /// The toolbar's search field in Settings, which finds settings.
     settings_search: Entity<TextInput>,
     /// The library page Settings' Library button goes back to.
@@ -834,9 +837,13 @@ impl Flick {
             window,
             |this, input, event, window, cx| {
                 match event {
-                    // Results replace the shortcuts, and with them a
-                    // shortcut that was waiting for its new keys.
-                    InputEvent::Changed => this.capturing = None,
+                    // New results start at their top. They replace the
+                    // shortcuts, and with them a shortcut that was waiting
+                    // for its new keys.
+                    InputEvent::Changed => {
+                        this.scroll_page_to_top();
+                        this.capturing = None;
+                    }
                     // Return opens the first setting found.
                     InputEvent::Submit => {
                         if let Some(&hit) =
@@ -1048,6 +1055,7 @@ impl Flick {
             settings_menu,
             settings_section: settings_nav::SettingsSection::default(),
             settings_folds: HashSet::new(),
+            settings_reveal: None,
             settings_search,
             library_page: Page::Home,
             search_error: None,
@@ -5402,6 +5410,9 @@ impl Flick {
 
     /// A key let go: the end of a play/pause tap or hold.
     fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "enter" {
+            self.settings_menu.return_released();
+        }
         let release = self.speed_hold.release_key(&event.keystroke.key);
         if release != crate::player_input::Release::Nothing {
             cx.stop_propagation();

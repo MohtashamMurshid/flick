@@ -47,10 +47,11 @@ enum Entry {
 /// laid out this frame.
 pub(super) struct SettingsMenu {
     open: Option<(&'static str, MenuKind)>,
-    /// When Return in the search field last chose a row. Focus is back on
-    /// the dropdown's button by the time that key comes up, and GPUI
-    /// presses a focused button on key-up, which would open it again.
-    submitted: Option<Instant>,
+    /// Whether Return in the search field chose a row and is still down.
+    /// Focus is back on the dropdown's button by the time that key comes
+    /// up, however long it is held, and GPUI presses a focused button on
+    /// key-up, which would open it again.
+    submitted: bool,
     filter: Entity<TextInput>,
     scroll: ScrollHandle,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -74,7 +75,7 @@ impl SettingsMenu {
                 // Return chooses the best match.
                 InputEvent::Submit => {
                     if let Some(&entry) = this.settings_menu_entries(cx).first() {
-                        this.settings_menu.submitted = Some(Instant::now());
+                        this.settings_menu.submitted = true;
                         this.pick_settings_menu(entry, window, cx);
                     }
                 }
@@ -84,7 +85,7 @@ impl SettingsMenu {
         .detach();
         Self {
             open: None,
-            submitted: None,
+            submitted: false,
             filter,
             scroll: ScrollHandle::new(),
             bounds: Rc::new(Cell::new(None)),
@@ -104,6 +105,11 @@ impl SettingsMenu {
 
     pub(super) fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// Return came up somewhere other than the dropdown's button.
+    pub(super) fn return_released(&mut self) {
+        self.submitted = false;
     }
 
     fn is_open_at(&self, trigger: &str) -> bool {
@@ -225,9 +231,8 @@ impl Flick {
                     cx.stop_propagation();
                     // The key-up of the Return that just chose from this
                     // dropdown's list.
-                    let submitted = this.settings_menu.submitted.take();
                     if matches!(event, ClickEvent::Keyboard(_))
-                        && submitted.is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+                        && std::mem::take(&mut this.settings_menu.submitted)
                     {
                         return;
                     }

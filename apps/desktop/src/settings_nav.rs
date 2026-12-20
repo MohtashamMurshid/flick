@@ -322,6 +322,20 @@ fn settings_index(settings: &Settings) -> Vec<SettingHit> {
             tr("Paired Flicks can start torrents, link downloads, and shares on this computer"),
             None,
         ),
+    ]);
+    // The paired-download folders show while that switch is on.
+    if settings.remote.allow_downloads {
+        hits.extend([
+            hit(Sharing, tr("Downloads folder"), "", None),
+            hit(
+                Sharing,
+                tr("Folders others may seed from"),
+                tr("Paired Flicks can share only files inside these folders"),
+                None,
+            ),
+        ]);
+    }
+    hits.extend([
         hit(
             Sharing,
             tr("Keep sharing completed downloads"),
@@ -449,6 +463,7 @@ impl Flick {
         cx: &mut Context<Self>,
     ) {
         self.clear_settings_search(cx);
+        self.settings_reveal = None;
         if section == SettingsSection::Shortcuts {
             self.show_page(Page::Shortcuts, window, cx);
             return;
@@ -649,6 +664,52 @@ impl Flick {
         }
         self.scroll_page_to_top();
         self.show_settings_section(hit.section, window, cx);
+        self.settings_reveal = Some((hit.title, Rc::default()));
+    }
+
+    /// Builds a Settings page, noting where the row a search result opened
+    /// is laid out.
+    pub(super) fn revealing_setting<T>(&self, build: impl FnOnce() -> T) -> T {
+        let target = self
+            .settings_reveal
+            .as_ref()
+            .map(|(title, at)| (SharedString::from(*title), at.clone()));
+        super::chrome_ui::revealing_row(target, build)
+    }
+
+    /// Once the row a search result opened has been laid out, scrolls the
+    /// page so it is a quarter of the way down, then forgets it.
+    pub(super) fn settings_reveal_scroll(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let (_, at) = self.settings_reveal.as_ref()?;
+        let at = at.clone();
+        let scroll = self.page_scroll().clone();
+        let this = cx.weak_entity();
+        Some(
+            canvas(
+                move |_, window, _| {
+                    let Some(row) = at.take() else {
+                        return;
+                    };
+                    let view = scroll.bounds();
+                    let offset = scroll.offset();
+                    let lowest = -scroll.max_offset().height;
+                    let above = view.size.height / 4.;
+                    let y = (offset.y - (row.top() - view.top() - above)).clamp(lowest, px(0.));
+                    scroll.set_offset(gpui::point(offset.x, y));
+                    let this = this.clone();
+                    window.on_next_frame(move |_, cx| {
+                        this.update(cx, |this, cx| {
+                            this.settings_reveal = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0(),
+        )
     }
 }
 
@@ -718,11 +779,19 @@ mod tests {
         };
         let mut sharing = Settings::default();
         sharing.remote.serve = true;
+        sharing.remote.allow_downloads = true;
         assert!(!titles(&Settings::default()).contains(&"Keep this Mac awake while sharing"));
         assert_eq!(
             titles(&sharing).contains(&"Keep this Mac awake while sharing"),
             cfg!(target_os = "macos")
         );
+        let folder = |settings: &Settings| {
+            super::search_settings("downloads folder", settings)
+                .iter()
+                .any(|hit| hit.title == "Downloads folder")
+        };
+        assert!(!folder(&Settings::default()));
+        assert!(folder(&sharing));
         // The switch is found by the name it shows.
         assert_eq!(
             search_settings("share my library")

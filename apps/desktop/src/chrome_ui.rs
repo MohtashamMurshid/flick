@@ -2445,6 +2445,27 @@ pub(super) fn group(t: &Theme, rows: Vec<AnyElement>) -> Div {
     list
 }
 
+/// Where a row was laid out.
+pub(super) type RowBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+thread_local! {
+    /// While a page is built, the title of the row to bring into view and
+    /// where to record its bounds.
+    static REVEAL: RefCell<Option<(SharedString, RowBounds)>> = const { RefCell::new(None) };
+}
+
+/// Builds a page with the row titled `title`, if any, recording where it
+/// is laid out in `at`.
+pub(super) fn revealing_row<T>(
+    target: Option<(SharedString, RowBounds)>,
+    build: impl FnOnce() -> T,
+) -> T {
+    REVEAL.set(target);
+    let built = build();
+    REVEAL.set(None);
+    built
+}
+
 /// A row in a grouped list. Windows settings cards also show an icon.
 pub(super) fn row(
     t: &Theme,
@@ -2462,12 +2483,25 @@ pub(super) fn row(
         Style::PostHog => (Some(FontWeight::SEMIBOLD), 13.),
     };
     let title = title.into();
+    let revealed = REVEAL.with_borrow(|reveal| {
+        reveal
+            .as_ref()
+            .filter(|(target, _)| *target == title)
+            .map(|(_, at)| at.clone())
+    });
     h_flex()
         .w_full()
         .gap_3()
         .px(px(x))
         .py(px(y))
         .min_h(px(min_height))
+        .when_some(revealed, |d, at| {
+            d.relative().child(
+                canvas(move |rect, _, _| at.set(Some(rect)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+        })
         .when_some(
             icon_name.filter(|_| t.style == Style::Windows),
             |d, name| d.child(icon(name, 20., t.text)),

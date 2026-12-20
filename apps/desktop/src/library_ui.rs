@@ -1210,14 +1210,19 @@ impl Flick {
             // A page opens at its top, not where the last page was scrolled.
             self.scroll_page_to_top();
             // A shortcut waiting for its new keys stops waiting once its
-            // page is gone.
+            // page is gone, as does a row waiting to be scrolled to.
             self.capturing = None;
+            self.settings_reveal = None;
         }
         // Settings' Library button goes back here.
         if !matches!(page, Page::Settings | Page::Shortcuts | Page::Messages) {
             self.library_page = page;
         }
         change_page(&mut self.page, &mut self.import, page);
+    }
+
+    pub(super) fn page_scroll(&self) -> &ScrollHandle {
+        &self.library_ui_state.page_scroll
     }
 
     pub(super) fn scroll_page_to_top(&self) {
@@ -3079,11 +3084,13 @@ impl Flick {
             Page::Downloads => self.downloads_page(cx),
             Page::Network => self.network_page(cx),
             _ if self.settings_searching(cx) => self.settings_results(cx),
-            Page::Settings => self.settings_page(cx),
-            Page::Shortcuts => self.shortcuts_page(cx),
+            Page::Settings => self.revealing_setting(|| self.settings_page(cx)),
+            Page::Shortcuts => self.revealing_setting(|| self.shortcuts_page(cx)),
             Page::Messages => self.messages_page(cx),
         };
-        body = body.child(page.when(!virtual_page, |d| d.flex_none()));
+        body = body
+            .child(page.when(!virtual_page, |d| d.flex_none()))
+            .children(self.settings_reveal_scroll(cx));
         let body = if virtual_page {
             body.into_any_element()
         } else {
