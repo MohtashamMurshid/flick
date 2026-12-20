@@ -6,6 +6,63 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Settings in categories, with search and dropdowns, on 2026-12-20
+
+The user asked for the design council's mockup to be built: Settings split into categories in the sidebar, settings search in the toolbar, a searchable language dropdown instead of 87 buttons, dropdowns for long choices, folded-away options, a subtitle preview, and subtitle search languages as chips.
+
+What changed:
+- **Settings mode** (`settings_nav.rs`): on Settings, Keyboard Shortcuts, and Messages, the sidebar lists **Library** (back to the last library page) and nine categories. The library sidebar no longer has Keyboard Shortcuts at its foot. In Settings the toolbar's field searches every setting by name or description, plus the player's shortcuts. Its results are grouped by category, and choosing one opens that category and unfolds its part. The heading reads Search while results show.
+- **Dropdowns** (`select_ui.rs`): one dropdown at a time, under its button, inside the window. The language lists search by the language's own name, its English name (a new column in `i18n.rs`), or its tag. Arrow keys, Return, and Escape work, focus goes back to the button, and a press outside only closes the list. Output channels, Player controls, Outline, and the overlay corners use dropdowns.
+- **Categories** (`settings_ui.rs`): the company styles are under **More styles**. Exact seeking, the macOS engine, scaling, and keys from any app are under **More playback options**. Restyle and text encoding are under **Older and styled subtitle files**. The Equalizer row and the repeated paired-downloads heading are gone. The paired-download folders, the keep-awake and pairing rows, and Text position show only while their feature is on or has text. Subtitles has a live preview. The player's shortcuts are grouped under five headings.
+- **Strings:** 8 new ones in all 85 catalogs. 6 strings no longer used were removed.
+- **Pages open at their top:** `set_page` resets `page_scroll` when the page changes.
+
+**Why rows were cut off:** I put the 87-button language wall back in a temporary build, with the window 520 px tall. The page's scroll range came out about 95 px short, so the end of the page was cut off and couldn't be reached. The wall's wrapped height was measured short. With the wall gone, every category scrolls to its end at 1200×860, and so does Appearance at 760×500, whose style tiles wrap.
+
+**Checks** (Mac mini, macOS 27.2):
+- `cargo fmt --all -- --check` passed.
+- `cargo clippy --locked -p flick --features runtime-shaders --all-targets -- -D warnings` passed.
+- The same clippy run passed for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`, with stand-in C tools, so it type-checks only.
+- `cargo test --locked -p flick --features runtime-shaders`: 672 passed, 67 ignored. That includes 7 new tests: language search, the language list's order, subtitle language codes, and the settings search's matches, order, and folds. The catalog check passed with the new strings.
+
+**The running app:** a `runtime-shaders` debug build with a temporary, uncommitted driver in `ui.rs` and `library_ui.rs` (removed; `git diff` has none of it). Throwaway profile, Homebrew libmpv 0.42.0, screen locked.
+- **Windows and styles:** 1200×860 and 760×500, in macOS dark and light, Windows light and dark, GNOME, Cloudflare, Vercel, Linear, and PostHog.
+- **Real input, synthesized as AppKit events and handled by Flick's own code:**
+  - Keys: Return, Escape, the arrow keys, Space, and typed text, into the language list, the subtitle language list, Output channels, Player controls, and the settings search.
+  - Mouse: clicks on the Language button, on a row of its list (Aragonés, saved as `an`), outside the list (on Light, which stayed off), on Output channels and its Mono row (saved as `mono`), and on **Library**.
+- **Stand-ins:**
+  - `show_settings_section`, which the sidebar rows call, chose categories.
+  - Inserting into `settings_folds` opened folds; clicking the fold's heading does the same.
+  - Focusing a control's handle stood in for pressing Tab to reach it.
+  - `focus_search`, which ⌘F calls, focused the search field.
+  - Setting the page's scroll offset scrolled.
+- **Seen:**
+  - Every category.
+  - The language list filtered by "ja", "port", "deu", and "日本", with the current choice checked and scrolled into view. The restart note appears only after a change.
+  - Return in the search field chooses and doesn't reopen the list (an earlier build reopened it on the key-up).
+  - The list sits under its button at 760×500.
+  - Search results for "sub", "exact", and "limit". Return opened Playback with More playback options unfolded.
+  - Chips after adding Português (Brasil).
+  - The paired-download folders appear once that switch is on.
+  - No company style shows the old Settings description.
+- **Not done:**
+  - No person clicked. Motion is seen only as stills.
+  - Linux and Windows were linted, not run.
+  - No screen reader was used.
+
+### Settings and app captures for a design review on 2026-12-20
+
+The user asked for a design council on the app's UX, especially how much Settings shows at once. No code changed. These captures were the council's input.
+
+- **Build:** `cargo build --locked --features runtime-shaders --bin flick` (debug) of `df80a34`, with a temporary, uncommitted screenshot driver in `ui.rs` and `library_ui.rs`. The driver was removed afterwards (`git diff` is empty).
+- **Run:** Mac mini, macOS 27.2, screen locked. Throwaway profile in `/tmp`, macOS style, dark scheme, two library videos from `~/Movies/flick-test`, Homebrew's libmpv 0.42.0, `FLICK_AUDIO=null`. Windows of 1200×860 and 760×500.
+- **Driver stand-ins for clicks:** `show_page` for the sidebar items, `page_scroll.set_offset` for scrolling, `open` with `Origin::Pointer` for opening a video, and `property("pause", "yes")` for pausing.
+- **Seen:**
+  - Settings is one page about 4,800 px tall (scroll range 3,936 px at 1200×860). The language picker's 87 buttons (System plus 86 languages) fill the first screen at 760×500.
+  - The last row of the Playback group ("Player controls") and of the Subtitles group ("Subtitle languages") is clipped: the description is hidden and the control is cut in half.
+  - After Settings was scrolled, `show_page` opened Keyboard Shortcuts at the bottom, because nothing resets `page_scroll` on a page change.
+- **Not done:** no real clicks or typing. The captures show stills only, not motion or how the pages feel in use. Only the macOS style was captured.
+
 ### Watching the library at flick.mohtasham.dev/watch on 2026-12-10
 
 Requested by the user after the entry below: a good-looking player, and "I should be able to just open a page at the domain like flick.mohtasham.dev/watch and see my library, maybe the same UI as the app". They left the sign-in method open, so the page pairs with the six-digit code another Flick uses.
