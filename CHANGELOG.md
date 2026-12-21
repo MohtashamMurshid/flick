@@ -2,6 +2,33 @@
 
 Every release of Flick, newest first. Each section is written from the changesets merged since the release before it; [Releasing](docs/RELEASING.md) explains how.
 
+## 0.1.5 (2026-12-21)
+
+### Features
+
+#### The macOS style looks like Raycast
+
+The macOS style now follows Raycast's design. In dark mode it uses Raycast Dark's colors: the page and toolbar are one near-black surface (`#171717`), the sidebar glass is dimmed, and cards, buttons, borders, and text fields use white at Raycast's opacities.
+
+In both light and dark mode:
+- The interface is set in Inter.
+- Buttons are 32 px with 8 px corners.
+- Sidebar rows are taller.
+- Hovered rows are tinted half as much as the current one.
+- Section headings are small and gray.
+- Shortcut hints show one outlined box per key.
+- Menus, dialogs, and tooltips have Raycast's outline and soft layered shadow.
+- Hovering a video draws a ring around its poster instead of dimming it.
+- Hairlines separate the toolbar and the sidebar.
+- The keyboard focus ring is neutral gray.
+- Resolution badges are pills.
+
+The other styles are unchanged.
+
+#### Settings opens in categories, with a searchable language list
+
+Settings now takes over the sidebar with its categories (General, Appearance, Accessibility, Playback, Audio, Subtitles, Sharing & Remote, Keyboard Shortcuts, and Advanced) instead of one long page, and the toolbar's search finds any setting by name. Language is a dropdown you can search by the language's own name, its English name, or its code, in place of 86 buttons. Long choices are dropdowns, less-used options are folded away, Subtitles shows a live preview, and subtitle search languages are added from OpenSubtitles' own list of languages. Pages now open at their top instead of where the last one was scrolled.
+
 ## 0.1.4 (2026-12-10)
 
 ### Features
