@@ -1415,15 +1415,19 @@ impl Flick {
 
 /// A small label in a poster's top corner; place it with `.left` or `.right`.
 pub(super) fn corner_badge(t: &Theme, text: impl Into<SharedString>) -> Div {
+    // Raycast's badges are pills in 11 px medium text.
+    let mac = t.style == Style::Mac;
     div()
         .absolute()
         .top(px(6.))
         .px_1p5()
-        .rounded(px(4.))
+        .when(mac, |d| d.rounded_full().font_weight(FontWeight::MEDIUM))
+        .when(!mac, |d| {
+            d.rounded(px(4.)).font_weight(FontWeight::SEMIBOLD)
+        })
         .bg(rgba(0x000000b3))
         .text_color(rgb(0xffffff))
-        .text_size(t.font(10.5))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(t.font(if mac { 11. } else { 10.5 }))
         .child(text.into())
 }
 

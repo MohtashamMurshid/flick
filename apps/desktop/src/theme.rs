@@ -235,6 +235,25 @@ fn finite_clamp(value: f32, (min, max): (f32, f32), fallback: f32) -> f32 {
 /// standard controls, a grouped SwiftUI form, and an `NSMenu`. Desktop
 /// tinting warmed its grays, and those grays are neutral here.
 ///
+/// In dark mode the macOS style is darker than AppKit, like Raycast's
+/// default "Raycast Dark" theme. Its values come from the stylesheets
+/// bundled in Raycast 2.18.1, read on 2026-12-21. Raycast covers the window
+/// material with 40% of its black theme background (`--color-window-bg`).
+/// Its sidebar glass gets 30% black instead, with a hairline on its edge.
+/// Every other fill is white at a fixed opacity over that dark window.
+///
+/// In both modes the macOS style takes Raycast's other choices from the
+/// same stylesheets:
+/// - Type: Inter, in weights 400 to 600, at its 18, 13, and 11 px sizes.
+/// - Corners: 8 px on controls and 12 px on cards and panels.
+/// - Controls: 32 px buttons and rows that are tinted 5% of the text color
+///   on hover and 10% when current.
+/// - Focus: a neutral ring, 30% of the text color.
+/// - Panels: an outline 20% of the text color under a soft, layered shadow.
+/// - Shortcuts: one outlined box per key.
+/// - Grid tiles: a ring on hover instead of a dimmed overlay.
+/// - The toolbar: a hairline under it.
+///
 /// The company styles come from each company's published sources, read on
 /// 2026-11-29:
 /// - Cloudflare: Kumo, Cloudflare's component library (github.com/cloudflare/kumo):
@@ -433,6 +452,9 @@ pub fn system_reduce_transparency() -> bool {
 /// keeps the result from passing the tone, then 5% of the desktop's tint.
 /// An inactive window draws the fill opaque instead.
 ///
+/// In dark mode Flick then covers the material with black, as Raycast
+/// covers its sidebar glass (see [`Style`]).
+///
 /// The window gets the blur from AppKit (`window_ext::set_backdrop`), and
 /// Flick paints [`SidebarMaterial::tint`] over it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -441,10 +463,13 @@ pub struct SidebarMaterial {
     pub tone: Rgba,
     /// The tone is a lighten blend (dark mode), else a darken blend.
     pub lighten: bool,
+    /// The opacity of black over the material.
+    pub dim: f32,
 }
 
 impl SidebarMaterial {
-    /// Dark mode: 80% `#282828`, never darker than `#242424`.
+    /// Dark mode: 80% `#282828`, never darker than `#242424`, under
+    /// Raycast's 30% black.
     pub const DARK: Self = Self {
         fill: Rgba {
             r: 0.1569,
@@ -459,6 +484,7 @@ impl SidebarMaterial {
             a: 1.,
         },
         lighten: true,
+        dim: 0.3,
     };
     /// Light mode: 84% `#f6f6f6`, never lighter than `#e9e9e9`.
     pub const LIGHT: Self = Self {
@@ -475,6 +501,7 @@ impl SidebarMaterial {
             a: 1.,
         },
         lighten: false,
+        dim: 0.,
     };
 
     pub fn of(dark: bool) -> Self {
@@ -486,11 +513,12 @@ impl SidebarMaterial {
     pub fn over(&self, backdrop: Rgba) -> Rgba {
         let filled = composite(self.fill, backdrop);
         let blend = |c: f32, tone: f32| {
-            if self.lighten {
+            let c = if self.lighten {
                 c.max(tone)
             } else {
                 c.min(tone)
-            }
+            };
+            c * (1. - self.dim)
         };
         Rgba {
             r: blend(filled.r, self.tone.r),
@@ -675,7 +703,6 @@ pub fn accents() -> [(&'static str, u32); 8] {
 
 /// Interface fonts available on this machine for each style.
 pub struct Fonts {
-    mac: SharedString,
     windows: SharedString,
     gnome: SharedString,
     /// PostHog's RoundHog when installed, else the next font in PostHog's
@@ -692,7 +719,6 @@ impl Fonts {
     /// Fonts for tests that build themes without a window.
     pub fn for_tests() -> Self {
         Self {
-            mac: "Inter".into(),
             windows: "Inter".into(),
             gnome: "Inter".into(),
             posthog: "Inter".into(),
@@ -702,7 +728,8 @@ impl Fonts {
 }
 
 impl Fonts {
-    /// Native styles use the platform UI font. Other styles use the closest
+    /// The Windows and GNOME styles use the platform UI font, and the macOS
+    /// style uses Inter, as Raycast does. Other styles use the closest
     /// installed family and fall back to the bundled Inter.
     pub fn detect(cx: &App) -> Self {
         let names = cx
@@ -730,7 +757,6 @@ impl Fonts {
         .find(|family| names.contains(**family))
         .map_or_else(|| "Geist Mono".into(), |family| (*family).to_owned().into());
         Self {
-            mac: pick(cfg!(target_os = "macos"), &["SF Pro Text", "SF Pro"]),
             windows: pick(
                 cfg!(target_os = "windows"),
                 &["Segoe UI Variable Text", "Segoe UI"],
@@ -749,7 +775,8 @@ impl Fonts {
     fn for_style(&self, style: Style) -> (SharedString, SharedString) {
         let mono = self.mono.clone();
         match style {
-            Style::Mac => (self.mac.clone(), mono),
+            // Raycast sets InterVariable on macOS too; Flick bundles Inter.
+            Style::Mac => ("Inter".into(), mono),
             Style::Windows => (self.windows.clone(), mono),
             Style::Gnome => (self.gnome.clone(), mono),
             // Kumo's documentation and Linear set Inter, which Flick bundles.
@@ -789,20 +816,26 @@ pub struct Spec {
 impl Spec {
     pub fn of(style: Style) -> Self {
         match style {
-            // macOS 27: 24 pt regular controls with 6 pt corners, a 54x24
-            // switch (its 32x20 capsule knob is in `switch_look`), 16 pt
-            // checkboxes, 24 pt sidebar rows inset 10 pt, grouped-form rows
-            // 10 pt in from the edge, and 14 pt menu corners. The toolbar
-            // search field is a 38 pt glass capsule.
+            // Raycast on macOS 27:
+            // - 32 px medium buttons with 8 px corners
+            // - Raycast's large switch, which matches macOS 27's 54x24 with a
+            //   32x20 capsule knob (in `switch_look`)
+            // - 14 px checkboxes
+            // - 28 px sidebar rows with 8 px corners and a 10 px gap before
+            //   the label
+            // - form rows 16 px in from the edge
+            // - 12 px panel corners
+            // The toolbar search field stays a 38 pt glass capsule beside
+            // macOS 27's toolbar capsules.
             Style::Mac => Self {
-                button: (24., 12.),
+                button: (32., 12.),
                 icon_button: 28.,
                 field: 38.,
                 switch: (54., 24., 20.),
-                checkbox: (16., 5.),
-                nav: (24., 8., 8., 16.),
-                row: (10., 8., 38.),
-                menu_radius: 14.,
+                checkbox: (14., 4.),
+                nav: (28., 8., 10., 16.),
+                row: (16., 10., 44.),
+                menu_radius: 12.,
                 page_title: 0.,
             },
             Style::Windows => Self {
@@ -1086,26 +1119,30 @@ impl Theme {
 
     fn platform(style: Style, dark: bool) -> Self {
         let mut theme = match (style, dark) {
-            // macOS 27, measured (see `Style`). In dark mode the uniform
-            // toolbar is a step lighter than the page and the edge-to-edge
-            // sidebar sits between them. In light mode both the toolbar and
-            // the page are white.
+            // Dark mode follows Raycast Dark (see `Style`). The toolbar and
+            // the page are one surface, as Raycast's search bar and list
+            // are. The accent stays the system blue, because Raycast's own
+            // accent also follows the system's.
             (Style::Mac, true) => Self {
-                window: rgb(0x232323),
-                chrome: rgb(0x2b2b2b),
-                sidebar: rgb(0x282828),
-                surface: rgba(0xffffff09),
-                popover: rgb(0x2c2c2c),
-                control: rgba(0xffffff14),
-                control_hover: rgba(0xffffff1f),
-                selection: rgba(0xffffff12),
-                border: rgba(0xffffff14),
-                text: rgb(0xf5f5f7),
-                muted: rgb(0x98989f),
+                // 40% black over Raycast's `#262626` window base.
+                window: rgb(0x171717),
+                chrome: rgb(0x171717),
+                // An inactive window's sidebar: white 5% over the window.
+                sidebar: rgb(0x232323),
+                surface: rgba(0xffffff0d),       // fg-5, Raycast's cards
+                popover: rgb(0x1e1e1e),          // Raycast's dark overlay panel
+                control: rgba(0xffffff1a),       // fg-10, --color-surface-control
+                control_hover: rgba(0xffffff26), // a step toward fg-20
+                selection: rgba(0xffffff1a),     // fg-10, list selection
+                border: rgba(0xffffff1a),        // fg-10, --color-border-separator
+                text: rgb(0xffffff),             // Raycast Dark's foreground
+                muted: rgb(0xa2a2a2),            // fg-60 over the window
                 accent: rgb(0x0a84ff),
                 on_accent: rgb(0xffffff),
                 ..Self::base(style, dark)
             },
+            // macOS 27, measured (see `Style`). Both the toolbar and the
+            // page are white.
             (Style::Mac, false) => Self {
                 window: rgb(0xffffff),
                 chrome: rgb(0xffffff),
@@ -1189,9 +1226,11 @@ impl Theme {
             _ => return Self::company(style, dark),
         };
         theme.inset = match (style, dark) {
+            // Raycast's switches are fg-20 when off, and its slider tracks
+            // and checkboxes follow them.
+            (Style::Mac, true) => rgba(0xffffff33),
             // macOS 27's slider tracks, switches when off, and checkboxes
             // are a step darker than its buttons.
-            (Style::Mac, true) => rgba(0xffffff18),
             (Style::Mac, false) => rgba(0x0000001a),
             _ => theme.control,
         };
@@ -1442,10 +1481,19 @@ impl Theme {
             self.accent = ensure_contrast(self.accent, &[self.on_accent], text);
         }
         // Fluent draws a high-contrast primary-color focus visual. Geist's
-        // ring is always blue (blue-700, or blue-900 in dark mode). The other
+        // ring is always blue (blue-700, or blue-900 in dark mode). Raycast's
+        // is neutral, 30% of the text color, raised here to 3:1. The other
         // styles, Kumo's `ring-kumo-brand` among them, tint it with the accent.
         self.focus_ring = match self.style {
             Style::Windows => self.text,
+            Style::Mac => ensure_contrast(
+                Rgba {
+                    a: 0.3,
+                    ..self.text
+                },
+                &backgrounds,
+                GRAPHIC_CONTRAST,
+            ),
             Style::Vercel => ensure_contrast(
                 rgb(if self.dark { 0x52a8ff } else { 0x0072f5 }),
                 &backgrounds,
@@ -1487,9 +1535,10 @@ impl Theme {
 
     fn base(style: Style, dark: bool) -> Self {
         let (radius, card_radius, window_radius, titlebar_height, sidebar_width) = match style {
-            // macOS 27: 6 pt control corners, 12 pt grouped forms, and the
-            // 20 pt window corners every app shares.
-            Style::Mac => (6., 12., 20., 52., 208.),
+            // Raycast on macOS: 8 px control corners and 12 px cards (its
+            // radius levels 2 and 3), and the 20 pt window corners every
+            // macOS 27 app shares.
+            Style::Mac => (8., 12., 20., 52., 208.),
             Style::Windows => (4., 8., 8., 40., 232.),
             Style::Gnome => (6., 12., 12., 46., 220.),
             // Kumo: rounded-lg controls and cards, a 48 px breadcrumb bar,
@@ -1568,6 +1617,34 @@ impl Theme {
         Rgba {
             a: alpha,
             ..self.accent
+        }
+    }
+
+    /// A list row or sidebar row under the pointer. Raycast tints it half
+    /// as much as the current row (5% and 10% of the text color). The other
+    /// styles hover with their selection color.
+    pub fn row_hover(&self) -> Rgba {
+        if self.style == Style::Mac && !self.high_contrast {
+            Rgba {
+                a: 0.05,
+                ..self.text
+            }
+        } else {
+            self.selection
+        }
+    }
+
+    /// The outline of a menu, dialog, or tooltip. Raycast's panels have a
+    /// 1 px inset ring at 20% of the text color (`--shadow-panel-border`).
+    /// High contrast keeps the raised border.
+    pub fn panel_edge(&self) -> Rgba {
+        if self.style == Style::Mac && !self.high_contrast {
+            Rgba {
+                a: 0.2,
+                ..self.text
+            }
+        } else {
+            self.border
         }
     }
 }
@@ -1782,7 +1859,6 @@ mod tests {
 
     fn test_fonts() -> Fonts {
         Fonts {
-            mac: "Inter".into(),
             windows: "Inter".into(),
             gnome: "Inter".into(),
             posthog: "Inter".into(),
@@ -1889,9 +1965,9 @@ mod tests {
         assert!(Style::Cloudflare.sentence_case() && !Style::Linear.sentence_case());
     }
 
-    /// The macOS style uses the sizes measured on macOS 27. Windows and
-    /// GNOME keep the sizes their controls used before they moved into
-    /// [`Spec`].
+    /// The macOS style uses Raycast's sizes, with macOS 27's switch and
+    /// window corners. Windows and GNOME keep the sizes their controls used
+    /// before they moved into [`Spec`].
     #[test]
     fn platform_specs_are_unchanged() {
         let mac = Spec::of(Style::Mac);
@@ -1904,17 +1980,17 @@ mod tests {
                 mac.menu_radius
             ),
             (
-                (24., 12.),
+                (32., 12.),
                 (54., 24., 20.),
-                (24., 8., 8., 16.),
-                (16., 5.),
-                14.
+                (28., 8., 10., 16.),
+                (14., 4.),
+                12.
             )
         );
         let mac = Theme::new(Style::Mac, false, None, &test_fonts());
         assert_eq!(
             (mac.radius, mac.card_radius, mac.window_radius),
-            (6., 12., 20.)
+            (8., 12., 20.)
         );
         let windows = Spec::of(Style::Windows);
         assert_eq!(
@@ -2013,7 +2089,8 @@ mod tests {
     }
 
     /// Reduce transparency, high contrast, the player, onboarding, and an
-    /// inactive window all get the opaque sidebar measured on macOS 27.
+    /// inactive window all get the opaque sidebar: macOS 27's in light
+    /// mode, Raycast's in dark mode.
     #[test]
     fn glass_falls_back_to_the_opaque_sidebar() {
         let fonts = test_fonts();
@@ -2031,7 +2108,7 @@ mod tests {
                 Backdrop::Opaque.window_background(),
                 gpui::WindowBackgroundAppearance::Opaque
             );
-            let opaque = rgb(if dark { 0x282828 } else { 0xf3f3f3 });
+            let opaque = rgb(if dark { 0x232323 } else { 0xf3f3f3 });
             let (fill, ink) = mac.sidebar_look(Backdrop::Opaque, true);
             assert_eq!(fill, opaque);
             assert_eq!(
@@ -2046,15 +2123,18 @@ mod tests {
     }
 
     /// The material's arithmetic reproduces its measured layers: the fill
-    /// over the desktop, then the tone as a floor (dark) or ceiling (light).
-    /// Flick's one-color tint gives the same result over black and white
-    /// and stays close between them.
+    /// over the desktop, then the tone as a floor (dark) or ceiling (light),
+    /// then Raycast's 30% black in dark mode. Flick's one-color tint gives
+    /// the same result over black and white and stays close between them.
     #[test]
     fn sidebar_material_follows_its_measured_layers() {
         let gray = |c: Rgba, v: f32| (c.r - v).abs() < 0.002 && c.r == c.g && c.g == c.b;
         let (black, white) = (rgb(0x000000), rgb(0xffffff));
-        assert!(gray(SidebarMaterial::DARK.over(black), 0.14));
-        assert!(gray(SidebarMaterial::DARK.over(white), 0.8 * 0.1569 + 0.2));
+        assert!(gray(SidebarMaterial::DARK.over(black), 0.14 * 0.7));
+        assert!(gray(
+            SidebarMaterial::DARK.over(white),
+            (0.8 * 0.1569 + 0.2) * 0.7
+        ));
         assert!(gray(SidebarMaterial::LIGHT.over(white), 0.915));
         assert!(gray(SidebarMaterial::LIGHT.over(black), 0.84 * 0.9647));
         for material in [SidebarMaterial::DARK, SidebarMaterial::LIGHT] {
@@ -2106,6 +2186,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The macOS style follows Raycast: Inter, a neutral focus ring that
+    /// still reaches 3:1, rows that hover at half the current row's tint,
+    /// and panels outlined at 20% of the text color.
+    #[test]
+    fn mac_style_follows_raycast() {
+        let fonts = test_fonts();
+        for dark in [false, true] {
+            let mac = Theme::new(Style::Mac, dark, None, &fonts);
+            assert_eq!(mac.font, SharedString::from("Inter"));
+            let ring = Hsla::from(mac.focus_ring);
+            assert!(ring.s < 0.01, "neutral ring: {ring:?}");
+            for bg in mac.backgrounds() {
+                assert!(contrast_ratio(mac.focus_ring, bg) >= GRAPHIC_CONTRAST);
+            }
+            assert_eq!(
+                mac.row_hover(),
+                Rgba {
+                    a: 0.05,
+                    ..mac.text
+                }
+            );
+            assert_eq!(mac.panel_edge(), Rgba { a: 0.2, ..mac.text });
+            let mut high = mac.clone();
+            high.raise_contrast();
+            assert_eq!(high.row_hover(), high.selection);
+            assert_eq!(high.panel_edge(), high.border);
+        }
+        let linear = Theme::new(Style::Linear, true, None, &fonts);
+        assert_eq!(linear.row_hover(), linear.selection);
+        assert_eq!(linear.focus_ring, linear.accent);
     }
 
     #[test]

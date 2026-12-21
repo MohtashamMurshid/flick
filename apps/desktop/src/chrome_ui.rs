@@ -54,8 +54,10 @@ pub(super) fn pressed(t: &Theme) -> Rgba {
 }
 
 /// macOS 27's Liquid Glass on toolbar items, the toolbar search field, and
-/// menus: a fill a step off the toolbar inside a darker edge. GPUI 0.2.2
-/// cannot blur what lies behind an element, so the fill is opaque.
+/// menus: a fill a step off the toolbar inside a darker edge. In dark mode
+/// they follow Raycast's input fields instead: white 5% over the window
+/// inside a white 10% edge. GPUI 0.2.2 cannot blur what lies behind an
+/// element, so the fill is opaque.
 pub(super) struct Glass {
     pub fill: Rgba,
     pub edge: Rgba,
@@ -63,7 +65,7 @@ pub(super) struct Glass {
 
 pub(super) fn glass(t: &Theme) -> Glass {
     let (fill, edge) = if t.dark {
-        (rgb(0x313131), rgb(0x1c1c1c))
+        (rgb(0x232323), rgba(0xffffff1a))
     } else {
         (rgb(0xf3f3f3), rgb(0xd6d6d6))
     };
@@ -136,6 +138,18 @@ pub(super) fn shadow(color: Rgba, y: f32, blur: f32, spread: f32) -> BoxShadow {
         blur_radius: px(blur),
         spread_radius: px(spread),
     }
+}
+
+/// Raycast's panel shadow (`--shadow-panel-shadow`): three tight steps
+/// that lift the edge, then two wide, faint blurs.
+pub(super) fn panel_shadow() -> Vec<BoxShadow> {
+    vec![
+        shadow(rgba(0x0000000d), 1., 1., -1.),
+        shadow(rgba(0x0000000d), 4., 2., -3.),
+        shadow(rgba(0x0000000d), 8., 4., -6.),
+        shadow(rgba(0x0000001a), 12., 40., -12.),
+        shadow(rgba(0x00000033), 24., 64., -24.),
+    ]
 }
 
 pub(super) fn button_look(t: &Theme, primary: bool) -> ButtonLook {
@@ -444,7 +458,7 @@ pub(super) fn inert_button(
 pub(super) fn segment_radius(t: &Theme) -> f32 {
     match t.style {
         Style::Linear => 5.,
-        Style::Mac => 6.,
+        Style::Mac => 8.,
         Style::Windows | Style::Vercel => 4.,
         Style::Gnome => 8.,
         Style::Cloudflare | Style::PostHog => 6.,
@@ -454,8 +468,9 @@ pub(super) fn segment_radius(t: &Theme) -> f32 {
 /// The row that holds a segmented control's segments.
 pub(super) fn segmented_frame(t: &Theme, row: Div) -> Div {
     match t.style {
-        // macOS 27: segments fill the control's full height.
-        Style::Mac => row.rounded(px(6.)).bg(t.control),
+        // macOS 27: segments fill the control's full height. The corners
+        // are Raycast's 8 px.
+        Style::Mac => row.rounded(px(8.)).bg(t.control),
         Style::Windows => row.gap_1(),
         Style::Gnome => row.gap(px(1.)),
         // Kumo's segmented Tabs list: recessed, rounded-lg, a hairline ring.
@@ -503,7 +518,7 @@ pub(super) fn segmented_item(
         Style::Mac => item
             .h(px(24.))
             .px_3()
-            .rounded(px(6.))
+            .rounded(px(8.))
             .when(on, |d| d.bg(pressed(t))),
         Style::Windows => item
             .relative()
@@ -1076,16 +1091,20 @@ impl Flick {
                     }),
             )
             .when_some(badge, |d, badge| {
+                // Raycast's badges are pills in 11 px medium text.
+                let mac = t.style == Style::Mac;
                 let badge = div()
                     .absolute()
                     .top(px(6.))
                     .right(px(6.))
                     .px_1p5()
-                    .rounded(px(4.))
+                    .when(mac, |d| d.rounded_full().font_weight(FontWeight::MEDIUM))
+                    .when(!mac, |d| {
+                        d.rounded(px(4.)).font_weight(FontWeight::SEMIBOLD)
+                    })
                     .bg(rgba(0x000000b3))
                     .text_color(rgb(0xffffff))
-                    .text_size(t.font(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(t.font(if mac { 11. } else { 10.5 }))
                     .child(badge);
                 d.child(match yields {
                     Some(BadgeYield { hidden: true, .. }) => badge.opacity(0.),
@@ -1861,12 +1880,7 @@ impl Flick {
     /// one such as a magnet link or a path.
     pub(super) fn text_field(&self, input: &Entity<TextInput>, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        // macOS 27's text fields are 24 pt, on the text background.
-        let (height, fill) = match t.style {
-            Style::Mac => (24., if t.dark { rgb(0x181818) } else { rgb(0xffffff) }),
-            style if style.is_company() => (t.spec.field, t.control),
-            _ => (28., t.control),
-        };
+        let (height, fill) = field_look(t);
         div()
             .flex()
             .items_center()
@@ -2333,10 +2347,12 @@ pub(super) fn dialog(
             )
             .children(body)
             .child(actions.mt_1()),
-        // macOS 27 alerts share the window's corner radius and glass edge.
+        // macOS 27 alerts share the window's corner radius. The edge and
+        // shadow are Raycast's panel's.
         Style::Mac => panel
             .rounded(px(t.window_radius))
-            .border_color(glass(t).edge)
+            .border_color(t.panel_edge())
+            .shadow(panel_shadow())
             .p_5()
             .gap_4()
             .child(
@@ -2556,10 +2572,13 @@ pub(super) fn section_title(t: &Theme, text: impl Into<SharedString>) -> Div {
         .a11y(A11y::new(text.clone(), A11yRole::Heading, &text))
         .children(reveal_marker(&text));
     match t.style {
+        // Raycast's section headers: 11 px in the secondary color, at the
+        // medium weight its small labels use.
         Style::Mac => heading
             .px_1()
-            .text_size(t.font(13.))
-            .font_weight(FontWeight::SEMIBOLD),
+            .text_size(t.font(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.muted),
         Style::Windows => heading
             .text_size(t.font(14.))
             .font_weight(FontWeight::SEMIBOLD),
@@ -2694,8 +2713,82 @@ fn notice_frame(t: &Theme, error: bool, text: impl IntoElement) -> Div {
         .child(text)
 }
 
+/// A text field's height and fill. macOS 27's fields are 24 pt, on the text
+/// background. In dark mode Raycast's are white 5% over what they sit on,
+/// which High contrast swaps for an opaque fill below every page background,
+/// so placeholders keep the contrast they were raised to.
+fn field_look(t: &Theme) -> (f32, Rgba) {
+    match t.style {
+        Style::Mac => (
+            24.,
+            match (t.dark, t.high_contrast) {
+                (true, false) => rgba(0xffffff0d),
+                (true, true) => rgb(0x181818),
+                (false, _) => rgb(0xffffff),
+            },
+        ),
+        style if style.is_company() => (t.spec.field, t.control),
+        _ => (28., t.control),
+    }
+}
+
+/// The keys of a shortcut's text, in order: `⌘K` gives ⌘ and K, and
+/// `Ctrl+Shift+K` gives Ctrl, Shift, and K.
+fn shortcut_keys(text: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut rest = text;
+    'keys: while !rest.is_empty() {
+        for symbol in ["⌘", "⌥", "⇧", "⌃"] {
+            if let Some(after) = rest.strip_prefix(symbol).filter(|after| !after.is_empty()) {
+                keys.push(symbol.to_owned());
+                rest = after;
+                continue 'keys;
+            }
+        }
+        for name in ["Ctrl", "Alt", "Super", "Shift"] {
+            if let Some(after) = rest
+                .strip_prefix(name)
+                .and_then(|after| after.strip_prefix('+'))
+                .filter(|after| !after.is_empty())
+            {
+                keys.push(name.to_owned());
+                rest = after;
+                continue 'keys;
+            }
+        }
+        keys.push(rest.to_owned());
+        break;
+    }
+    keys
+}
+
 /// A keyboard shortcut hint, such as ⌘K.
 pub(super) fn kbd(t: &Theme, text: impl Into<SharedString>) -> Div {
+    let text = text.into();
+    // Raycast's KeyboardKey: one 20 px box per key, 6 px corners, an inset
+    // ring at 20% of the text color, and 11 px medium text in the
+    // secondary color.
+    if t.style == Style::Mac {
+        let edge = t.panel_edge();
+        return h_flex()
+            .gap(px(2.))
+            .children(shortcut_keys(&text).into_iter().map(|key| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(20.))
+                    .min_w(px(20.))
+                    .px_1()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(edge)
+                    .text_size(t.font(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.muted)
+                    .child(key)
+            }));
+    }
     let base = div()
         .flex()
         .items_center()
@@ -2733,7 +2826,7 @@ pub(super) fn kbd(t: &Theme, text: impl Into<SharedString>) -> Div {
             .border_b_2()
             .bg(t.surface),
     }
-    .child(text.into())
+    .child(text)
 }
 
 /// A menu or popover panel in the selected style.
@@ -2754,8 +2847,12 @@ pub(super) fn popover(t: &Theme) -> Div {
             .when(t.dark, |d| d.border_color(rgba(0xffffff14)))
             .shadow_lg(),
         Style::PostHog => panel.p_1().shadow_md(),
-        // macOS 27's menus: 14 pt glass with a darkened edge, 5 pt inset.
-        Style::Mac => panel.p(px(5.)).border_color(glass(t).edge).shadow_lg(),
+        // Raycast's panels: 12 px corners, a 20% ring, its layered shadow,
+        // and rows 4 px in.
+        Style::Mac => panel
+            .p_1()
+            .border_color(t.panel_edge())
+            .shadow(panel_shadow()),
         _ => panel.p_1().shadow_lg(),
     }
 }
@@ -2774,12 +2871,14 @@ pub(super) fn menu_item(t: &Theme, item: Stateful<Div>) -> Stateful<Div> {
             .rounded(px(5.))
             .text_size(t.font(13.)),
         Style::PostHog => item.gap_1p5().px_1p5().h(px(30.)).rounded(px(6.)),
-        // 24 pt rows, rounded to sit concentric in the menu's corners.
+        // Raycast's 32 px action rows, rounded to sit concentric in the
+        // panel's corners.
         Style::Mac => item
             .gap_2()
-            .px(px(10.))
-            .py(px(4.))
-            .rounded(px(t.spec.menu_radius - 5.)),
+            .min_h(px(32.))
+            .px_2()
+            .py_1()
+            .rounded(px(t.spec.menu_radius - 4.)),
         _ => item.gap_2().px_2().py_1p5().rounded(px(t.radius)),
     }
 }
@@ -2820,7 +2919,7 @@ fn resize_edge(
 
 #[cfg(test)]
 mod tests {
-    use super::{SwitchSlide, button_look, switch_frame, switch_look};
+    use super::{SwitchSlide, button_look, field_look, shortcut_keys, switch_frame, switch_look};
     use crate::theme::{
         Fonts, HIGH_TEXT_CONTRAST, Style, TEXT_CONTRAST, Theme, accents, composite, contrast_ratio,
     };
@@ -2835,6 +2934,23 @@ mod tests {
         Style::Linear,
         Style::PostHog,
     ];
+
+    /// Shortcut hints split into one box per key, as Raycast draws them.
+    #[test]
+    fn shortcut_hints_split_into_keys() {
+        for (text, keys) in [
+            ("⌘K", vec!["⌘", "K"]),
+            ("⌘⇧F", vec!["⌘", "⇧", "F"]),
+            ("Ctrl+K", vec!["Ctrl", "K"]),
+            ("Ctrl+Shift+L", vec!["Ctrl", "Shift", "L"]),
+            ("Ctrl++", vec!["Ctrl", "+"]),
+            ("⌘", vec!["⌘"]),
+            ("Space", vec!["Space"]),
+            ("Page Up", vec!["Page Up"]),
+        ] {
+            assert_eq!(shortcut_keys(text), keys, "{text}");
+        }
+    }
 
     /// Every style, scheme, accent, and contrast setting.
     fn themes() -> Vec<(String, Theme, f32)> {
@@ -2883,6 +2999,28 @@ mod tests {
                 if worst < target {
                     failures.push(format!("{case}: pressed primary={primary} {worst:.2}"));
                 }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// An empty field's placeholder keeps the theme's text contrast on the
+    /// field's fill, over every page background, in the macOS style.
+    #[test]
+    fn mac_field_placeholders_keep_their_contrast() {
+        let mut failures = Vec::new();
+        for (case, t, target) in themes() {
+            if t.style != Style::Mac {
+                continue;
+            }
+            let (_, fill) = field_look(&t);
+            let worst = t
+                .backgrounds()
+                .iter()
+                .map(|bg| contrast_ratio(t.muted, composite(fill, *bg)))
+                .fold(f32::INFINITY, f32::min);
+            if worst < target {
+                failures.push(format!("{case}: {worst:.2}"));
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
