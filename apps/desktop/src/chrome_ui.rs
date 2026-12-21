@@ -1880,20 +1880,7 @@ impl Flick {
     /// one such as a magnet link or a path.
     pub(super) fn text_field(&self, input: &Entity<TextInput>, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        // macOS 27's text fields are 24 pt, on the text background. In dark
-        // mode Raycast's fields are white 5% over what they sit on.
-        let (height, fill) = match t.style {
-            Style::Mac => (
-                24.,
-                if t.dark {
-                    rgba(0xffffff0d)
-                } else {
-                    rgb(0xffffff)
-                },
-            ),
-            style if style.is_company() => (t.spec.field, t.control),
-            _ => (28., t.control),
-        };
+        let (height, fill) = field_look(t);
         div()
             .flex()
             .items_center()
@@ -2726,6 +2713,25 @@ fn notice_frame(t: &Theme, error: bool, text: impl IntoElement) -> Div {
         .child(text)
 }
 
+/// A text field's height and fill. macOS 27's fields are 24 pt, on the text
+/// background. In dark mode Raycast's are white 5% over what they sit on,
+/// which High contrast swaps for an opaque fill below every page background,
+/// so placeholders keep the contrast they were raised to.
+fn field_look(t: &Theme) -> (f32, Rgba) {
+    match t.style {
+        Style::Mac => (
+            24.,
+            match (t.dark, t.high_contrast) {
+                (true, false) => rgba(0xffffff0d),
+                (true, true) => rgb(0x181818),
+                (false, _) => rgb(0xffffff),
+            },
+        ),
+        style if style.is_company() => (t.spec.field, t.control),
+        _ => (28., t.control),
+    }
+}
+
 /// The keys of a shortcut's text, in order: `⌘K` gives ⌘ and K, and
 /// `Ctrl+Shift+K` gives Ctrl, Shift, and K.
 fn shortcut_keys(text: &str) -> Vec<String> {
@@ -2913,7 +2919,7 @@ fn resize_edge(
 
 #[cfg(test)]
 mod tests {
-    use super::{SwitchSlide, button_look, shortcut_keys, switch_frame, switch_look};
+    use super::{SwitchSlide, button_look, field_look, shortcut_keys, switch_frame, switch_look};
     use crate::theme::{
         Fonts, HIGH_TEXT_CONTRAST, Style, TEXT_CONTRAST, Theme, accents, composite, contrast_ratio,
     };
@@ -2993,6 +2999,28 @@ mod tests {
                 if worst < target {
                     failures.push(format!("{case}: pressed primary={primary} {worst:.2}"));
                 }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// An empty field's placeholder keeps the theme's text contrast on the
+    /// field's fill, over every page background, in the macOS style.
+    #[test]
+    fn mac_field_placeholders_keep_their_contrast() {
+        let mut failures = Vec::new();
+        for (case, t, target) in themes() {
+            if t.style != Style::Mac {
+                continue;
+            }
+            let (_, fill) = field_look(&t);
+            let worst = t
+                .backgrounds()
+                .iter()
+                .map(|bg| contrast_ratio(t.muted, composite(fill, *bg)))
+                .fold(f32::INFINITY, f32::min);
+            if worst < target {
+                failures.push(format!("{case}: {worst:.2}"));
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));

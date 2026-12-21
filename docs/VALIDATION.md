@@ -6,6 +6,25 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### High-contrast text fields in the macOS dark style, on 2026-12-22
+
+A CodeRabbit review on PR #62 found a regression in the change below. In macOS dark mode with High contrast on, a text field's new fill was white at 5% over a card. On that fill, placeholders in the muted color had only 6.15:1 contrast, against the 7:1 they were raised to.
+
+The fix: a new `field_look` gives each style's field height and fill. In macOS dark mode with High contrast on, it uses the earlier opaque `#181818`, which is darker than every page background. The translucent fill is unchanged elsewhere.
+
+**Checks** (Mac mini, macOS 27.2):
+- A new test, `mac_field_placeholders_keep_their_contrast`, checks every scheme, accent, and contrast setting of the macOS style. It failed without the fix (6.15:1 for each dark high-contrast case) and passes with it.
+- `cargo fmt --all -- --check` passed.
+- `cargo clippy --locked -p flick --features runtime-shaders --all-targets -- -D warnings` passed.
+- `cargo test --locked -p flick --features runtime-shaders`: 679 passed, 67 ignored.
+
+Not done: no running app or screenshots for this change.
+
+Found but not fixed here, because these styles are unchanged in this PR and fail the same way on `main`. When the test checks every style, placeholders fall short in:
+- GNOME: 3.90:1 light and 3.93:1 dark (target 4.5:1), and 5.98:1 and 5.19:1 with High contrast (target 7:1).
+- Windows dark with High contrast: 6.19:1.
+- Linear dark with High contrast: 6.27:1.
+
 ### Raycast's type, shapes, and details in the macOS style, on 2026-12-21
 
 The user then asked for the rest of Raycast's stylistic choices that would improve the macOS style. The source was the same Raycast 2.18.1 bundle, mounted read-only and never run. These parts of it were read:
