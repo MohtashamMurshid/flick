@@ -495,6 +495,37 @@ fn reveal_on_hover(el: Div, group: SharedString, revealed: bool) -> Div {
     }
 }
 
+/// Raycast's hovered grid item: a 2 px ring at 40% of the text color just
+/// inside the poster, with a 1 px ring of the page color inside it, so the
+/// ring shows on dark and light posters alike. It shows only while `group`
+/// is hovered, over the poster and outside the card's layout.
+fn grid_hover_ring(t: &Theme, group: SharedString) -> Div {
+    let page = if t.dark {
+        rgba(0x00000066)
+    } else {
+        rgba(0xffffff66)
+    };
+    let radius = t.card_radius - 1.;
+    reveal_on_hover(
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .border_2()
+            .border_color(Rgba { a: 0.4, ..t.text })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(radius - 2.))
+                    .border_1()
+                    .border_color(page),
+            ),
+        group,
+        false,
+    )
+}
+
 /// The glass that holds a macOS card's More button over the poster's badge
 /// corner. It is positioned over the poster, outside the card's layout.
 fn poster_more_glass() -> Div {
@@ -1902,8 +1933,9 @@ impl Flick {
         match t.style {
             // macOS 27: an edge-to-edge sidebar beside a uniform toolbar,
             // whose items sit on glass capsules 6 pt apart and 8 pt from the
-            // window edge. No hairline: the page fades out under the toolbar
-            // once it scrolls (`scroll_edge`). High contrast keeps the line.
+            // window edge. As in Raycast's navigation bar, the title sits
+            // 16 px in, in its 600 weight, above a hairline. The page also
+            // fades out under the toolbar once it scrolls (`scroll_edge`).
             // The page and toolbar are opaque; only the sidebar may show the
             // desktop through it.
             Style::Mac => {
@@ -1913,17 +1945,18 @@ impl Flick {
                     .items_center()
                     .flex_none()
                     .h(px(t.titlebar_height))
-                    .pl(px(20.))
+                    .pl(px(16.))
                     .pr(px(8.))
                     .gap(px(6.))
                     .bg(t.chrome)
-                    .when(t.high_contrast, |d| d.border_b_1().border_color(t.border))
+                    .border_b_1()
+                    .border_color(t.border)
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .text_size(t.font(15.))
-                            .font_weight(FontWeight::BOLD)
+                            .text_size(t.font(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .child(title),
@@ -2305,7 +2338,12 @@ impl Flick {
                 .pt_4()
                 .pb_1()
                 .text_size(t.font(11.))
-                .font_weight(FontWeight::SEMIBOLD)
+                // Raycast's small labels are medium weight.
+                .font_weight(if t.style == Style::Mac {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::SEMIBOLD
+                })
                 .text_color(if t.style == Style::Mac {
                     ink.muted
                 } else {
@@ -2317,7 +2355,8 @@ impl Flick {
             // macOS 27's sidebar runs edge to edge, with no float, border,
             // or shadow. Rows sit 10 pt in, under the traffic lights. Over
             // the glass its fill is the sidebar material's translucent
-            // tint, so the blurred desktop shows through, as in Finder.
+            // tint, so the blurred desktop shows through, as in Finder. A
+            // hairline ends it, as Raycast's sidebar ends.
             Style::Mac => {
                 let header = div()
                     .id("sidebar-titlebar")
@@ -2334,6 +2373,8 @@ impl Flick {
                     .px(px(10.))
                     .pb(px(10.))
                     .bg(fill)
+                    .border_r_1()
+                    .border_color(t.border)
                     .text_color(ink.text)
                     .child(self.titlebar_area(header, cx))
                     // In Settings the way back sits a little below the
@@ -2695,7 +2736,7 @@ impl Flick {
         let hover = if t.style == Style::Vercel {
             t.control_hover
         } else {
-            t.selection
+            t.row_hover()
         };
         let el = h_flex()
             .id(id.clone())
@@ -4309,7 +4350,9 @@ impl Flick {
                 .when_some(kept.filter(|_| width >= 120.), |d, kept| {
                     d.child(super::remote_library_ui::corner_badge(t, kept).left(px(6.)))
                 })
-                .child(
+                .child(if t.style == Style::Mac {
+                    grid_hover_ring(t, group_name.clone())
+                } else {
                     div()
                         .absolute()
                         .inset_0()
@@ -4328,8 +4371,8 @@ impl Flick {
                                 .rounded_full()
                                 .bg(rgba(0xffffff33))
                                 .child(icon("play", 22., rgb(0xffffff))),
-                        ),
-                )
+                        )
+                })
                 .when_some(progress, |d, progress| {
                     d.child(
                         div()
@@ -4376,7 +4419,12 @@ impl Flick {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .font_weight(FontWeight::MEDIUM)
+                            // Raycast's grid titles are regular weight.
+                            .font_weight(if t.style == Style::Mac {
+                                FontWeight::NORMAL
+                            } else {
+                                FontWeight::MEDIUM
+                            })
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .child(title.to_owned()),
@@ -4387,9 +4435,10 @@ impl Flick {
             )
             .child(
                 div()
-                    // Geist's label-13 and Kumo's 14 px content text.
+                    // Geist's label-13, Raycast's 13 px subtitles, and
+                    // Kumo's 14 px content text.
                     .text_size(t.font(match t.style {
-                        Style::Vercel => 13.,
+                        Style::Vercel | Style::Mac => 13.,
                         Style::Cloudflare => 14.,
                         _ => 12.,
                     }))
@@ -4550,8 +4599,10 @@ impl Flick {
             .gap_3()
             .px_3()
             .py_2()
+            // Raycast's list rows have 10 px corners on macOS.
+            .when(t.style == Style::Mac, |d| d.rounded(px(10.)))
             .cursor_pointer()
-            .hover(|s| s.bg(t.selection))
+            .hover(|s| s.bg(t.row_hover()))
             .a11y_click(
                 A11y::new(id.clone(), A11yRole::Row, title)
                     .help(&detail)

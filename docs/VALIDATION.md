@@ -6,6 +6,82 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Raycast's type, shapes, and details in the macOS style, on 2026-12-21
+
+The user then asked for the rest of Raycast's stylistic choices that would improve the macOS style. The source was the same Raycast 2.18.1 bundle, mounted read-only and never run. These parts of it were read:
+- the main window's stylesheet tokens: type sizes, weights, radii, spacing, panel shadow, and focus ring
+- its components: list, grid, buttons, dropdowns, inputs, switch, checkbox, keyboard keys, tooltip, navigation bar, and badges
+- the JavaScript that maps its type variants to sizes and its radius levels to pixels
+
+What changed. These apply to the macOS style in both modes; the dark colors are from the entry below.
+- **Type:** Inter (Raycast's `InterVariable`) replaces the system font. The toolbar title is 16 px at 600. Section headings are 11 px at 500 in the muted color. Grid titles are regular weight, and grid details are 13 px.
+- **Shapes:**
+  - Controls have 8 px corners and cards 12 px (Raycast's macOS radius levels 2 and 3).
+  - Buttons are 32 px, sidebar rows 28 px, and form rows 44 px tall with 16 px insets.
+  - Checkboxes are 14 px.
+  - Menus have 12 px corners with 32 px rows inset 4 px. List rows have 10 px corners.
+  - Resolution badges and kept-copy badges are pills.
+- **Panels:** menus, dialogs, and tooltips get Raycast's `--shadow-panel`: a ring at 20% of the text color (`Theme::panel_edge`) and its five-layer shadow (`chrome_ui::panel_shadow`).
+- **Shortcut hints:** `kbd` draws one 20 px box per key, with 6 px corners, a ring at 20% of the text color, and 11 px medium text. `shortcut_keys` splits `⌘K` and `Ctrl+Shift+K` into keys.
+- **States:**
+  - Rows hover at 5% of the text color, half the current row's 10% (`Theme::row_hover`).
+  - The focus ring is 30% of the text color, raised to 3:1.
+  - Hovering a grid tile draws Raycast's 2 px ring at 40% of the text color, with a 1 px ring of the page color inside it, in place of the dimmed overlay and play circle.
+- **Chrome:** a hairline under the toolbar, and the sidebar's hairline now in light mode too.
+- **High contrast:** keeps the raised border for panels and rows (`panel_edge` and `row_hover` fall back to `border` and `selection`).
+
+Not taken:
+- Raycast's neutral checkbox: its 20% ring falls short of WCAG's 3:1 for control boundaries.
+- Its 32 px search field: macOS 27's 38 pt toolbar capsules sit beside the field.
+- JetBrains Mono: not bundled.
+
+**Checks** (Mac mini, macOS 27.2), on the final tree without the driver:
+- `cargo fmt --all -- --check` passed.
+- `cargo clippy --locked -p flick --features runtime-shaders --all-targets -- -D warnings` passed.
+- `cargo test --locked -p flick --features runtime-shaders`: 678 passed, 67 ignored. New tests: `mac_style_follows_raycast` (Inter, a neutral focus ring at 3:1 on every background, row hover, panel edge, high-contrast fallbacks) and `shortcut_hints_split_into_keys`. `platform_specs_are_unchanged` now pins Raycast's sizes and corners.
+
+**The running app:** a `runtime-shaders` debug build with the temporary screenshot driver in `ui.rs` (removed; `ui.rs` matches its copy from before the driver, and `git diff` has none of it). Throwaway profiles, Homebrew libmpv, and four generated 4-second videos. The screen was locked, so the window was inactive.
+- **Captures:** 1100×720, macOS style, dark and light: Home, All Videos, a card's menu, Settings → General, and Downloads.
+- **Light "before":** the original commit `50c2f0e`, built in a temporary worktree with the same driver (now removed). The dark "before" is the previous entry's "after".
+- **The grid ring:** seen only in a throwaway build that forced it visible. That build was reverted, and `git diff` has no `TEMPORARY` line. Hover can't be driven on a locked screen.
+- **Driver stand-ins:** `show_page` for sidebar clicks, and `open_card_menu` for a right-click.
+- **Sampled pixels:** the toolbar hairline is `#2f2f2f` in dark mode and `#e5e5e5` in light mode. The sidebar's edge is `#393939` and `#dadada`.
+
+Not done: no real clicks, hovers, or keyboard focus, so the focus ring and row hover weren't seen. No playback, and the active-window glass sidebar wasn't seen.
+
+### A darker macOS dark mode, like Raycast, on 2026-12-21
+
+The user asked for the macOS style to be darker and more like Raycast.
+
+**Source:** the stylesheets and theme list bundled in Raycast 2.18.1 (`Raycast_2.18.1.0_cb8091f1e1_arm64.dmg`, mounted read-only and never run). Its built-in "Raycast Dark" theme is a `#000000` background with a `#FFFFFF` foreground. The CSS derives the rest from those two:
+- the window: 40% of the background over the window material (`--color-window-bg`), on a `#262626` opaque base
+- the sidebar: 30% black over system glass, a hairline at its edge, and white 5% while the window is inactive
+- white at fixed opacities: cards 5%, buttons 10%, list selection 10%, separators 10%, switches when off 20%, input fields 5%, secondary text 60%
+
+What changed (dark mode of the macOS style only; light mode and other styles are unchanged):
+- **`theme.rs`:** page and toolbar `#171717`, opaque sidebar `#232323`, menus `#1e1e1e`. Surface, control, selection, and border are white 5%, 10%, 10%, and 10%. Control hover is 15%, inset is 20%, text is `#ffffff`, and muted is `#a2a2a2`. The accent stays `#0a84ff`, because Raycast's accent also follows the system's. `SidebarMaterial` has a new `dim` field: 0.3 black over the measured AppKit material in dark mode, 0 in light mode.
+- **`chrome_ui.rs`:** in dark mode, toolbar glass and menu edges are a `#232323` fill with a white 10% edge. Text fields are white 5%.
+- **`library_ui.rs`:** in dark mode, a 1 px `border` hairline ends the macOS sidebar.
+
+**Checks** (Mac mini, macOS 27.2):
+- `cargo fmt --all -- --check` passed.
+- `cargo clippy --locked -p flick --features runtime-shaders --all-targets -- -D warnings` passed, on the final tree without the driver.
+- `cargo test --locked -p flick --features runtime-shaders`: 676 passed, 67 ignored, on the final tree. That includes `palettes_meet_wcag_aa`, which covers every accent and high contrast, and the glass sidebar contrast sweep over 256 desktop grays. Two tests had pinned the old values (`0x282828` and the undimmed material), and they were updated.
+
+**The running app:** a `runtime-shaders` debug build with the temporary screenshot driver in `ui.rs` (removed; `git diff` has none of it). Throwaway profile, Homebrew libmpv, four generated 4-second test videos, and the screen was locked, so the window was inactive and the sidebar drew its opaque fill. Captures are 1100×720 in macOS dark, before and after: Home, All Videos, a card's menu, Settings → General, and Downloads. `show_page` stood in for sidebar clicks, and `open_card_menu` stood in for a right-click. Pixels sampled from the captures:
+
+| | Before | After |
+|---|---|---|
+| Page | `#232323` | `#171717` |
+| Toolbar | `#2b2b2b` | `#171717` |
+| Sidebar (inactive) | `#282828` | `#232323` |
+| Settings card | `#2b2b2b` | `#232323` |
+| Search field | `#313131` | `#232323` |
+| Menu | `#2c2c2c` | `#1e1e1e` |
+| Sidebar edge | none | `#393939` hairline |
+
+Not done: no real clicks or hovers, the active-window glass sidebar wasn't captured (the screen was locked), light mode wasn't recaptured (it didn't change), and there was no playback.
+
 ### Settings in categories, with search and dropdowns, on 2026-12-20
 
 The user asked for the design council's mockup to be built: Settings split into categories in the sidebar, settings search in the toolbar, a searchable language dropdown instead of 87 buttons, dropdowns for long choices, folded-away options, a subtitle preview, and subtitle search languages as chips.

@@ -5681,6 +5681,16 @@ fn hint_box(t: &Theme, text: SharedString) -> Div {
             .border_1()
             .border_color(t.border)
             .shadow_md(),
+        // Raycast's tooltip: 6 px around 4 px of text inset, on its panel.
+        Style::Mac => tip
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(t.radius))
+            .border_1()
+            .border_color(t.panel_edge())
+            .bg(t.popover)
+            .text_color(t.text)
+            .shadow(chrome_ui::panel_shadow()),
         _ => tip
             .border_1()
             .border_color(if t.style == Style::Linear && t.dark {
