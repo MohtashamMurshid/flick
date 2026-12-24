@@ -52,6 +52,15 @@ DNF installs the required libraries from Fedora's repositories. Open Flick from 
 
 See [Validation](docs/VALIDATION.md) for playback checks on Windows, X11, and Wayland.
 
+On Linux x86_64, download `Flick-x86_64.AppImage` from the [latest release](https://github.com/MohtashamMurshid/flick/releases/latest) when available. It is built on Ubuntu 24.04 and includes libmpv and FFmpeg.
+
+```sh
+chmod +x Flick-x86_64.AppImage
+./Flick-x86_64.AppImage
+```
+
+If FUSE is unavailable, run `./Flick-x86_64.AppImage --appimage-extract-and-run`.
+
 ## Build from source
 
 1. Install [Rust](https://rust-lang.org/tools/install/) and libmpv. Use `brew install mpv` (and full Xcode) on macOS, `sudo apt-get install libmpv2` on Ubuntu, `sudo dnf install mpv-libs` on Fedora, or an mpv DLL beside `flick.exe` on Windows. [Other prerequisites](docs/VALIDATION.md#native-build-prerequisites).

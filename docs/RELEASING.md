@@ -83,7 +83,22 @@ The macOS job first checks that no tag exists for the version in `Cargo.toml` an
 
 **A new workspace crate** must be added to `versioned_files` in `knope.toml`. Otherwise its `Cargo.lock` entry keeps the old version, and the release build stops at `cargo --locked`. `scripts/check-knope-crates.sh` checks this in CI.
 
-**If a release run fails**, nothing is tagged or published, but the new version is already on `main`. To retry a failure that wasn't caused by the code, such as a Homebrew outage, use **Re-run failed jobs** on that run. If the code needs a fix, merge the fix in a normal pull request, then go to **Actions → Release → Run workflow** on `main`. That builds `main` and publishes the version in `Cargo.toml` with its changelog section. A changeset in the fix goes into the next release.
+**If a release stops before publication**, the version is already on `main`. Confirm that the tag is still absent before retrying. For a transient failure such as a Homebrew outage, use **Re-run failed jobs**. If the code needs a fix, merge it in a normal pull request and use **Actions → Release → Run workflow** on `main` to publish the version in `Cargo.toml`. A changeset in the fix goes into the next release. A failure in an optional packaging job can leave a published release without that package. See [Linux AppImage](#linux-appimage) for adding its files to an existing release.
+
+## Linux AppImage
+
+The AppImage job builds Flick and runs `scripts/package-appimage.sh` in a clean Ubuntu 24.04 x86_64 container. It packages libmpv, FFmpeg, and the DVD and Blu-ray libraries with Flick. It uses the host graphics and audio libraries. The job tests playback on fresh Ubuntu and Fedora containers and opens a window on virtual Wayland. If it passes, the release includes `Flick-x86_64.AppImage`, its `.sha256`, and its `.sources.tar`. The source archive carries the exact Ubuntu source packages for the bundled libraries and the AppImage runtime sources. GitHub also attaches the Flick source for the release tag. The AppImage is optional, so a failed AppImage job can leave the release without these three files.
+
+To add a missing AppImage to an existing release, run the standalone **Linux AppImage** workflow on the release tag. After it succeeds, download the `flick-appimage` artifact into an empty directory, verify its checksum, and attach all three files to that tag. Set `tag` to the existing release tag and use the ID of the successful workflow run in place of `RUN_ID`.
+
+```sh
+gh workflow run package-appimage.yml --ref "$tag"
+gh run download RUN_ID -n flick-appimage
+sha256sum -c Flick-x86_64.AppImage.sha256
+gh release upload "$tag" Flick-x86_64.AppImage Flick-x86_64.AppImage.sha256 Flick-x86_64.AppImage.sources.tar
+```
+
+For a local build, add `libmpv2 libdvdnav4 libbluray2 ffmpeg curl file desktop-file-utils squashfs-tools` to the [desktop build prerequisites](VALIDATION.md#native-build-prerequisites). Enable `deb-src` in the Ubuntu APT sources and refresh the package index. Run `scripts/package-appimage.sh` to put the AppImage, source archive, and checksum in `target/package-appimage/`.
 
 ## Signing and notarization
 
