@@ -52,7 +52,9 @@ The hero's main button follows the same release, and the visitor's platform, fro
 | Mac, with a release that has the DMG | Download for Mac, linking to that release's DMG | `vX.Y.Z · Apple silicon · 42 MB` |
 | Mac, with no such release | Build from source | No Mac download right now |
 | Intel Mac | Build from source | The Mac download needs Apple silicon |
-| Windows, Linux | Build from source | No Windows installer yet, or No Linux packages yet |
+| Windows, with a release that has `Flick-Windows-x86_64-setup.exe` | Download for Windows, linking to that release's installer | `vX.Y.Z · 64-bit installer · 42 MB` |
+| Windows, with no such release | Build from source | No Windows download right now |
+| Linux | Build from source | No Linux packages yet |
 | iPhone, iPad, Android | View on GitHub | A desktop app for Mac, Windows, and Linux |
 
 Browsers on Apple silicon still say "Intel Mac OS X", so every Mac counts as Apple silicon unless a Chromium browser reports an x86 CPU through `navigator.userAgentData`. The built page shows the Mac row, so the button works without JavaScript. "All platforms" beside it jumps to the download section.

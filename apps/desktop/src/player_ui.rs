@@ -5,7 +5,6 @@ use super::{
     *,
 };
 use crate::i18n::{tr, trf};
-use crate::model::file_title;
 use crate::motion;
 use crate::playback::{EndReason, Track};
 use crate::player_input::{HOLD_DELAY, HOLD_SPEED, HoldInput, Release};
@@ -2677,13 +2676,19 @@ impl Flick {
 
     /// The next episode's countdown, with Play Now and Cancel.
     fn up_next_card(&self, cx: &Context<Self>) -> Option<Div> {
-        let (path, started) = self.up_next.as_ref()?;
+        let (next, started) = self.up_next.as_ref()?;
+        if let super::UpNext::Queued { id, .. } = next
+            && !self.queue.items().iter().any(|item| item.id == *id)
+        {
+            return None;
+        }
         let t = cx.theme();
         let left = super::UP_NEXT_DELAY
             .saturating_sub(started.elapsed())
             .as_secs_f32()
             .ceil();
-        let next = path.clone();
+        let title = next.title();
+        let next = next.clone();
         Some(
             v_flex()
                 .w(px(300.))
@@ -2706,7 +2711,7 @@ impl Flick {
                         .font_weight(FontWeight::SEMIBOLD)
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .child(file_title(path)),
+                        .child(title),
                 )
                 .child(
                     h_flex()
@@ -2731,7 +2736,7 @@ impl Flick {
                             cx,
                             move |this, w, cx| {
                                 this.persist();
-                                this.open(next.clone(), this.chosen_by, w, cx);
+                                this.open_up_next(next.clone(), this.chosen_by, w, cx);
                             },
                         )),
                 ),

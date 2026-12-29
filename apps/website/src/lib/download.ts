@@ -23,14 +23,14 @@ export const releaseSummary = (release: Release, kind = "Apple silicon", size = 
 /** The hero's button for each platform that has its own file. */
 const otherButtons: Record<OtherPlatform, { label: string; kind: string }> = {
   "intel-mac": { label: "Download for Mac", kind: "Intel" },
-  windows: { label: "Download for Windows", kind: "64-bit zip" },
+  windows: { label: "Download for Windows", kind: "64-bit installer" },
   linux: { label: "Download for Linux", kind: ".deb" },
 };
 
 const buildNotes: Record<Exclude<Platform, "mobile">, string> = {
   mac: "No Mac download right now",
   "intel-mac": "The Mac download needs Apple silicon",
-  windows: "No Windows installer yet",
+  windows: "No Windows download right now",
   linux: "No Linux packages yet",
 };
 

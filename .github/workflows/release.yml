@@ -255,20 +255,49 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Ensure Inno Setup is installed
+        shell: pwsh
+        run: |
+          $isccCandidates = @(
+            (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          $iscc = $isccCandidates | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host 'ISCC.exe not found; installing Inno Setup via Chocolatey'
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed ($LASTEXITCODE)" }
+            $isccCandidates = @(
+              (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+              (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+              (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+              (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+            ) | Where-Object { $_ -and (Test-Path $_) }
+            $iscc = $isccCandidates | Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'Inno Setup compiler (ISCC.exe) not found after installation.' }
+          Write-Host "Using Inno Setup compiler: $iscc"
+
       - name: Package and play the test video
         shell: pwsh
         run: scripts/package-windows.ps1 -OutputDir "$env:RUNNER_TEMP/out" -SmokeVideo "$env:RUNNER_TEMP/flick-test.mp4"
 
       # Disc menus fall back to the main title when Flick can't load
-      # libdvdnav or libbluray. Fails unless both load from the unzipped
+      # libdvdnav or libbluray. Fails unless both load from the installed
       # package, beside flick.exe, with libbluray's Java classes for BD-J.
       - name: Check Flick finds its DVD and Blu-ray libraries
         shell: pwsh
         run: |
-          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
+          $installer = Get-ChildItem "$env:RUNNER_TEMP/out/Flick-*-windows-x86_64-setup.exe" | Select-Object -First 1
+          if (-not $installer) { throw 'Windows installer (.exe) not found in output directory.' }
           $package = Join-Path $env:RUNNER_TEMP 'flick-disc-package'
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
-          $exe = Join-Path $package 'Flick/flick.exe'
+          $proc = Start-Process -FilePath $installer.FullName `
+            -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR=`"$package`" /TASKS=`"`"" `
+            -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
+          $exe = Join-Path $package 'flick.exe'
           $json = & $exe --probe-disc-libraries
           $code = $LASTEXITCODE
           Write-Host $json
@@ -296,9 +325,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-assets
-          cp "$RUNNER_TEMP"/out/Flick-*-windows-x86_64.zip release-assets/Flick-Windows-x86_64.zip
+          cp "$RUNNER_TEMP"/out/Flick-*-windows-x86_64-setup.exe release-assets/Flick-Windows-x86_64-setup.exe
           cd release-assets
-          sha256sum Flick-Windows-x86_64.zip > Flick-Windows-x86_64.zip.sha256
+          sha256sum Flick-Windows-x86_64-setup.exe > Flick-Windows-x86_64-setup.exe.sha256
 
       - uses: actions/upload-artifact@v7
         with:

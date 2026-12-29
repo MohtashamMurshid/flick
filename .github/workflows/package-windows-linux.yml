@@ -1,8 +1,8 @@
 name: Windows and Linux packages
 
-# Builds the Windows zip and the Linux tarball and .deb, and has each packed
+# Builds the Windows installer and the Linux tarball and .deb, and has each packed
 # Flick play a generated video headless with only its own libmpv (Windows)
-# or the system's (Linux). The Windows zip must also load its own libdvdnav
+# or the system's (Linux). The Windows installer must also load its own libdvdnav
 # and libbluray. Also reads each desktop accessibility tree from an
 # external client, and runs a screen reader on each (NVDA on Windows, Orca
 # on Linux), silently, checking what it says as the keyboard moves through
@@ -19,6 +19,7 @@ on:
       - 'scripts/package-windows.ps1'
       - 'scripts/fetch-windows-disc-libraries.ps1'
       - 'scripts/build-libbluray-jar.ps1'
+      - 'packaging/windows/**'
       - 'scripts/package-linux.sh'
       - 'packaging/linux/flick.desktop'
       - 'packages/brand/flick-app-icon.svg'
@@ -47,6 +48,7 @@ on:
       - 'scripts/package-windows.ps1'
       - 'scripts/fetch-windows-disc-libraries.ps1'
       - 'scripts/build-libbluray-jar.ps1'
+      - 'packaging/windows/**'
       - 'scripts/package-linux.sh'
       - 'packaging/linux/flick.desktop'
       - 'packages/brand/flick-app-icon.svg'
@@ -84,7 +86,7 @@ env:
 
 jobs:
   windows:
-    name: Package / Windows zip
+    name: Package / Windows installer
     runs-on: windows-latest
     timeout-minutes: 75
     steps:
@@ -138,20 +140,61 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Ensure Inno Setup is installed and verify Windows packaging script
+        shell: pwsh
+        run: |
+          $isccCandidates = @(
+            (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          $iscc = $isccCandidates | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host 'ISCC.exe not found; installing Inno Setup via Chocolatey'
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed ($LASTEXITCODE)" }
+            $isccCandidates = @(
+              (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+              (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+              (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+              (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+            ) | Where-Object { $_ -and (Test-Path $_) }
+            $iscc = $isccCandidates | Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'Inno Setup compiler (ISCC.exe) not found after installation.' }
+          Write-Host "Using Inno Setup compiler: $iscc"
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/test-package-script.ps1
+          if ($LASTEXITCODE -ne 0) { throw "test-package-script.ps1 failed ($LASTEXITCODE)" }
+
       - name: Package and play the test video
         shell: pwsh
         run: scripts/package-windows.ps1 -OutputDir "$env:RUNNER_TEMP/out" -SmokeVideo "$env:RUNNER_TEMP/flick-test.mp4"
 
+      - name: Silently install the Windows package
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem "$env:RUNNER_TEMP/out/Flick-*-windows-x86_64-setup.exe" | Select-Object -First 1
+          if (-not $installer) { throw 'Windows installer (.exe) not found in output directory.' }
+          $package = Join-Path $env:RUNNER_TEMP 'flick-installed'
+          $proc = Start-Process -FilePath $installer.FullName `
+            -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR=`"$package`" /TASKS=`"`"" `
+            -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
+          foreach ($expected in 'flick.exe', 'flick.ico') {
+            $path = Join-Path $package $expected
+            if (-not (Test-Path $path)) { throw "Expected installed file missing: $path" }
+          }
+          Write-Host "Installed Flick into $package"
+
       # Disc menus fall back to the main title when Flick can't load
-      # libdvdnav or libbluray. Fails unless both load from the unzipped
+      # libdvdnav or libbluray. Fails unless both load from the installed
       # package, beside flick.exe, with libbluray's Java classes for BD-J.
       - name: Check Flick finds its DVD and Blu-ray libraries
         shell: pwsh
         run: |
-          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
-          $package = Join-Path $env:RUNNER_TEMP 'flick-disc-package'
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
-          $exe = Join-Path $package 'Flick/flick.exe'
+          $package = Join-Path $env:RUNNER_TEMP 'flick-installed'
+          $exe = Join-Path $package 'flick.exe'
           $json = & $exe --probe-disc-libraries
           $code = $LASTEXITCODE
           Write-Host $json
@@ -183,13 +226,11 @@ jobs:
         continue-on-error: ${{ github.event_name != 'pull_request' }}
         timeout-minutes: 5
         run: |
-          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
-          $package = Join-Path $env:RUNNER_TEMP 'flick-uia-package'
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
-          scripts/check-windows-accessibility.ps1 -Executable (Join-Path $package 'Flick/flick.exe')
+          $package = Join-Path $env:RUNNER_TEMP 'flick-installed'
+          scripts/check-windows-accessibility.ps1 -Executable (Join-Path $package 'flick.exe')
 
       # Runs NVDA 2026.3.1, NV Access's release checked against its
-      # published SHA-256, as a portable copy on the unzipped Flick. It uses
+      # published SHA-256, as a portable copy on the installed Flick. It uses
       # Flick with the keyboard: Tab through the sidebar and toolbar, Enter
       # on Settings, Enter on the video, Space to pause. It fails unless NVDA
       # said what a user would hear, from its log at the input/output level,
@@ -215,11 +256,9 @@ jobs:
           ffmpeg -hide_banner -loglevel warning -nostdin -n -f lavfi -i 'testsrc2=size=1280x720:rate=30:duration=120' `
             -c:v libx264 -preset veryfast -pix_fmt yuv420p -an $video
           if ($LASTEXITCODE -ne 0) { throw 'FFmpeg could not make the test video.' }
-          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
-          $package = Join-Path $env:RUNNER_TEMP 'flick-nvda-package'
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
+          $package = Join-Path $env:RUNNER_TEMP 'flick-installed'
           scripts/check-windows-screen-reader.ps1 `
-            -Executable (Join-Path $package 'Flick/flick.exe') `
+            -Executable (Join-Path $package 'flick.exe') `
             -NvdaInstaller $installer `
             -Video $video `
             -OutputDir "$env:RUNNER_TEMP/windows-nvda"
@@ -243,11 +282,9 @@ jobs:
         continue-on-error: ${{ github.event_name != 'pull_request' }}
         timeout-minutes: 5
         run: |
-          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
-          $package = Join-Path $env:RUNNER_TEMP 'flick-gpu-package'
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
+          $package = Join-Path $env:RUNNER_TEMP 'flick-installed'
           scripts/check-windows-gpu-video.ps1 `
-            -Executable (Join-Path $package 'Flick/flick.exe') `
+            -Executable (Join-Path $package 'flick.exe') `
             -Video "$env:RUNNER_TEMP/flick-test.mp4" `
             -OutputDir "$env:RUNNER_TEMP/windows-gpu-video"
 
@@ -283,9 +320,9 @@ jobs:
           ffmpeg -hide_banner -loglevel warning -nostdin -n -f lavfi -i 'testsrc2=size=1920x1080:rate=30:duration=30' `
             -c:v libx264 -preset veryfast -pix_fmt yuv420p -an $video
           if ($LASTEXITCODE -ne 0) { throw 'FFmpeg could not make the 1080p video.' }
-          $package = Join-Path $env:RUNNER_TEMP 'flick-gpu-package'
+          $package = Join-Path $env:RUNNER_TEMP 'flick-installed'
           scripts/compare-cpu-windows.ps1 `
-            -Executable (Join-Path $package 'Flick/flick.exe') `
+            -Executable (Join-Path $package 'flick.exe') `
             -Vlc (Join-Path $env:RUNNER_TEMP 'vlc-3.0.24/vlc.exe') `
             -Video $video `
             -OutputDir "$env:RUNNER_TEMP/cpu-comparison"
@@ -298,10 +335,102 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Check silent uninstall and file associations
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
+        timeout-minutes: 5
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'flick-installed'
+          $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8B3E9F4C-6D2A-4A7E-9C1B-5F8E2D4A7C3E}_is1'
+
+          function Invoke-SilentUninstall([string]$InstallDir, [string]$UninstallRegKey) {
+            $uninstaller = Join-Path $InstallDir 'unins000.exe'
+            if (-not (Test-Path $uninstaller)) { throw "Uninstaller not found: $uninstaller" }
+            $proc = Start-Process -FilePath $uninstaller `
+              -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' `
+              -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($proc.ExitCode)" }
+            $deadline = (Get-Date).AddSeconds(60)
+            $flickExe = Join-Path $InstallDir 'flick.exe'
+            while ((Get-Date) -lt $deadline) {
+              $exeGone = -not (Test-Path $flickExe)
+              $uninsGone = -not (Test-Path $uninstaller)
+              $regGone = -not (Test-Path $UninstallRegKey)
+              if ($exeGone -and $uninsGone -and $regGone) { return }
+              Start-Sleep -Seconds 1
+            }
+            $remaining = @()
+            if (Test-Path $flickExe) { $remaining += $flickExe }
+            if (Test-Path $uninstaller) { $remaining += $uninstaller }
+            if (Test-Path $UninstallRegKey) { $remaining += $UninstallRegKey }
+            throw "Silent uninstall did not finish within 60 seconds; still present: $($remaining -join ', ')"
+          }
+
+          # 1. Stop any lingering process whose executable path starts with $package.
+          Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            try { $_.Path -and $_.Path.StartsWith($package, [StringComparison]::OrdinalIgnoreCase) } catch { $false }
+          } | ForEach-Object {
+            Write-Host "Stopping lingering process $($_.Name) (PID $($_.Id))"
+            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+          }
+          Start-Sleep -Seconds 2
+
+          # 2. Silently uninstall the first install and wait for cleanup.
+          Invoke-SilentUninstall -InstallDir $package -UninstallRegKey $uninstallKey
+
+          # 3. Second silent install with associatefiles task enabled.
+          $installer = Get-ChildItem "$env:RUNNER_TEMP/out/Flick-*-windows-x86_64-setup.exe" | Select-Object -First 1
+          if (-not $installer) { throw 'Windows installer (.exe) not found in output directory.' }
+          $assocDir = Join-Path $env:RUNNER_TEMP 'flick-assoc-test'
+          $proc = Start-Process -FilePath $installer.FullName `
+            -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR=`"$assocDir`" /TASKS=`"associatefiles`"" `
+            -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Silent install (associatefiles) failed with exit code $($proc.ExitCode)" }
+
+          $regApps = Get-ItemProperty -Path 'HKCU:\Software\RegisteredApplications' -ErrorAction Stop
+          if ($regApps.Flick -ne 'Software\Flick\Capabilities') {
+            throw "Expected HKCU:\Software\RegisteredApplications\Flick to be 'Software\Flick\Capabilities', got '$($regApps.Flick)'"
+          }
+          $mkvProgids = Get-ItemProperty -Path 'HKCU:\Software\Classes\.mkv\OpenWithProgids' -ErrorAction Stop
+          if ($null -eq $mkvProgids.PSObject.Properties['Flick.Video']) {
+            throw 'Expected Flick.Video property under HKCU:\Software\Classes\.mkv\OpenWithProgids'
+          }
+          $flickScheme = Get-ItemProperty -Path 'HKCU:\Software\Classes\flick' -ErrorAction Stop
+          if ($null -eq $flickScheme.PSObject.Properties['URL Protocol']) {
+            throw 'Expected URL Protocol property under HKCU:\Software\Classes\flick'
+          }
+          $supportedTypes = Get-ItemProperty -Path 'HKCU:\Software\Classes\Applications\flick.exe\SupportedTypes' -ErrorAction Stop
+          if ($null -eq $supportedTypes.PSObject.Properties['.mkv']) {
+            throw 'Expected .mkv property under HKCU:\Software\Classes\Applications\flick.exe\SupportedTypes'
+          }
+
+          # 4. Silently uninstall the second install and verify registry cleanup.
+          Invoke-SilentUninstall -InstallDir $assocDir -UninstallRegKey $uninstallKey
+
+          $regAppsAfter = Get-ItemProperty -Path 'HKCU:\Software\RegisteredApplications' -ErrorAction SilentlyContinue
+          if ($regAppsAfter -and $null -ne $regAppsAfter.PSObject.Properties['Flick']) {
+            throw 'HKCU:\Software\RegisteredApplications\Flick was not removed on uninstall'
+          }
+          if (-not (Test-Path 'HKCU:\Software\Classes\.mkv')) {
+            throw 'HKCU:\Software\Classes\.mkv was unexpectedly deleted on uninstall'
+          }
+          $mkvProgidsAfter = Get-ItemProperty -Path 'HKCU:\Software\Classes\.mkv\OpenWithProgids' -ErrorAction SilentlyContinue
+          if ($mkvProgidsAfter -and $null -ne $mkvProgidsAfter.PSObject.Properties['Flick.Video']) {
+            throw 'Flick.Video property under HKCU:\Software\Classes\.mkv\OpenWithProgids was not removed on uninstall'
+          }
+          if (Test-Path 'HKCU:\Software\Classes\flick') {
+            throw 'HKCU:\Software\Classes\flick was not removed on uninstall'
+          }
+          if (Test-Path 'HKCU:\Software\Classes\Applications\flick.exe') {
+            throw 'HKCU:\Software\Classes\Applications\flick.exe was not removed on uninstall'
+          }
+          Write-Host 'Silent uninstall and file association registry checks passed.'
+
       - uses: actions/upload-artifact@v7
         with:
           name: flick-windows
-          path: ${{ runner.temp }}/out/*.zip
+          path: ${{ runner.temp }}/out/*-setup.exe
           if-no-files-found: error
           retention-days: 14
 

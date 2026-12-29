@@ -530,7 +530,11 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Release> {
-        if self.up_next.as_ref().is_some_and(|(next, _)| next == path) {
+        if self
+            .up_next
+            .as_ref()
+            .is_some_and(|(next, _)| next.matches_path(path))
+        {
             self.up_next = None;
         }
         if self

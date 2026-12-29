@@ -12,6 +12,31 @@ pub const SCHEMES: &[&str] = &[
     "webdavs", "ipfs", "ipns", "dvb", "bd", "bluray", "cdda", "av", "avdevice", "archive",
 ];
 
+/// URL schemes that may be placed in and reopened from the play queue.
+/// Excludes local disc, capture, archive, and file schemes (`dvb`, `bd`,
+/// `bluray`, `cdda`, `av`, `avdevice`, `archive`, `dvd`, `file`).
+pub const QUEUEABLE_SCHEMES: &[&str] = &[
+    "http", "https", "srt", "rtsp", "rtsps", "rtmp", "rtmps", "rtmpe", "rtmpt", "rtmpte", "rtmpts",
+    "rtp", "srtp", "udp", "udplite", "tcp", "mms", "mmsh", "mmst", "ftp", "ftps", "dav", "davs",
+    "webdav", "webdavs", "ipfs", "ipns",
+];
+
+/// Whether `scheme` is a remote stream scheme that can be queued and reopened
+/// from the play queue or playlists.
+pub fn is_queueable_scheme(scheme: &str) -> bool {
+    QUEUEABLE_SCHEMES
+        .iter()
+        .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+}
+
+/// Whether `url` is a queueable remote stream URL.
+pub fn is_queueable_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    is_queueable_scheme(scheme) && !rest.is_empty() && !url.contains('\0')
+}
+
 /// The stream URL in `text`, when it is one: a known scheme with something
 /// after `://`, no spaces, and no NUL.
 pub fn network_stream(text: &str) -> Option<&str> {
@@ -99,5 +124,60 @@ mod tests {
             title("archive:///Users/a/clips.zip|/Season 1/Episode 2.mkv"),
             "Episode 2.mkv"
         );
+    }
+
+    #[test]
+    fn queueable_schemes_and_urls_allow_remote_streams_and_reject_local_schemes() {
+        for scheme in [
+            "http", "https", "HTTP", "srt", "SRT", "tcp", "rtsp", "rtsps", "rtmp", "rtmps", "rtp",
+            "srtp", "udp", "udplite", "mms", "mmsh", "mmst", "ftp", "ftps", "dav", "davs",
+            "webdav", "webdavs", "ipfs", "ipns",
+        ] {
+            assert!(is_queueable_scheme(scheme), "{scheme}");
+        }
+        for scheme in [
+            "file",
+            "dvd",
+            "bd",
+            "bluray",
+            "cdda",
+            "av",
+            "avdevice",
+            "archive",
+            "dvb",
+            "javascript",
+            "",
+        ] {
+            assert!(!is_queueable_scheme(scheme), "{scheme}");
+        }
+        for url in [
+            "http://example.com/clip.mp4",
+            "https://example.com/clip.mp4",
+            "srt://ingest.example.com:9000",
+            "TCP://stream.example.com:1234",
+            "rtsp://camera.local:554/stream1",
+            "ftps://files.example.com/clip.mkv",
+            "davs://cloud.example.com/video.mp4",
+        ] {
+            assert!(is_queueable_url(url), "{url}");
+        }
+        for url in [
+            "file:///etc/passwd",
+            "dvd:///Volumes/MOVIE",
+            "bd:///Volumes/MOVIE",
+            "bluray:///Volumes/MOVIE",
+            "cdda:///dev/cdrom",
+            "av://lavfi:anullsrc",
+            "avdevice://dshow:video=Cam",
+            "archive:///Users/a/clips.zip|/ep1.mkv",
+            "dvb://channel",
+            "javascript://alert(1)",
+            "https://",
+            "srt://",
+            "http://example.com/bad\0url",
+            "not-a-url",
+        ] {
+            assert!(!is_queueable_url(url), "{url}");
+        }
     }
 }

@@ -131,6 +131,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch> {
     Ok(launch)
 }
 
+fn starts_with_ignore_ascii_case(text: &str, prefix: &[u8]) -> bool {
+    text.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
 impl Launch {
     fn merge(&mut self, other: Launch) {
         self.media.extend(other.media);
@@ -154,7 +160,10 @@ impl Launch {
         self.media
             .iter()
             .map(|media| {
-                if media.contains("://") || media.starts_with("magnet:") {
+                if media.contains("://")
+                    || starts_with_ignore_ascii_case(media, b"flick:")
+                    || starts_with_ignore_ascii_case(media, b"magnet:")
+                {
                     PathBuf::from(media)
                 } else {
                     here.join(media)
@@ -351,5 +360,37 @@ mod tests {
         assert!(parse(args(&["--bogus"])).is_err());
         assert!(parse(args(&["--start"])).is_err());
         assert!(parse(args(&["--start", "soon"])).is_err());
+    }
+
+    #[test]
+    fn media_paths_preserves_flick_and_magnet_links_verbatim() {
+        let launch = parse(args(&[
+            "flick://open?url=https%3A%2F%2Fexample.com%2Fa.mp4",
+            "FLICK://OPEN?url=https://example.com/b.mp4",
+            "flick:open?url=https://example.com/c.mp4",
+            "magnet:?xt=urn:btih:abc",
+            "MAGNET:?xt=urn:btih:def",
+            "relative/clip.mkv",
+            "é.mkv",
+        ]))
+        .unwrap();
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let paths = launch.media_paths();
+        assert_eq!(
+            paths[0],
+            PathBuf::from("flick://open?url=https%3A%2F%2Fexample.com%2Fa.mp4")
+        );
+        assert_eq!(
+            paths[1],
+            PathBuf::from("FLICK://OPEN?url=https://example.com/b.mp4")
+        );
+        assert_eq!(
+            paths[2],
+            PathBuf::from("flick:open?url=https://example.com/c.mp4")
+        );
+        assert_eq!(paths[3], PathBuf::from("magnet:?xt=urn:btih:abc"));
+        assert_eq!(paths[4], PathBuf::from("MAGNET:?xt=urn:btih:def"));
+        assert_eq!(paths[5], cwd.join("relative/clip.mkv"));
+        assert_eq!(paths[6], cwd.join("é.mkv"));
     }
 }

@@ -77,25 +77,18 @@ const sized = (kind: string, size: number | null | undefined) => [kind, ...(size
           </span>
           <div>
             <h3>Windows</h3>
-            <p class="platform-sub">{windows ? "64-bit" : "Build from source"}</p>
+            <p class="platform-sub" data-release-file-sub="windows">{windows ? "64-bit" : "Build from source"}</p>
           </div>
         </div>
-        {windows ? (
-          <>
-            <div class="platform-actions">
-              <a class="button button-outline" data-release-file="windows" href={windows.url}>
-                <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 3.5v9m-4-4 4 4 4-4M4 16.5h12"></path></svg>
-                Download for Windows
-              </a>
-            </div>
-            <p class="fineprint">{sized("zip, libmpv inside", windows.size)}</p>
-          </>
-        ) : (
-          <>
-            <p>Needs Rust and an mpv DLL. No installer yet.</p>
-            <a class="text-link" href={GETTING_STARTED}>Getting started <span aria-hidden="true">→</span></a>
-          </>
-        )}
+        <div class="platform-actions" data-release-available="windows" hidden={!windows}>
+          <a class="button button-outline" data-release-file="windows" href={windows?.url ?? RELEASES}>
+            <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 3.5v9m-4-4 4 4 4-4M4 16.5h12"></path></svg>
+            Download for Windows
+          </a>
+        </div>
+        <p class="fineprint" data-release-available="windows" data-release-file-meta="windows" hidden={!windows}>{sized("installer, libmpv inside", windows?.size)}</p>
+        <p data-release-missing="windows" hidden={Boolean(windows)}>Needs Rust and an mpv DLL. No installer yet.</p>
+        <a class="text-link" data-release-missing="windows" href={GETTING_STARTED} hidden={Boolean(windows)}>Getting started <span aria-hidden="true">→</span></a>
       </article>
 
       <article class="platform">

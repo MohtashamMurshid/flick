@@ -1,9 +1,10 @@
 # Builds Flick for Windows and packs it with libmpv and the disc menu
-# libraries as a portable zip:
-#   Flick\flick.exe, Flick\libmpv-2.dll, Flick\libdvdnav-4.dll,
-#   Flick\libbluray-4.dll and the DLLs they import, libbluray's Java classes
-#   for BD-J menus (Flick\libbluray-j2se-VERSION.jar and its awt jar),
-#   Flick\licenses\, Flick\LICENSE.txt, Flick\NOTICE.txt
+# libraries into a per-user Inno Setup 6.3+ installer
+# (Flick-<version>-windows-x86_64-setup.exe) containing:
+#   flick.exe, libmpv-2.dll, libdvdnav-4.dll,
+#   libbluray-4.dll and the DLLs they import, libbluray's Java classes
+#   for BD-J menus (libbluray-j2se-VERSION.jar and its awt jar),
+#   licenses\, LICENSE.txt, NOTICE.txt
 #
 # libmpv comes from shinchiro's mpv-winbuild-cmake release below, pinned by
 # SHA-256; it is one DLL with FFmpeg and its other libraries built in.
@@ -14,15 +15,37 @@
 # unless -BdjClasses names a folder that holds them. Java isn't included.
 #
 # Usage: scripts/package-windows.ps1 [-OutputDir out] [-SmokeVideo clip.mp4]
-#                                    [-BdjClasses folder]
+#                                    [-BdjClasses folder] [-IsccPath ISCC.exe]
 # With -SmokeVideo, the packed flick.exe plays the video headless with only
 # the packed libmpv, as the macOS package check does.
 param(
     [string]$OutputDir = "target/package-windows",
     [string]$SmokeVideo = "",
-    [string]$BdjClasses = $env:FLICK_BDJ_CLASSES
+    [string]$BdjClasses = $env:FLICK_BDJ_CLASSES,
+    [string]$IsccPath = ""
 )
 $ErrorActionPreference = 'Stop'
+
+function Resolve-Iscc {
+    param([string]$ExplicitPath)
+    if ($ExplicitPath) {
+        if (-not (Test-Path $ExplicitPath)) {
+            throw "Specified -IsccPath does not exist: $ExplicitPath"
+        }
+        return (Resolve-Path $ExplicitPath).Path
+    }
+    $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+    )
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path $candidate)) { return $candidate }
+    }
+    throw 'Inno Setup 6.3+ compiler (ISCC.exe) was not found. Install Inno Setup 6.3+ or pass -IsccPath.'
+}
 
 $MpvRelease = '20261111'
 $MpvArchive = 'mpv-dev-x86_64-20261111-git-bcde6b93cc.7z'
@@ -34,6 +57,8 @@ Set-Location $root
 $version = (Select-String -Path 'Cargo.toml' -Pattern '^version = "(.+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
 if (-not $version) { throw 'Could not read the version from Cargo.toml' }
+
+$iscc = Resolve-Iscc -ExplicitPath $IsccPath
 
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $OutputDir = Resolve-Path $OutputDir
@@ -122,7 +147,12 @@ if ($SmokeVideo) {
     if ($process.ExitCode -ne 0) { throw "The packed Flick could not play the video ($($process.ExitCode))" }
 }
 
-$zip = Join-Path $OutputDir "Flick-$version-windows-x86_64.zip"
-Remove-Item -Force $zip -ErrorAction SilentlyContinue
-Compress-Archive -Path $stage -DestinationPath $zip
-Write-Host "Packed $zip"
+$baseName = "Flick-$version-windows-x86_64-setup"
+$installer = Join-Path $OutputDir "$baseName.exe"
+Remove-Item -Force $installer -ErrorAction SilentlyContinue
+$iss = Join-Path $root 'packaging\windows\flick.iss'
+Write-Host "Building installer with $iscc"
+& $iscc /Qp "/DAppVersion=$version" "/DSourceDir=$stage" "/DOutputDir=$OutputDir" "/DOutputBaseFilename=$baseName" $iss
+if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed ($LASTEXITCODE)" }
+if (-not (Test-Path $installer)) { throw "Expected installer was not created: $installer" }
+Write-Host "Built $installer"

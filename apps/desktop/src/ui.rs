@@ -149,6 +149,35 @@ const AUTO_QUALITY_NOTICE: Duration = Duration::from_secs(4);
 /// How long the next episode waits before starting.
 const UP_NEXT_DELAY: Duration = Duration::from_secs(8);
 
+/// What plays when the `up_next` countdown finishes or Play Now is clicked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UpNext {
+    /// An item already in `self.queue`, identified by `Item::id`.
+    Queued {
+        id: u64,
+        title: String,
+        path: Option<PathBuf>,
+    },
+    /// An adjacent episode from the library, not yet in `self.queue`.
+    File(PathBuf),
+}
+
+impl UpNext {
+    fn title(&self) -> String {
+        match self {
+            Self::Queued { title, .. } => title.clone(),
+            Self::File(path) => crate::model::file_title(path),
+        }
+    }
+
+    fn matches_path(&self, path: &std::path::Path) -> bool {
+        match self {
+            Self::Queued { path: Some(p), .. } | Self::File(p) => p == path,
+            Self::Queued { path: None, .. } => false,
+        }
+    }
+}
+
 /// Playback speeds stepped through by the shuttle-forward key.
 const SHUTTLE_SPEEDS: [f64; 4] = [1., 1.5, 2., 4.];
 
@@ -722,8 +751,8 @@ pub struct Flick {
     window_active: bool,
     /// The show whose episodes the Shows page lists, by show key.
     selected_show: Option<String>,
-    /// The next episode, counting down after the current one ends.
-    up_next: Option<(PathBuf, Instant)>,
+    /// The next item, counting down after the current one ends.
+    up_next: Option<(UpNext, Instant)>,
     /// Whether the last snapshot was at the end, to notice new endings.
     was_eof: bool,
     thumbnails: crate::thumbnails::Thumbnails,
@@ -792,6 +821,9 @@ pub struct Flick {
     open_generation: u64,
     /// A video to open once transfers are known.
     pending_open: Option<playlist_ui::OpenFile>,
+    /// Remaining items from an incoming open batch waiting for the first item's
+    /// asynchronous `begin_playback`, keyed by `open_generation`.
+    pending_queue: Option<(u64, Vec<OpenRequest>)>,
     back_started: Option<Instant>,
     saved_position: Option<(PathBuf, f64, bool)>,
     scrub_target: Option<f64>,
@@ -817,6 +849,7 @@ impl Flick {
         self.serve.shutdown();
         self.up_next = None;
         self.pending_open = None;
+        self.pending_queue = None;
         self.open_generation = self.open_generation.wrapping_add(1);
         // Register the playback worker before the quit coordinator waits.
         drop(self.player.take());
@@ -1201,6 +1234,7 @@ impl Flick {
             quitting: false,
             open_generation: 0,
             pending_open: None,
+            pending_queue: None,
             back_started: None,
             saved_position: None,
             scrub_target: None,
@@ -1816,6 +1850,14 @@ impl Flick {
         if self.quitting {
             return;
         }
+        match decode_flick_link(&path) {
+            FlickLink::Stream(url) => {
+                self.open_stream(url, origin, window, cx);
+                return;
+            }
+            FlickLink::Refused => return,
+            FlickLink::NotFlick => {}
+        }
         if path
             .extension()
             .is_some_and(|v| v.eq_ignore_ascii_case("torrent"))
@@ -1914,11 +1956,13 @@ impl Flick {
     ) {
         let path = &file.path;
         if !self.can_open_before_transfers(path) {
+            let pending = self.take_pending_queue_for(self.open_generation);
             if self.view == View::Player {
                 self.handle(Control::Library, window, cx);
             }
             // The pending-open notice and the downloads notice say why.
             self.pending_open = Some(file);
+            rekey_pending_queue(&mut self.pending_queue, pending, self.open_generation);
             cx.notify();
             return;
         }
@@ -2510,7 +2554,12 @@ impl Flick {
         } else if let Some(path) = &local {
             self.follow_queue(path, cx);
         } else {
-            self.queue.clear();
+            follow_stream_queue(&mut self.queue, self.source.as_ref());
+        }
+        if let Some((generation, pending)) = self.pending_queue.take()
+            && generation == self.open_generation
+        {
+            queue_open_requests(&mut self.queue, &pending);
         }
         let title = self.playing_title();
         self.library_changed(cx);
@@ -2573,6 +2622,7 @@ impl Flick {
         self.pending_resume = 0.;
         self.opened_at = None;
         self.up_next = None;
+        self.pending_queue = None;
         self.was_eof = false;
         self.streaming = false;
         self.scrubbing = false;
@@ -3765,18 +3815,10 @@ impl Flick {
             self.remote_ui.copied = None;
             cx.notify();
         }
-        let streams =
-            std::mem::take(&mut *STREAM_REQUESTS.lock().unwrap_or_else(|e| e.into_inner()));
-        if let Some(url) = streams.into_iter().last() {
-            self.open_stream(url, player_ui::Origin::Pointer, window, cx);
-        }
         let requested =
             std::mem::take(&mut *OPEN_REQUESTS.lock().unwrap_or_else(|e| e.into_inner()));
-        let mut requested = requested.into_iter();
-        if let Some(first) = requested.next() {
-            // Open the first; add the rest to the library.
-            self.import_paths(requested.collect(), window, cx);
-            self.open(first, player_ui::Origin::Pointer, window, cx);
+        if !requested.is_empty() {
+            self.open_incoming_requests(requested, window, cx);
         }
         if self
             .pending_open
@@ -3784,7 +3826,9 @@ impl Flick {
             .is_some_and(|file| self.can_open_before_transfers(&file.path))
             && let Some(file) = self.pending_open.take()
         {
+            let pending = self.take_pending_queue_for(self.open_generation);
             self.open_local(file, player_ui::Origin::Pointer, window, cx);
+            rekey_pending_queue(&mut self.pending_queue, pending, self.open_generation);
         }
         self.update_posters(window, cx);
         // A preview for another video, from before it opened, is dropped.
@@ -4022,7 +4066,11 @@ impl Flick {
             changed = true;
         } else if just_ended {
             self.was_eof = true;
-            if self.queue.continuous || self.path.as_deref().is_some_and(flick_tags::is_audio) {
+            if self.queue.continuous
+                || self.path.as_deref().is_some_and(flick_tags::is_audio)
+                || (self.sleep == Some(player_extras::Sleep::EndOfQueue)
+                    && !self.store.data.appearance.autoplay_next)
+            {
                 if (self.view == View::Player || self.pip.is_some())
                     && let Some(next) = self.queue.next()
                 {
@@ -4033,7 +4081,7 @@ impl Flick {
                     self.property("pause", "yes", cx);
                 }
             } else if self.store.data.appearance.autoplay_next {
-                self.up_next = self.next_video().map(|path| (path, Instant::now()));
+                self.up_next = self.next_video().map(|next| (next, Instant::now()));
                 changed |= self.up_next.is_some();
             }
         } else if !ended {
@@ -4042,12 +4090,18 @@ impl Flick {
                 changed = true;
             }
         }
-        if let Some((path, started)) = &self.up_next
+        if let Some((UpNext::Queued { id, .. }, _)) = &self.up_next
+            && !self.queue.items().iter().any(|item| item.id == *id)
+        {
+            self.up_next = None;
+            changed = true;
+        }
+        if let Some((next, started)) = &self.up_next
             && started.elapsed() >= UP_NEXT_DELAY
             && self.view == View::Player
         {
-            let path = path.clone();
-            self.open(path, player_ui::Origin::Pointer, window, cx);
+            let next = next.clone();
+            self.open_up_next(next, player_ui::Origin::Pointer, window, cx);
             return Duration::from_millis(16);
         }
         if self.up_next.is_some() {
@@ -4289,6 +4343,7 @@ impl Flick {
                 self.interrupt_speed_hold(cx);
                 self.open_generation = self.open_generation.wrapping_add(1);
                 self.pending_open = None;
+                self.pending_queue = None;
                 self.back_started = Some(Instant::now());
                 self.view = View::Library;
                 self.up_next = None;
@@ -4484,12 +4539,86 @@ impl Flick {
         }
     }
 
-    /// The next local video for the countdown.
-    fn next_video(&self) -> Option<PathBuf> {
-        self.queue
-            .next()
-            .and_then(|index| self.queue.items()[index].path().map(PathBuf::from))
-            .or_else(|| self.store.data.adjacent_episode(self.path.as_deref()?, 1))
+    /// The next queued item or adjacent episode for the countdown.
+    fn next_video(&self) -> Option<UpNext> {
+        next_up(&self.queue, &self.store.data, self.path.as_deref())
+    }
+
+    fn open_up_next(
+        &mut self,
+        next: UpNext,
+        origin: player_ui::Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.up_next = None;
+        match next {
+            UpNext::Queued { id, .. } => {
+                if let Some(index) = self.queue.items().iter().position(|item| item.id == id) {
+                    self.open_queue_item(index, origin, window, cx);
+                }
+            }
+            UpNext::File(path) => self.open(path, origin, window, cx),
+        }
+    }
+
+    fn take_pending_queue_for(&mut self, generation: u64) -> Option<Vec<OpenRequest>> {
+        take_pending_queue_for_generation(&mut self.pending_queue, generation)
+    }
+
+    /// Opens the first item in an incoming launch/Open With batch, imports any
+    /// remaining local paths into the library, and queues remaining playable
+    /// items behind the first in argument order.
+    fn open_incoming_requests(
+        &mut self,
+        requested: Vec<OpenRequest>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut requested = requested.into_iter();
+        let Some(first) = requested.next() else {
+            return;
+        };
+        let rest: Vec<OpenRequest> = requested.collect();
+        let import: Vec<PathBuf> = rest
+            .iter()
+            .filter_map(|request| match request {
+                OpenRequest::Path(path)
+                    if launch_stream_url(path).is_none() && !is_magnet(path) =>
+                {
+                    Some(path.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        self.import_paths(import, window, cx);
+        let before = OpenProgress {
+            attempts: self.open_attempts,
+            generation: self.open_generation,
+        };
+        let is_stream = matches!(&first, OpenRequest::Stream(_))
+            || matches!(&first, OpenRequest::Path(path) if launch_stream_url(path).is_some());
+        match first {
+            OpenRequest::Stream(url) => {
+                self.open_stream(url, player_ui::Origin::Pointer, window, cx);
+            }
+            OpenRequest::Path(path) => {
+                self.open(path, player_ui::Origin::Pointer, window, cx);
+            }
+        }
+        if !rest.is_empty() {
+            continue_pending_queue(
+                &mut self.pending_queue,
+                &mut self.queue,
+                rest,
+                is_stream,
+                before,
+                OpenProgress {
+                    attempts: self.open_attempts,
+                    generation: self.open_generation,
+                },
+            );
+        }
     }
 
     /// Plays `path` from the queue, or starts a queue for it: its show's
@@ -5531,35 +5660,221 @@ fn visible_poster_candidates(
         .collect()
 }
 
-/// Files the operating system asked Flick to open, such as from Finder's
-/// Open With, waiting for the window.
-static OPEN_REQUESTS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OpenRequest {
+    Path(PathBuf),
+    Stream(String),
+}
 
-static STREAM_REQUESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Files, links, and streams the operating system or another launch asked
+/// Flick to open, waiting for the window in argument order.
+static OPEN_REQUESTS: std::sync::Mutex<Vec<OpenRequest>> = std::sync::Mutex::new(Vec::new());
+
+#[derive(Clone, Copy, Debug)]
+struct OpenProgress {
+    attempts: u64,
+    generation: u64,
+}
+
+/// Takes `pending_queue` only when it belongs to `generation`, leaving a
+/// batch queued by a different generation untouched.
+fn take_pending_queue_for_generation(
+    pending_queue: &mut Option<(u64, Vec<OpenRequest>)>,
+    generation: u64,
+) -> Option<Vec<OpenRequest>> {
+    if pending_queue
+        .as_ref()
+        .is_some_and(|(queued_generation, _)| *queued_generation == generation)
+    {
+        pending_queue.take().map(|(_, requests)| requests)
+    } else {
+        None
+    }
+}
+
+/// Re-attaches a taken `pending_queue` batch under `generation`.
+fn rekey_pending_queue(
+    pending_queue: &mut Option<(u64, Vec<OpenRequest>)>,
+    pending: Option<Vec<OpenRequest>>,
+    generation: u64,
+) {
+    if let Some(pending) = pending {
+        *pending_queue = Some((generation, pending));
+    }
+}
+
+/// Carries a deferred `pending_queue` batch across an open continuation:
+/// - Applies it immediately when playback already began synchronously.
+/// - Re-keys it to `after.generation` when an async local open started.
+/// - Drops it otherwise (e.g. a refused entry or failed synchronous stream).
+fn continue_pending_queue(
+    pending_queue: &mut Option<(u64, Vec<OpenRequest>)>,
+    queue: &mut crate::queue::Queue,
+    pending: Vec<OpenRequest>,
+    is_stream: bool,
+    before: OpenProgress,
+    after: OpenProgress,
+) {
+    if after.attempts != before.attempts {
+        queue_open_requests(queue, &pending);
+    } else if !is_stream && after.generation != before.generation {
+        *pending_queue = Some((after.generation, pending));
+    }
+}
+
+/// Stream URLs that `open_queue_item` can reopen from the play queue.
+fn queueable_stream_url(source: &Source) -> Option<String> {
+    let Source::Stream { url, .. } = source else {
+        return None;
+    };
+    crate::streams::is_queueable_url(url).then(|| url.clone())
+}
+
+/// Keeps `source` selected in `queue` when it is a playable stream URL,
+/// otherwise clears the queue (discs, captures, or remote library videos).
+fn follow_stream_queue(queue: &mut crate::queue::Queue, source: Option<&Source>) {
+    if let Some(url) = source.and_then(queueable_stream_url) {
+        if !queue.select_url(&url) {
+            queue.replace_url(url);
+        }
+    } else {
+        queue.clear();
+    }
+}
+
+/// Direct network stream or web link passed on the command line or handed off
+/// from another launch.
+fn launch_stream_url(path: &std::path::Path) -> Option<String> {
+    let text = path.to_str()?;
+    if let Some(url) = crate::streams::network_stream(text) {
+        return Some(url.to_owned());
+    }
+    matches!(flick_fetch::web_link(text), Some(Ok(_))).then(|| text.to_owned())
+}
+
+fn is_magnet(path: &std::path::Path) -> bool {
+    path.to_str().is_some_and(|text| {
+        text.as_bytes()
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"magnet:"))
+    })
+}
+
+fn queue_open_requests(queue: &mut crate::queue::Queue, requests: &[OpenRequest]) {
+    let mut entries = Vec::new();
+    for request in requests {
+        match request {
+            OpenRequest::Stream(url) => {
+                if crate::streams::is_queueable_url(url) {
+                    entries.push(flick_core::playlist::Entry::new(
+                        flick_core::playlist::Location::Url(url.clone()),
+                    ));
+                }
+            }
+            OpenRequest::Path(path) => {
+                if let Some(url) = launch_stream_url(path) {
+                    if crate::streams::is_queueable_url(&url) {
+                        entries.push(flick_core::playlist::Entry::new(
+                            flick_core::playlist::Location::Url(url),
+                        ));
+                    }
+                } else if !is_magnet(path)
+                    && !path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("torrent"))
+                    && !path.is_dir()
+                {
+                    entries.push(flick_core::playlist::Entry::new(
+                        flick_core::playlist::Location::File(path.clone()),
+                    ));
+                }
+            }
+        }
+    }
+    queue.queue_batch(entries);
+}
+
+fn next_up(
+    queue: &crate::queue::Queue,
+    store: &crate::store::Settings,
+    playing_path: Option<&std::path::Path>,
+) -> Option<UpNext> {
+    if let Some(index) = queue.next() {
+        let item = &queue.items()[index];
+        return Some(UpNext::Queued {
+            id: item.id,
+            title: item.title(),
+            path: item.path().map(PathBuf::from),
+        });
+    }
+    store.adjacent_episode(playing_path?, 1).map(UpNext::File)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FlickLink {
+    Stream(String),
+    Refused,
+    NotFlick,
+}
+
+fn is_flick_link(text: &str) -> bool {
+    text.as_bytes()
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"flick:"))
+}
+
+fn decode_flick_link(path: &std::path::Path) -> FlickLink {
+    let Some(text) = path.to_str() else {
+        return FlickLink::NotFlick;
+    };
+    if !is_flick_link(text) {
+        return FlickLink::NotFlick;
+    }
+    match stream_url(text) {
+        Some(url) => FlickLink::Stream(url),
+        None => FlickLink::Refused,
+    }
+}
 
 /// Queues paths, links, and stream addresses from another launch of Flick
-/// (see `cli`), as files opened from Finder are.
+/// (see `cli`), preserving argument order. `flick:` links are decoded into web
+/// stream requests; refused `flick:` links are dropped.
 pub fn queue_open_paths(paths: Vec<PathBuf>) {
-    OPEN_REQUESTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .extend(paths);
+    let mut requests = Vec::new();
+    for path in paths {
+        match decode_flick_link(&path) {
+            FlickLink::Stream(url) => requests.push(OpenRequest::Stream(url)),
+            FlickLink::Refused => {}
+            FlickLink::NotFlick => requests.push(OpenRequest::Path(path)),
+        }
+    }
+    if !requests.is_empty() {
+        OPEN_REQUESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(requests);
+    }
 }
 
 /// Queues `file://` URLs (and magnet links) from the platform, and web
-/// links to play from `flick://open?url=` links.
+/// links to play from `flick://open?url=` links, preserving order.
 pub fn queue_open_urls(urls: Vec<String>) {
-    let (streams, files): (Vec<_>, Vec<_>) = urls
-        .into_iter()
-        .partition(|url| url.to_ascii_lowercase().starts_with("flick:"));
-    STREAM_REQUESTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .extend(streams.iter().filter_map(|url| stream_url(url)));
-    OPEN_REQUESTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .extend(files.iter().filter_map(|url| url_path(url)));
+    let mut requests = Vec::new();
+    for url in urls {
+        if is_flick_link(&url) {
+            if let Some(stream) = stream_url(&url) {
+                requests.push(OpenRequest::Stream(stream));
+            }
+        } else if let Some(path) = url_path(&url) {
+            requests.push(OpenRequest::Path(path));
+        }
+    }
+    if !requests.is_empty() {
+        OPEN_REQUESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(requests);
+    }
 }
 
 /// The web link in `flick://open?url=<link>`, from a browser bookmarklet or
@@ -5567,7 +5882,11 @@ pub fn queue_open_urls(urls: Vec<String>) {
 /// links are played, and only by loading them; nothing else is accepted.
 fn stream_url(url: &str) -> Option<String> {
     let url = reqwest::Url::parse(url).ok()?;
-    if url.scheme() != "flick" || url.host_str() != Some("open") {
+    if url.scheme() != "flick"
+        || !url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("open"))
+    {
         return None;
     }
     let (_, link) = url.query_pairs().find(|(key, _)| key == "url")?;
@@ -6005,6 +6324,14 @@ mod tests {
             stream_url("flick://open?url=http://example.com/a.mp4"),
             Some("http://example.com/a.mp4".to_owned())
         );
+        assert_eq!(
+            stream_url("FLICK://OPEN?url=https%3A%2F%2Fexample.com%2Fupper.mp4"),
+            Some("https://example.com/upper.mp4".to_owned())
+        );
+        assert_eq!(
+            stream_url("FlIcK://OpEn?url=http://example.com/mixed.mp4"),
+            Some("http://example.com/mixed.mp4".to_owned())
+        );
         for refused in [
             "flick://open?url=file:///etc/passwd",
             "flick://open?url=av://lavfi:anullsrc",
@@ -6016,6 +6343,204 @@ mod tests {
         ] {
             assert_eq!(stream_url(refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn flick_links_decode_cold_start_paths() {
+        assert_eq!(
+            decode_flick_link(std::path::Path::new(
+                "flick://open?url=https%3A%2F%2Fexample.com%2Fvideo.mp4"
+            )),
+            FlickLink::Stream("https://example.com/video.mp4".into())
+        );
+        assert_eq!(
+            decode_flick_link(std::path::Path::new(
+                "FLICK://OPEN?url=http://example.com/live"
+            )),
+            FlickLink::Stream("http://example.com/live".into())
+        );
+        assert_eq!(
+            decode_flick_link(std::path::Path::new(
+                "flick://open?url=https://example.com/a.torrent"
+            )),
+            FlickLink::Stream("https://example.com/a.torrent".into())
+        );
+        for refused in [
+            "flick://open?url=file:///etc/passwd",
+            "flick://open?url=file:///etc/passwd.torrent",
+            "flick://delete?url=https://example.com/a.mp4",
+            "flick:bad",
+            "FLICK:bad",
+        ] {
+            assert_eq!(
+                decode_flick_link(std::path::Path::new(refused)),
+                FlickLink::Refused,
+                "{refused}"
+            );
+        }
+        for other in [
+            "/tmp/a.mp4",
+            "https://example.com/a.mp4",
+            "magnet:?xt=urn:btih:abc",
+            "é.mkv",
+        ] {
+            assert_eq!(
+                decode_flick_link(std::path::Path::new(other)),
+                FlickLink::NotFlick,
+                "{other}"
+            );
+        }
+    }
+
+    static OPEN_REQUESTS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn flick_links_queue_open_paths_preserves_order_and_drops_refused() {
+        let _guard = OPEN_REQUESTS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = std::mem::take(&mut *OPEN_REQUESTS.lock().unwrap_or_else(|e| e.into_inner()));
+
+        queue_open_paths(vec![
+            PathBuf::from("flick://open?url=https%3A%2F%2Fexample.com%2Fone.mp4"),
+            PathBuf::from("/tmp/movie.mkv"),
+            PathBuf::from("flick://open?url=file:///etc/passwd"),
+            PathBuf::from("FLICK://OPEN?url=http://example.com/two.mp4"),
+            PathBuf::from("flick://delete?url=https://example.com/no.mp4"),
+            PathBuf::from("flick:malformed"),
+            PathBuf::from("https://example.com/direct.mp4"),
+        ]);
+
+        let requests =
+            std::mem::take(&mut *OPEN_REQUESTS.lock().unwrap_or_else(|e| e.into_inner()));
+        assert_eq!(
+            requests,
+            vec![
+                OpenRequest::Stream("https://example.com/one.mp4".into()),
+                OpenRequest::Path(PathBuf::from("/tmp/movie.mkv")),
+                OpenRequest::Stream("http://example.com/two.mp4".into()),
+                OpenRequest::Path(PathBuf::from("https://example.com/direct.mp4")),
+            ]
+        );
+
+        let mut queue = crate::queue::Queue::default();
+        let OpenRequest::Stream(first) = &requests[0] else {
+            panic!("first request should be the initial Flick stream");
+        };
+        follow_stream_queue(
+            &mut queue,
+            Some(&Source::Stream {
+                url: first.clone(),
+                title: first.clone(),
+            }),
+        );
+        queue_open_requests(&mut queue, &requests[1..]);
+        let locations: Vec<_> = queue
+            .items()
+            .iter()
+            .map(|item| &item.entry.location)
+            .collect();
+        assert_eq!(queue.current(), Some(0));
+        assert_eq!(queue.next(), Some(1));
+        assert_eq!(
+            locations,
+            vec![
+                &flick_core::playlist::Location::Url("https://example.com/one.mp4".into()),
+                &flick_core::playlist::Location::File(PathBuf::from("/tmp/movie.mkv")),
+                &flick_core::playlist::Location::Url("http://example.com/two.mp4".into()),
+                &flick_core::playlist::Location::Url("https://example.com/direct.mp4".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn flick_links_queue_open_urls_preserves_order_and_drops_refused() {
+        let _guard = OPEN_REQUESTS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = std::mem::take(&mut *OPEN_REQUESTS.lock().unwrap_or_else(|e| e.into_inner()));
+
+        queue_open_urls(vec![
+            "flick://open?url=https%3A%2F%2Fexample.com%2Fone.mp4".into(),
+            "flick://open?url=file:///etc/passwd".into(),
+            "file:///tmp/movie.mkv".into(),
+            "FLICK://OPEN?url=http://example.com/two.mp4".into(),
+        ]);
+
+        let requests =
+            std::mem::take(&mut *OPEN_REQUESTS.lock().unwrap_or_else(|e| e.into_inner()));
+        assert_eq!(
+            requests,
+            vec![
+                OpenRequest::Stream("https://example.com/one.mp4".into()),
+                OpenRequest::Path(PathBuf::from("/tmp/movie.mkv")),
+                OpenRequest::Stream("http://example.com/two.mp4".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn flick_links_initial_stream_stays_selected_for_launch_queue() {
+        let mut queue = crate::queue::Queue::default();
+        let first = Source::Stream {
+            url: "https://example.com/one.mp4".into(),
+            title: "Example video".into(),
+        };
+        follow_stream_queue(&mut queue, Some(&first));
+        assert_eq!(queue.current(), Some(0));
+        assert!(!queue.continuous);
+        assert_eq!(queue.next(), None);
+
+        queue.add_url("https://example.com/two.mp4".into());
+        assert_eq!(queue.current(), Some(0));
+        assert_eq!(queue.next(), Some(1));
+
+        // Retrying the same stream keeps the rest of the queue intact.
+        follow_stream_queue(&mut queue, Some(&first));
+        assert_eq!(queue.items().len(), 2);
+        assert_eq!(queue.current(), Some(0));
+        assert_eq!(queue.next(), Some(1));
+
+        // Discs and captures are not placed in the queue.
+        let disc = Source::Stream {
+            url: "dvd:///Volumes/MOVIE".into(),
+            title: "MOVIE".into(),
+        };
+        follow_stream_queue(&mut queue, Some(&disc));
+        assert!(queue.items().is_empty());
+        assert_eq!(queue.current(), None);
+    }
+
+    #[test]
+    fn up_next_reaches_queued_urls_and_preserves_local_fallback() {
+        let mut queue = crate::queue::Queue::default();
+        let solo = PathBuf::from("/shows/Solo.S01E01.mkv");
+        queue.replace(Vec::new(), &solo, 1);
+        queue.add_url("https://example.com/two.mp4".into());
+
+        let mut store = crate::store::Settings::default();
+        let ep2 = PathBuf::from("/shows/Solo.S01E02.mkv");
+        store.restore_videos([solo.clone(), ep2.clone()]);
+
+        // An explicit queued URL takes precedence over adjacent library episodes.
+        let queued = next_up(&queue, &store, Some(&solo)).unwrap();
+        assert_eq!(
+            queued,
+            UpNext::Queued {
+                id: queue.items()[1].id,
+                title: "https://example.com/two.mp4".into(),
+                path: None,
+            }
+        );
+        assert_eq!(queued.title(), "https://example.com/two.mp4");
+        assert!(!queued.matches_path(&solo));
+
+        // Without a next queued item, adjacent episodes still work as before.
+        queue.remove(1);
+        let fallback = next_up(&queue, &store, Some(&solo)).unwrap();
+        assert_eq!(fallback, UpNext::File(ep2.clone()));
+        assert_eq!(fallback.title(), crate::model::file_title(&ep2));
+        assert!(fallback.matches_path(&ep2));
     }
 
     #[test]
@@ -6048,5 +6573,234 @@ mod tests {
         assert_eq!(loop_step(Some(1.), Some(4.), 2.), LoopStep::Clear);
         // A stray end without a start starts over.
         assert_eq!(loop_step(None, Some(4.), 2.), LoopStep::Start(2.));
+    }
+
+    #[test]
+    fn pending_queue_transfer_delay_and_resume_preserves_matching_generation() {
+        let batch = vec![
+            OpenRequest::Stream("https://example.com/next.mp4".into()),
+            OpenRequest::Path(PathBuf::from("/videos/extra.mkv")),
+        ];
+        let mut pending_queue = Some((1, batch.clone()));
+
+        // Transfer-delay pauses playback (Control::Library bumps generation and clears pending_queue).
+        let taken = take_pending_queue_for_generation(&mut pending_queue, 1);
+        assert_eq!(taken, Some(batch.clone()));
+        let generation_after_stop = 2;
+        pending_queue = None;
+        rekey_pending_queue(&mut pending_queue, taken, generation_after_stop);
+        assert_eq!(pending_queue, Some((2, batch.clone())));
+
+        // Transfer-delay resumes by calling open_local (bumps generation 2 -> 3).
+        let taken = take_pending_queue_for_generation(&mut pending_queue, 2);
+        assert_eq!(taken, Some(batch.clone()));
+        let generation_after_resume = 3;
+        rekey_pending_queue(&mut pending_queue, taken, generation_after_resume);
+        assert_eq!(pending_queue, Some((3, batch)));
+    }
+
+    #[test]
+    fn pending_queue_playlist_sync_stream_applies_immediately() {
+        let mut queue = crate::queue::Queue::default();
+        queue.replace_entries(vec![
+            flick_core::playlist::Entry::new(flick_core::playlist::Location::Url(
+                "https://example.com/live.m3u8".into(),
+            )),
+            flick_core::playlist::Entry::new(flick_core::playlist::Location::File(PathBuf::from(
+                "/videos/track2.mkv",
+            ))),
+        ]);
+        let item0_id = queue.items()[0].id;
+        queue.select_id(item0_id);
+
+        let batch = vec![OpenRequest::Path(PathBuf::from("/videos/after.mkv"))];
+        let mut pending_queue = Some((4, batch));
+        let taken = take_pending_queue_for_generation(&mut pending_queue, 4).unwrap();
+
+        continue_pending_queue(
+            &mut pending_queue,
+            &mut queue,
+            taken,
+            true,
+            OpenProgress {
+                attempts: 2,
+                generation: 4,
+            },
+            OpenProgress {
+                attempts: 3,
+                generation: 5,
+            },
+        );
+
+        assert_eq!(pending_queue, None);
+        let locations: Vec<_> = queue
+            .items()
+            .iter()
+            .map(|item| &item.entry.location)
+            .collect();
+        assert_eq!(
+            locations,
+            vec![
+                &flick_core::playlist::Location::Url("https://example.com/live.m3u8".into()),
+                &flick_core::playlist::Location::File(PathBuf::from("/videos/track2.mkv")),
+                &flick_core::playlist::Location::File(PathBuf::from("/videos/after.mkv")),
+            ]
+        );
+    }
+
+    #[test]
+    fn pending_queue_playlist_async_local_rekeys_and_errors_drop() {
+        let mut queue = crate::queue::Queue::default();
+        let batch = vec![OpenRequest::Stream("https://example.com/after.mp4".into())];
+        let mut pending_queue = Some((7, batch.clone()));
+
+        // Playlist entry 0 is a local file: open_local advances generation without starting playback yet.
+        let taken = take_pending_queue_for_generation(&mut pending_queue, 7).unwrap();
+        continue_pending_queue(
+            &mut pending_queue,
+            &mut queue,
+            taken,
+            false,
+            OpenProgress {
+                attempts: 1,
+                generation: 7,
+            },
+            OpenProgress {
+                attempts: 1,
+                generation: 8,
+            },
+        );
+        assert_eq!(pending_queue, Some((8, batch.clone())));
+        assert!(queue.items().is_empty());
+
+        // Playlist entry 0 refused (neither attempts nor generation changed): drops batch.
+        let taken = take_pending_queue_for_generation(&mut pending_queue, 8).unwrap();
+        continue_pending_queue(
+            &mut pending_queue,
+            &mut queue,
+            taken,
+            false,
+            OpenProgress {
+                attempts: 1,
+                generation: 8,
+            },
+            OpenProgress {
+                attempts: 1,
+                generation: 8,
+            },
+        );
+        assert_eq!(pending_queue, None);
+
+        // Playlist entry 0 is a stream whose sync open failed (generation bumped, attempts unchanged): drops batch.
+        pending_queue = Some((9, batch.clone()));
+        let taken = take_pending_queue_for_generation(&mut pending_queue, 9).unwrap();
+        continue_pending_queue(
+            &mut pending_queue,
+            &mut queue,
+            taken,
+            true,
+            OpenProgress {
+                attempts: 1,
+                generation: 9,
+            },
+            OpenProgress {
+                attempts: 1,
+                generation: 10,
+            },
+        );
+        assert_eq!(pending_queue, None);
+
+        // Playlist parse error: taking matching pending_queue drops it.
+        pending_queue = Some((11, batch));
+        let taken = take_pending_queue_for_generation(&mut pending_queue, 11);
+        assert!(taken.is_some());
+        drop(taken);
+        assert_eq!(pending_queue, None);
+    }
+
+    #[test]
+    fn pending_queue_superseded_generation_is_rejected() {
+        let old_batch = vec![OpenRequest::Path(PathBuf::from("/videos/old.mkv"))];
+        let mut pending_queue = Some((10, old_batch.clone()));
+
+        // A newer open bumped open_generation to 11; looking up generation 11 does not match 10.
+        assert_eq!(
+            take_pending_queue_for_generation(&mut pending_queue, 11),
+            None
+        );
+        assert_eq!(pending_queue, Some((10, old_batch)));
+
+        // Conversely, an old continuation (gen 9) cannot steal a newer generation's (gen 12) batch.
+        let new_batch = vec![OpenRequest::Path(PathBuf::from("/videos/new.mkv"))];
+        pending_queue = Some((12, new_batch.clone()));
+        assert_eq!(
+            take_pending_queue_for_generation(&mut pending_queue, 9),
+            None
+        );
+        assert_eq!(pending_queue, Some((12, new_batch)));
+    }
+
+    #[test]
+    fn flick_links_queue_open_requests_places_batch_before_episodes_and_supports_srt_tcp() {
+        let mut queue = crate::queue::Queue::default();
+        let ep1 = PathBuf::from("/shows/Show.S01E01.mkv");
+        let ep2 = PathBuf::from("/shows/Show.S01E02.mkv");
+        let ep3 = PathBuf::from("/shows/Show.S01E03.mkv");
+        queue.replace(vec![ep1.clone(), ep2.clone(), ep3.clone()], &ep1, 1);
+
+        queue_open_requests(
+            &mut queue,
+            &[
+                OpenRequest::Stream("https://example.com/next.mp4".into()),
+                OpenRequest::Path(PathBuf::from("srt://ingest.example.com:9000")),
+                OpenRequest::Path(PathBuf::from("tcp://stream.example.com:1234")),
+                OpenRequest::Path(PathBuf::from("bd:///Volumes/MOVIE")),
+                OpenRequest::Path(PathBuf::from("archive:///Users/a/clips.zip|/ep1.mkv")),
+            ],
+        );
+
+        let locations: Vec<_> = queue
+            .items()
+            .iter()
+            .map(|item| &item.entry.location)
+            .collect();
+        assert_eq!(
+            locations,
+            vec![
+                &flick_core::playlist::Location::File(ep1),
+                &flick_core::playlist::Location::Url("https://example.com/next.mp4".into()),
+                &flick_core::playlist::Location::Url("srt://ingest.example.com:9000".into()),
+                &flick_core::playlist::Location::Url("tcp://stream.example.com:1234".into()),
+                &flick_core::playlist::Location::File(ep2),
+                &flick_core::playlist::Location::File(ep3),
+            ]
+        );
+        assert_eq!(queue.current(), Some(0));
+        assert_eq!(queue.next(), Some(1));
+
+        // queueable_stream_url matches streams::is_queueable_url for srt:// and tcp:// and rejects bd:// / archive://.
+        for url in [
+            "srt://ingest.example.com:9000",
+            "tcp://stream.example.com:1234",
+            "ftps://files.example.com/clip.mkv",
+        ] {
+            let source = Source::Stream {
+                url: url.into(),
+                title: url.into(),
+            };
+            assert_eq!(queueable_stream_url(&source), Some(url.into()));
+        }
+        for url in [
+            "bd:///Volumes/MOVIE",
+            "archive:///Users/a/clips.zip|/ep1.mkv",
+            "dvd:///Volumes/MOVIE",
+            "file:///etc/passwd",
+        ] {
+            let source = Source::Stream {
+                url: url.into(),
+                title: url.into(),
+            };
+            assert_eq!(queueable_stream_url(&source), None);
+        }
     }
 }

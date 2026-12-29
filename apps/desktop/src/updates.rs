@@ -33,7 +33,7 @@ const ASSET: Option<&str> = if cfg!(all(target_os = "macos", target_arch = "aarc
 } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
     Some("Flick-macOS-x86_64.dmg")
 } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-    Some("Flick-Windows-x86_64.zip")
+    Some("Flick-Windows-x86_64-setup.exe")
 } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     Some("Flick-Linux-x86_64.tar.gz")
 } else {
@@ -245,7 +245,7 @@ mod tests {
                 {{"name": "{DMG}.sha256", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/{DMG}.sha256"}},
                 {{"name": "{DMG}", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/{DMG}"}},
                 {{"name": "Flick-macOS-x86_64.dmg", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/Flick-macOS-x86_64.dmg"}},
-                {{"name": "Flick-Windows-x86_64.zip", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/Flick-Windows-x86_64.zip"}},
+                {{"name": "Flick-Windows-x86_64-setup.exe", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/Flick-Windows-x86_64-setup.exe"}},
                 {{"name": "Flick-Linux-x86_64.tar.gz", "browser_download_url": "https://github.com/MohtashamMurshid/flick/releases/download/{tag}/Flick-Linux-x86_64.tar.gz"}}
               ]
             }}"#

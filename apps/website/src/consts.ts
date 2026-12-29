@@ -17,7 +17,7 @@ export const LATEST_CHECKSUM = `${LATEST_DMG}.sha256`;
 /** The other platforms' files. A failed build leaves one out of a release. */
 export const OTHER_DOWNLOADS = {
   "intel-mac": "Flick-macOS-x86_64.dmg",
-  windows: "Flick-Windows-x86_64.zip",
+  windows: "Flick-Windows-x86_64-setup.exe",
   linux: "Flick-Linux-amd64.deb",
 } as const;
 export type OtherPlatform = keyof typeof OTHER_DOWNLOADS;

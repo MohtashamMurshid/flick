@@ -65,13 +65,7 @@ impl Flick {
                 let Some((scheme, _)) = url.split_once("://") else {
                     return;
                 };
-                if ![
-                    "http", "https", "rtsp", "rtsps", "rtmp", "rtmps", "mms", "mmsh", "rtp", "udp",
-                    "ftp",
-                ]
-                .iter()
-                .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
-                {
+                if !crate::streams::is_queueable_scheme(scheme) {
                     self.error = Some(trf(
                         "Flick cannot play {0} links from a playlist.",
                         &[&scheme],
@@ -109,10 +103,32 @@ impl Flick {
                 if generation != this.open_generation {
                     return;
                 }
+                let pending = this.take_pending_queue_for(generation);
                 match result {
                     Ok(playlist) => {
+                        let before = super::OpenProgress {
+                            attempts: this.open_attempts,
+                            generation,
+                        };
+                        let entry0_is_stream = matches!(
+                            playlist.entries.first().map(|entry| &entry.location),
+                            Some(Location::Url(_))
+                        );
                         this.queue.replace_entries(playlist.entries);
                         this.open_queue_item(0, origin, window, cx);
+                        if let Some(pending) = pending {
+                            super::continue_pending_queue(
+                                &mut this.pending_queue,
+                                &mut this.queue,
+                                pending,
+                                entry0_is_stream,
+                                before,
+                                super::OpenProgress {
+                                    attempts: this.open_attempts,
+                                    generation: this.open_generation,
+                                },
+                            );
+                        }
                     }
                     Err(error) => {
                         this.error = Some(trf(
